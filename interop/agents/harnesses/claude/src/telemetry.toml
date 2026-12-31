@@ -1,0 +1,36 @@
+# Claude Code's telemetry, read in its pinned release (Claude Code 2.1.355,
+# in @anthropic-ai/claude-agent-sdk 0.3.355), and what turns each off.
+
+# Hosts only its telemetry reaches: its error reports (Sentry) and its
+# event logs (Datadog). The adapter grants none of them (the test in
+# telemetry.rs). Its event logging to Anthropic rides on api.anthropic.com,
+# the model's own API, which only the switches below stop.
+hosts = [
+    "o1158394.ingest.us.sentry.io",
+    "http-intake.logs.us5.datadoghq.com",
+    "browser-intake-us5-datadoghq.com",
+]
+
+# Variables in its settings.json's `env`, each turning one off, set over
+# whatever the owner set there.
+[env]
+# Everything it sends that isn't the model's requests.
+CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1"
+# Its event logging and metrics.
+DISABLE_TELEMETRY = "1"
+# The cross-tool opt-out, which it reads too.
+DO_NOT_TRACK = "1"
+# Its error reports.
+DISABLE_ERROR_REPORTING = "1"
+# `/bug` and `/feedback`, which upload the session.
+DISABLE_BUG_COMMAND = "1"
+DISABLE_FEEDBACK_COMMAND = "1"
+# Its session quality surveys.
+CLAUDE_CODE_DISABLE_FEEDBACK_SURVEY = "1"
+# Its feature flags, fetched from Anthropic.
+DISABLE_GROWTHBOOK = "1"
+# Its OpenTelemetry export, off by default, kept off.
+CLAUDE_CODE_ENABLE_TELEMETRY = "0"
+# Its update checks and updates: Link pins its release.
+DISABLE_AUTOUPDATER = "1"
+DISABLE_UPDATES = "1"

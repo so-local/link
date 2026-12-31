@@ -8,7 +8,7 @@ use link_sandbox_client::namespace::Endpoints;
 use serde_json::{Value, json};
 
 pub fn commands(endpoints: &Endpoints) -> Vec<(String, String)> {
-    let mut registry = crate::actions();
+    let mut registry = crate::read_actions();
     registry.extend(link_model_contract::actions());
     endpoints
         .actions
@@ -24,7 +24,7 @@ pub fn commands(endpoints: &Endpoints) -> Vec<(String, String)> {
 pub fn parsed(_endpoints: &Endpoints, text: &str) -> Option<(String, String)> {
     let text = text.trim().strip_prefix('/')?;
     let (name, args) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
-    let mut registry = crate::actions();
+    let mut registry = crate::read_actions();
     registry.extend(link_model_contract::actions());
     registry
         .into_iter()
@@ -40,23 +40,40 @@ pub fn parsed(_endpoints: &Endpoints, text: &str) -> Option<(String, String)> {
         .map(|(path, _)| (path, args.trim().to_string()))
 }
 
-/// Runs the command of action `path`, `arguments` after its name, in
-/// `thread`: a JSON object as its route takes it, or the task
-/// namespace's words ([`super::tasks`]).
+/// The owner's message a command is: the conversation it's in, and the
+/// number it was made under, by which the owner's stops there are asked.
+#[derive(Clone, Copy)]
+pub struct Told<'a> {
+    pub thread: &'a str,
+    pub number: u64,
+}
+
+impl Told<'_> {
+    /// The request `input` as this message's.
+    fn asks(self, mut input: Value) -> Value {
+        input["thread"] = json!(self.thread);
+        input["number"] = json!(self.number);
+        input
+    }
+}
+
+/// Runs the command of action `path`, `arguments` after its name, which
+/// the owner's message `told` is: a JSON object as its route takes it, or
+/// the task namespace's words ([`super::tasks`]).
 pub async fn command(
     endpoints: &Endpoints,
     path: &str,
     arguments: &str,
-    thread: &str,
+    told: Told<'_>,
 ) -> anyhow::Result<Value> {
     match path {
         "task stop" => {
             if let Some(stopping) = tasks::stopping(arguments) {
-                return stop(endpoints, stopping?, thread).await;
+                return stop(endpoints, stopping?, told).await;
             }
         }
         "task list" if tasks::agents_only(arguments) => {
-            let listed = call(endpoints, path, json!({"thread": thread})).await?;
+            let listed = call(endpoints, path, told.asks(json!({}))).await?;
             return Ok(tasks::agents_of(&listed));
         }
         _ => {}
@@ -68,11 +85,12 @@ pub async fn command(
     };
     ensure!(input.is_object(), "action arguments are a JSON object");
     if path.starts_with("task ") || path.starts_with("cron ") || path == "agent send" {
+        input["number"] = json!(told.number);
         input
             .as_object_mut()
             .expect("object checked")
             .entry("thread")
-            .or_insert_with(|| json!(thread));
+            .or_insert_with(|| json!(told.thread));
     }
     // A chat's context is its own, unless it names another.
     if path == "model context" {
@@ -80,7 +98,7 @@ pub async fn command(
             .as_object_mut()
             .expect("object checked")
             .entry("chat")
-            .or_insert_with(|| json!(thread));
+            .or_insert_with(|| json!(told.thread));
     }
     call(endpoints, path, input).await
 }
@@ -90,16 +108,22 @@ pub async fn command(
 async fn stop(
     endpoints: &Endpoints,
     stopping: tasks::Stopping,
-    thread: &str,
+    told: Told<'_>,
 ) -> anyhow::Result<Value> {
-    let listed = call(endpoints, "task list", json!({"thread": thread})).await?;
+    let listed = call(endpoints, "task list", told.asks(json!({}))).await?;
     let (mut stopped, mut failed) = (Vec::new(), Vec::new());
     for listed in tasks::listed(&listed) {
         if !listed.going || !stopping.stops(listed.work) {
             continue;
         }
         let said = json!({"work": listed.work.word(), "id": listed.id});
-        match call(endpoints, "task stop", tasks::stop_request(&listed, thread)).await {
+        match call(
+            endpoints,
+            "task stop",
+            told.asks(tasks::stop_request(&listed)),
+        )
+        .await
+        {
             Ok(_) => stopped.push(said),
             Err(why) => failed.push(json!({"work": listed.work.word(), "id": listed.id,
                 "why": format!("{why:#}")})),
@@ -112,7 +136,9 @@ pub async fn call(endpoints: &Endpoints, path: &str, input: Value) -> anyhow::Re
     calling(endpoints, path, input, None).await
 }
 
-/// The same granted action through a local proxy's existing Unix socket.
+/// The same granted action through a local proxy's existing Unix socket,
+/// which its program may write: only a socket this user owns is reached,
+/// held while the call goes, never through a link in its place.
 #[cfg(unix)]
 pub async fn call_via_socket(
     endpoints: &Endpoints,
@@ -120,7 +146,16 @@ pub async fn call_via_socket(
     input: Value,
     socket: &std::path::Path,
 ) -> anyhow::Result<Value> {
-    calling(endpoints, path, input, Some(socket)).await
+    // SAFETY: geteuid has no preconditions.
+    let me = unsafe { libc::geteuid() };
+    let held = link_files::nofollow::socket(socket, |uid| uid == me).map_err(|err| {
+        link_format::refused(anyhow::anyhow!(
+            "reaching the agent's proxy at {}, where its own socket should be: {err}; \
+             lnk agent restart starts it again",
+            socket.display()
+        ))
+    })?;
+    calling(endpoints, path, input, Some(&held.at)).await
 }
 
 async fn calling(
@@ -143,7 +178,7 @@ async fn calling(
     let action = if namespace == "model" {
         link_model_contract::actions().get(path).cloned()
     } else {
-        crate::actions().get(path).cloned()
+        crate::read_actions().get(path).cloned()
     }
     .within("unregistered action")?;
     let limits = action.limits.within("action has no budget")?;
@@ -158,7 +193,7 @@ async fn calling(
     if namespace == "model" {
         return model(&client, url, name, input).await;
     }
-    let read = matches!(path, "agent show" | "memory show" | "tool list");
+    let read = matches!(path, "agent show" | "notepad show" | "tool list");
     let query = if read {
         let input = input.as_object().within("read arguments are an object")?;
         if path == "agent show"
@@ -292,7 +327,9 @@ async fn model(
             let answer = loop {
                 tokio::select! {answer=&mut answer=>break answer?,Some(_)=events.recv()=>{}}
             };
-            serde_json::to_value(chat::Stream::Answer { answer })?
+            serde_json::to_value(chat::Stream::Answer {
+                answer: Box::new(answer),
+            })?
         }
         _ => anyhow::bail!("unknown model action"),
     })
@@ -303,6 +340,11 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    const TOLD: Told<'static> = Told {
+        thread: "telegram:42",
+        number: 7,
+    };
 
     type Seen = Arc<Mutex<Vec<(String, Value)>>>;
 
@@ -377,7 +419,7 @@ mod tests {
     #[tokio::test]
     async fn task_words_become_their_providers_requests() {
         let (endpoints, seen) = route().await;
-        let stopped = command(&endpoints, "task stop", "--all", "telegram:42")
+        let stopped = command(&endpoints, "task stop", "--all", TOLD)
             .await
             .unwrap();
         assert_eq!(
@@ -388,7 +430,14 @@ mod tests {
         let asked = std::mem::take(&mut *seen.lock().unwrap());
         assert_eq!(
             asked[0],
-            ("/task/list".into(), json!({"thread": "telegram:42"}))
+            (
+                "/task/list".into(),
+                json!({"thread": "telegram:42", "number": 7})
+            )
+        );
+        assert!(
+            asked.iter().all(|(_, body)| body["number"] == 7),
+            "{asked:?}"
         );
         assert_eq!(
             asked[1..]
@@ -401,12 +450,12 @@ mod tests {
                 ("/task/stop", Some("schedule"), Some("s1")),
             ]
         );
-        let agents = command(&endpoints, "task stop", "agents", "telegram:42")
+        let agents = command(&endpoints, "task stop", "agents", TOLD)
             .await
             .unwrap();
         assert_eq!(agents["stopped"], json!([{"work": "agents", "id": "a1"}]));
         seen.lock().unwrap().clear();
-        let listed = command(&endpoints, "task list", "--agents", "telegram:42")
+        let listed = command(&endpoints, "task list", "--agents", TOLD)
             .await
             .unwrap();
         assert_eq!(
@@ -414,29 +463,24 @@ mod tests {
             json!({"agents": [{"id": "a1", "thread": "task-a1"}]})
         );
         seen.lock().unwrap().clear();
-        command(
-            &endpoints,
-            "cron create",
-            "10m check the build",
-            "telegram:42",
-        )
-        .await
-        .unwrap();
+        command(&endpoints, "cron create", "10m check the build", TOLD)
+            .await
+            .unwrap();
         assert_eq!(
             seen.lock().unwrap()[0],
             (
                 "/cron/create".into(),
                 json!({"prompt": "check the build", "cron": "*/10 * * * *",
-                "thread": "telegram:42"})
+                "thread": "telegram:42", "number": 7})
             )
         );
         assert!(
-            command(&endpoints, "cron create", "7m nope", "telegram:42")
+            command(&endpoints, "cron create", "0m nope", TOLD)
                 .await
                 .is_err()
         );
         assert!(
-            command(&endpoints, "task stop", "everything", "telegram:42")
+            command(&endpoints, "task stop", "everything", TOLD)
                 .await
                 .is_err()
         );

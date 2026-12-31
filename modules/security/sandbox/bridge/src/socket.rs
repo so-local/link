@@ -440,15 +440,16 @@ mod tests {
     #[test]
     fn a_private_socket_is_never_seen_open() {
         if std::env::var_os(UMASK_CHILD).is_none() {
-            let output = link_secretive::process::command(std::env::current_exe().unwrap())
-                .args([
-                    "socket::tests::a_private_socket_is_never_seen_open",
-                    "--exact",
-                    "--test-threads=1",
-                ])
-                .env(UMASK_CHILD, "1")
-                .output()
-                .unwrap();
+            let output =
+                link_secretive::process::command(link_secretive::process::program().unwrap())
+                    .args([
+                        "socket::tests::a_private_socket_is_never_seen_open",
+                        "--exact",
+                        "--test-threads=1",
+                    ])
+                    .env(UMASK_CHILD, "1")
+                    .output()
+                    .unwrap();
             let said = String::from_utf8_lossy(&output.stdout);
             assert!(output.status.success(), "{said}");
             assert!(said.contains("1 passed"), "{said}");

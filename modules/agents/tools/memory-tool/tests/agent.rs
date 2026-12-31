@@ -5,10 +5,8 @@
 //! sandbox, and nothing of it running once no session is open; a command
 //! in the agent's sandbox (`lnk agent harness run`) searches it at
 //! `$LNK_MEMORY` through its proxy, finding a file and a conversation by
-//! meaning and saying which is which, and notes something for itself,
-//! which only its notes file holds: the engine writes no other file of
-//! the folder, and none of it once the agent's instructions are locked.
-//! `stop` takes it away.
+//! meaning and saying which is which: the engine writes no file of the
+//! agent's folders. `stop` takes it away.
 
 //!
 //! It runs `lnk`, `lnk-agent` and `lnk-sandbox`, built in `link-core`
@@ -33,10 +31,9 @@ fn core_program(program: &str) -> PathBuf {
 /// the harness module for `lnk agent ...`, and an embedding model for
 /// `lnk model serve` (until its stdin closes), and refuses anything else,
 /// for `LNK_EXE`; and this folder's `lnk-memory-tool` in `bin`, where the
-/// harness module finds it. As `lnk model serve --port <port>` does, its
-/// model listens at the port it's given: it writes the port to `ports`,
-/// where [`embeddings_server`] listens on it, and says that address.
-fn core_with_sandbox(bin: &Path, ports: &Path) -> PathBuf {
+/// harness module finds it. Its model says it listens at `port`, where
+/// [`embeddings_server`] does.
+fn core_with_sandbox(bin: &Path, port: u16) -> PathBuf {
     let lnk = bin.join("lnk");
     link_test_kit::write_core(
         &lnk,
@@ -45,14 +42,11 @@ fn core_with_sandbox(bin: &Path, ports: &Path) -> PathBuf {
              case \"$1 $2\" in\n\
              'sandbox '*) shift; exec '{}' \"$@\" ;;\n\
              'agent '*) shift; LNK_EXE=\"$0\" exec '{}' \"$@\" ;;\n\
-             'model serve') while [ $# -gt 0 ]; do [ \"$1\" = --port ] && port=$2; shift; done\n\
-               echo \"$port\" >'{}'\n\
-               echo \"{{\\\"url\\\":\\\"http://127.0.0.1:$port\\\",\\\"description\\\":\\\"fake\\\"}}\"; exec cat >/dev/null ;;\n\
+             'model serve') echo \"{{\\\"url\\\":\\\"http://127.0.0.1:{port}\\\",\\\"description\\\":\\\"fake\\\"}}\"; exec cat >/dev/null ;;\n\
              esac\n\
              echo \"fake lnk: $*\" >&2\nexit 1\n",
             core_program("lnk-sandbox").display(),
             core_program("lnk-agent").display(),
-            ports.display(),
         ),
     )
     .unwrap();
@@ -85,31 +79,15 @@ for _ in $(seq 60); do
   sleep 0.5
 done
 printf 'SEARCH %s\n' "$reply"
-printf 'REMEMBER %s\n' "$(rpc '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"remember","arguments":{"note":"Tomatoes go in in May."},"_meta":{"link.local/thread":"telegram:42","link.local/standing":"owner"}}}')"
 "#;
 
 /// An OpenAI-style embeddings endpoint on this machine, the same vector
-/// for every text, at each port written to the pipe made at `ports`, a
-/// line each: where `lnk model serve` was told to listen
-/// ([`core_with_sandbox`]).
-fn embeddings_server(ports: &Path) {
-    let path = std::ffi::CString::new(ports.as_os_str().as_encoded_bytes()).unwrap();
-    // SAFETY: a path this test owns, made a named pipe.
-    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-    // Held open to write too, so each writer's line is read as it comes
-    // and the pipe never reads as ended between them.
-    let pipe = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(ports)
-        .unwrap();
-    std::thread::spawn(move || {
-        for port in BufReader::new(pipe).lines() {
-            let port: u16 = port.unwrap().trim().parse().unwrap();
-            let listener = TcpListener::bind(("127.0.0.1", port)).unwrap();
-            std::thread::spawn(move || embed_at(listener));
-        }
-    });
+/// for every text: its port.
+fn embeddings_server() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || embed_at(listener));
+    port
 }
 
 /// Answers each embeddings request `listener` takes, the same vector for
@@ -323,9 +301,7 @@ fn an_agent_searches_its_memory_through_its_proxy() {
         "# telegram:42\n\n## You, 2026-09-29T14:03:07Z\n\nWhen do the tomatoes go in?\n",
     )
     .unwrap();
-    let ports = root.join("ports");
-    embeddings_server(&ports);
-    let core = core_with_sandbox(&bin, &ports);
+    let core = core_with_sandbox(&bin, embeddings_server());
 
     let (ok, text) = lnk(&home, &bin, &core, &["memory", "start"]);
     assert!(ok, "{text}");
@@ -353,21 +329,18 @@ fn an_agent_searches_its_memory_through_its_proxy() {
         service.starts_with(home.join(".lnk/data/agents/memory")),
         "{argv:?}"
     );
-    // What it serves the agent with: its files read, its state and notes
-    // written, its model served outside.
+    // What it serves the agent with: its files read, its state written,
+    // its model served outside.
     let record: serde_json::Value =
         serde_json::from_slice(&std::fs::read(service.join("agents/m4i9n2x7k1ab.json")).unwrap())
             .unwrap();
-    // Its state in its data, its notes in its own folder, beside Home;
-    // of those it reads its conversations' copies and skills, and their
-    // events, alone.
+    // Its state in its data, beside Home; of its own folder it reads its
+    // conversations' copies and skills, and their events, alone.
     let data = home.join(".lnk/data/agents/main");
     let state = data.join("memory/link");
-    // Its notes in its own folder's `memory/notes.md`.
-    let notes = own.join("memory");
     assert_eq!(Path::new(record["folder"].as_str().unwrap()), files);
     assert_eq!(Path::new(record["state"].as_str().unwrap()), state);
-    assert_eq!(Path::new(record["notes"].as_str().unwrap()), notes);
+    assert!(record.get("notes").is_none(), "{record}");
     assert_eq!(
         record["reads"],
         serde_json::json!([own.join("chats"), own.join("skills"), data.join("chats")])
@@ -380,9 +353,7 @@ fn an_agent_searches_its_memory_through_its_proxy() {
         serde_json::json!([documents.canonicalize().unwrap()])
     );
     assert_eq!(record["model"], "qwen3-embedding");
-    assert!(record.to_string().contains("--notes"), "{record}");
-    // Its notes written unasked, as its reads are.
-    assert!(tool.to_string().contains(r#""remember""#), "{tool}");
+    assert!(!tool.to_string().contains(r#""remember""#), "{tool}");
 
     // A second agent of the same owner, with a file of its own.
     let beans = home.join("Link/Agents/other/home");
@@ -426,8 +397,8 @@ fn an_agent_searches_its_memory_through_its_proxy() {
     );
     let services = engine_services(&root);
     assert_eq!(services.len(), 1, "{services:?}");
-    // In its sandbox, each agent's notes are written, their
-    // conversations and the rest of their files never; it reads its own
+    // In its sandbox, no agent's folder is written, their conversations
+    // and files never; it reads its own
     // program, not the folder it's in, with `lnk` and every module.
     let sandboxed = sandbox_of(services[0]);
     let at = |flag: &str, path: &Path| {
@@ -439,7 +410,7 @@ fn an_agent_searches_its_memory_through_its_proxy() {
         at("--files.write", &state) && at("--files.read", &files) && at("--files.read", &beans),
         "{sandboxed:?}"
     );
-    assert!(at("--files.write", &notes), "{sandboxed:?}");
+    assert!(!at("--files.write", &own.join("memory")), "{sandboxed:?}");
     // Each agent's way to its storage bridge, a folder of its owner's in
     // the runtime folder, which every agent's sandbox hides: where its
     // machine keeps what memory reads off its folder. The service is told
@@ -497,7 +468,7 @@ fn an_agent_searches_its_memory_through_its_proxy() {
     );
     let ends = sandboxed.iter().position(|a| a == "--").unwrap();
     let probe = format!(
-        "echo x > '{3}/memory/probe' && ! (echo x > '{3}/chats/telegram-42/probe') \
+        "! (echo x > '{3}/memory/probe') && ! (echo x > '{3}/chats/telegram-42/probe') \
          && ! (echo x > '{0}/notes/probe') && ! (echo x > '{1}/notes/probe') \
          && ! (echo x > '{2}/agents/m4i9n2x7k1ab.json') \
          && (echo PLANTED >> '{2}/service.log' || true) && echo PROBED",
@@ -519,7 +490,7 @@ fn an_agent_searches_its_memory_through_its_proxy() {
     assert!(!own.join("chats/telegram-42/probe").exists());
     let log = std::fs::read_to_string(service.join("service.log")).unwrap_or_default();
     assert!(!log.contains("PLANTED"), "{log}");
-    std::fs::remove_file(notes.join("probe")).unwrap();
+    assert!(!own.join("memory/probe").exists());
     // An agent's sandbox never sees the service, its socket or what it
     // serves: only Link names an agent to it.
     let look = format!(
@@ -547,6 +518,18 @@ fn an_agent_searches_its_memory_through_its_proxy() {
     assert!(
         ok && text.contains("LOOKED") && !text.contains("SEEN"),
         "{text}"
+    );
+    // By meaning too, once its model is up: its sandbox reaches the server
+    // Link started for it, at the address Link holds.
+    link_test_kit::wait::eventually(
+        "a search by meaning",
+        std::time::Duration::from_secs(20),
+        || {
+            main_session
+                .search("tomatoes")
+                .contains(r#""matched":"both""#)
+                .then_some(())
+        },
     );
     // With no session open, nothing of it runs.
     drop((main_session, other_session));
@@ -607,44 +590,23 @@ fn an_agent_searches_its_memory_through_its_proxy() {
         .find_map(|l| l.strip_prefix("SEARCH "))
         .unwrap_or_else(|| panic!("{text}"));
     let search: serde_json::Value = serde_json::from_str(line).unwrap_or_else(|_| panic!("{text}"));
-    let mut kinds: Vec<&str> = search["result"]["structuredContent"]["results"]
+    // An outside client is given the fenced text, and no copy beside it.
+    assert!(
+        search["result"].get("structuredContent").is_none(),
+        "{text}"
+    );
+    let search = crate::document(&search);
+    let results = search["results"]
         .as_array()
-        .unwrap_or_else(|| panic!("{text}"))
+        .unwrap_or_else(|| panic!("{text}"));
+    let mut kinds: Vec<&str> = results
         .iter()
         .map(|r| r["kind"].as_str().unwrap())
         .collect();
     kinds.sort();
     assert_eq!(kinds, ["conversation", "file"], "{text}");
     // Found by meaning too: the sandbox reached the model served for it.
-    assert!(line.contains(r#""matched":"both""#), "{text}");
-    // A note, unasked: the agent's notes hold it.
-    let remembered = text
-        .lines()
-        .find_map(|l| l.strip_prefix("REMEMBER "))
-        .unwrap_or_else(|| panic!("{text}"));
-    assert!(remembered.contains(r#""done":"added""#), "{text}");
-    // Saying the conversation it was saved in.
-    assert_eq!(
-        std::fs::read_to_string(notes.join("notes.md")).unwrap(),
-        "- Tomatoes go in in May. (from telegram:42)\n"
-    );
-
-    // Its instructions locked (its sandbox file's `[files]`): defined
-    // again, with no notes and nothing of its files written.
-    std::fs::create_dir_all(home.join(".lnk/safe/agents/main")).unwrap();
-    std::fs::write(
-        home.join("Link/Safe/Agents/main/sandbox.toml"),
-        "schema = 1\n[files]\nwrite = [\"work\"]\nread = [\"conversations\", \"instructions\"]\n",
-    )
-    .unwrap();
-    let (ok, text) = lnk(&home, &bin, &core, &["-a", "main", "memory", "start"]);
-    assert!(ok, "{text}");
-    let tool = std::fs::read_to_string(&tool_file).unwrap();
-    assert!(!tool.contains("remember"), "{tool}");
-    let record = std::fs::read_to_string(service.join("agents/m4i9n2x7k1ab.json")).unwrap();
-    assert!(!record.contains("--notes"), "{record}");
-    let kept: serde_json::Value = serde_json::from_str(&record).unwrap();
-    assert!(kept["notes"].is_null(), "{record}");
+    assert!(results.iter().any(|r| r["matched"] == "both"), "{text}");
     // Its index is kept in the agent's data, outside Home and its own
     // folder.
     assert!(data.join("memory/link/index.sqlite").is_file(), "{text}");

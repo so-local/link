@@ -5,7 +5,7 @@ Every function the `code-tool` module's program offers a model once an agent's h
 
 ## Fills and Conditions
 
-A word in braces is a fill, which the program gives when it offers its functions: text in a description, or an argument's choices. This module's fills are `{languages}`.
+A word in braces is a fill, which the program gives when it offers its functions: text in a description, or an argument's choices. This module's fills are `{languages}`, `{not}`, and `{yours}`.
 
 ## `definition`
 
@@ -63,7 +63,7 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 
 ## `diagnostics`
 
-What the language server finds wrong in a file: errors and warnings, each with its line. Without a file, every problem the servers started so far report. Serves {languages}.
+What the language server finds wrong in a file: errors and warnings, each with its line. Without a file, every problem the servers started so far report. Serves {languages}; a server starts at its language's first call, which can be slow.{not}{yours}
 
 It is always offered. It only reads (`readOnlyHint` true). It stays on the machine (`openWorldHint` false). Its call's title shows `file_path`. It takes `file_path`, string: A file in your files folder, as a path from it.
 
@@ -71,7 +71,7 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 ```json
 {
   "name": "diagnostics",
-  "description": "What the language server finds wrong in a file: errors and warnings, each with its line. Without a file, every problem the servers started so far report. Serves {languages}.",
+  "description": "What the language server finds wrong in a file: errors and warnings, each with its line. Without a file, every problem the servers started so far report. Serves {languages}; a server starts at its language's first call, which can be slow.{not}{yours}",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {

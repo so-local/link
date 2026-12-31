@@ -21,7 +21,7 @@ impl Spec {
         let mut files = self.files.as_ref();
         let mut os_files = Vec::new();
         while let Some(f) = files {
-            for list in [&f.write, &f.read, &f.write_dot_files, &f.hide] {
+            for list in [&f.write, &f.read, &f.write_dot_files, &f.keep, &f.hide] {
                 paths.extend(list.iter().flatten());
             }
             os_files.extend(
@@ -72,7 +72,7 @@ impl Spec {
                 "files",
                 Files,
                 [write, read, write_dot_files],
-                [hide]
+                [keep, hide]
             )?,
             network: on_os!(&self.network, os, "network", Network, [mode], [])?,
             internet: on_os!(
@@ -107,7 +107,7 @@ impl Spec {
     }
 
     /// This spec with `flags`' sections over its own: a key a flag gives
-    /// replaces the file's, but `hide`, which adds up. Both already
+    /// replaces the file's, but `keep` and `hide`, which add up. Both already
     /// [`Spec::on`] one OS.
     pub fn with(&self, flags: &Spec) -> Spec {
         fn over<T: Clone>(
@@ -125,7 +125,7 @@ impl Spec {
             name: flags.name.clone().or_else(|| self.name.clone()),
             version: flags.version.or(self.version),
             files: over(&self.files, &flags.files, |b, f| {
-                layer!(b, f, [write, read, write_dot_files], [hide])
+                layer!(b, f, [write, read, write_dot_files], [keep, hide])
             }),
             network: over(&self.network, &flags.network, |b, f| {
                 layer!(b, f, [mode], [])
@@ -175,6 +175,7 @@ impl Spec {
             files.write = paths(&files.write)?;
             files.read = paths(&files.read)?;
             files.write_dot_files = paths(&files.write_dot_files)?;
+            files.keep = paths(&files.keep)?;
             files.hide = paths(&files.hide)?;
         }
         if let Some(commands) = &mut spec.commands

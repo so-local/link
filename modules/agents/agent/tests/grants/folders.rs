@@ -21,6 +21,7 @@ fn its_prompt_is_read_from_its_own_folder() {
         said.contains("Be brief.") && said.contains("Read a tide table."),
         "{said}"
     );
+    assert_eq!(ok(&world.lnk(&["show", "main", "--instructions"])), said);
 }
 
 /// `lnk agent chat export --format` runs its harness's step writing the
@@ -63,6 +64,8 @@ fn a_new_agents_home_keeps_its_own_folders() {
         "main",
         "--harness",
         "tidy",
+        "--model.service",
+        "anthropic",
         "--foreground",
         "--run.files",
         &files,
@@ -93,7 +96,14 @@ fn an_agent_created_first_keeps_a_repositorys_folders() {
     let repo = world.home.join("repo");
     std::fs::create_dir_all(repo.join("skills/lint")).unwrap();
     std::fs::write(repo.join("skills/lint/SKILL.md"), "the repository's").unwrap();
-    let used = world.lnk(&["create", "main", "--harness", "tidy"]);
+    let used = world.lnk(&[
+        "create",
+        "main",
+        "--harness",
+        "tidy",
+        "--model.service",
+        "anthropic",
+    ]);
     assert!(
         world
             .home

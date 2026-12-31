@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use tokio::sync::mpsc;
 
-use super::{Harness, Marks, off_runtime};
+use super::{Ask, Harness, Marks, Turn, off_runtime};
 use crate::agent::{Agent, Thread};
 use crate::event::{self, Event};
 use crate::goal::{self, Goal, Verdict};
@@ -135,6 +135,28 @@ impl Harness {
         })
     }
 
+    /// Why `turn` makes no more calls, where it goes toward a goal whose
+    /// tokens are spent with `answer`, its model's next after `events`.
+    pub(super) fn goal_spent(
+        &self,
+        turn: &Turn<'_>,
+        ask: &Ask<'_>,
+        events: &[Event],
+        answer: &Event,
+    ) -> anyhow::Result<Option<String>> {
+        let Some(limits) = &ask.goals else {
+            return Ok(None);
+        };
+        if limits.tokens.is_none() || !crate::waiting::answering(events).any(goal::is_toward) {
+            return Ok(None);
+        }
+        let Some((goal, _)) = self.pursued(turn.agent, turn.thread)? else {
+            return Ok(None);
+        };
+        let goal = goal::advance(Some(goal), std::slice::from_ref(answer));
+        Ok(goal.and_then(|goal| goal::tokens_spent(&goal, limits)))
+    }
+
     /// Whether `goal` holds after `answer`, as its agent's model judges,
     /// asked alone: no conversation, no tools.
     pub async fn judged(
@@ -156,17 +178,18 @@ impl Harness {
             system: goal::JUDGE,
             messages: &messages,
             tools: &[],
-            no_calls: false,
             answer: 256,
             window: 32768,
             price: None,
             above: &[],
+            offers: &[],
             thinking: model::Think::default(),
             fast: false,
             chat: Some(&chat),
             spans: &[],
             parent: Some(thread.name()),
-            cache: None,
+            data: None,
+            cache: link_model_contract::chat::Cache::Unasked,
         };
         // Nobody reads it as it's written.
         let (unread, _) = mpsc::channel(1);
@@ -183,6 +206,34 @@ impl Harness {
         Ok(goal::verdict(&said.text))
     }
 
+    /// Stops `thread`, as its owner asks: its goal ended, so nothing goes on
+    /// toward it, and its running turn asked to end. Whether it had a goal.
+    /// In that order, so a turn toward it that starts meanwhile either
+    /// finds the goal ended ([`Self::goal_ended`]) or is asked to end.
+    pub fn stop(&self, agent: &Agent, thread: &Thread) -> anyhow::Result<bool> {
+        let ended = self.pursued(agent, thread).and_then(|pursued| {
+            let goal = pursued.is_some();
+            if goal {
+                self.end_goal(agent, thread, goal::YOU_STOPPED)?;
+            }
+            Ok(goal)
+        });
+        // Even where the goal couldn't be ended.
+        self.interrupt(agent, thread)?;
+        ended
+    }
+
+    /// Whether `message` is the agent's own turn toward a goal `thread` no
+    /// longer pursues, so it isn't taken.
+    pub(super) fn goal_ended(
+        &self,
+        agent: &Agent,
+        thread: &Thread,
+        message: &Event,
+    ) -> anyhow::Result<bool> {
+        Ok(goal::is_going_on(message) && self.pursued(agent, thread)?.is_none())
+    }
+
     /// Ends `thread`'s goal, saying why: an event of its own, never sent
     /// to the model, that `/goal` names.
     pub fn end_goal(&self, agent: &Agent, thread: &Thread, why: &str) -> anyhow::Result<()> {
@@ -194,5 +245,34 @@ impl Harness {
             ..Event::default()
         };
         off_runtime(|| self.append_next(agent, thread, &mut ended, &mut events))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::agent::{Agent, Agents, Thread};
+    use std::sync::Arc;
+
+    /// A chat's goal is pursued once at a time by a harness, and a
+    /// pursuit of another harness's in the same process never stops it:
+    /// that one has agents and a store of its own.
+    #[test]
+    fn a_goal_is_pursued_once_at_a_time_by_its_harness() {
+        let harness = || {
+            let agents = Agents::default();
+            Harness::new(agents.clone(), Arc::new(crate::store::Files::new(agents))).unwrap()
+        };
+        let (one, other) = (harness(), harness());
+        let agent = Agent::new("main").unwrap();
+        let thread = Thread::new("telegram:42").unwrap();
+        let pursued = one.pursuing(&agent, &thread).expect("pursued");
+        assert!(one.pursuing(&agent, &thread).is_none(), "pursued twice");
+        assert!(
+            other.pursuing(&agent, &thread).is_some(),
+            "another's held it"
+        );
+        drop(pursued);
+        assert!(one.pursuing(&agent, &thread).is_some(), "never let go");
     }
 }

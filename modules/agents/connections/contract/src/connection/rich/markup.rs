@@ -44,7 +44,13 @@ pub fn unfenced(text: &str, fence: &str) -> String {
         return text.to_string();
     };
     let open = &fence[..fence.len() - last.len_utf8()];
-    text.replace(fence, &format!("{open}\u{200b}{last}"))
+    let apart = format!("{open}\u{200b}{last}");
+    let mut text = text.to_string();
+    // A longer run holds another fence once its first is apart.
+    while text.contains(fence) {
+        text = text.replace(fence, &apart);
+    }
+    text
 }
 
 /// `blocks` as `chat` writes them: blocks a blank line apart, a list's

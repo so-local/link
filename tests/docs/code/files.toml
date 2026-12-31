@@ -103,6 +103,13 @@ purpose = "One case of a specification each: the specification as a user writes 
 reader = "each specification's owning crate's tests, and the docs code checks"
 
 [[kind]]
+id = "upgrade-rules"
+title = "Upgrade rules"
+paths = ["tests/repository/upgrades.toml"]
+purpose = "How dependencies are upgraded: how long a release takes to settle, and the packages that move together"
+reader = "`link-repository-check`'s upgrades report"
+
+[[kind]]
 id = "repository-policy"
 title = "Repository policy"
 paths = ["tests/docs/", "tests/repository/"]

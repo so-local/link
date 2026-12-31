@@ -67,6 +67,21 @@ pub(super) fn handed_of(
     )])
 }
 
+/// The ID that sandbox `name`'s run is bound by. One too long for a keyring
+/// ends in its digest: only cut short, two would be one caller.
+fn caller_of(name: &str) -> String {
+    let whole = format!("{}{name}", link_sandbox_client::grants::RUN_PREFIX);
+    if whole.len() <= link_sandbox_binding::AGENT_MAX {
+        return whole;
+    }
+    let digest = link_digest::sha256(name.as_bytes());
+    let ends = &digest[..digest.len().min(16)];
+    let kept = whole
+        .chars()
+        .take(link_sandbox_binding::AGENT_MAX - ends.len() - 1);
+    format!("{}-{ends}", kept.collect::<String>())
+}
+
 /// `proxy`'s routes and who calls them, for sandbox `name`'s proxy: its
 /// own caller, or one bound for the run in this machine's keyring
 /// (`run-<name>`, of this user), when it has routes and none.
@@ -88,10 +103,7 @@ fn routed(name: &str, proxy: &Proxy) -> anyhow::Result<Routed> {
         return Ok(Routed::default());
     }
     let identity = link_sandbox_binding::Identity {
-        agent: format!("{}{name}", link_sandbox_client::grants::RUN_PREFIX)
-            .chars()
-            .take(64)
-            .collect(),
+        agent: caller_of(name),
         service: String::new(),
         owner: link_machine::owner::local_owner()?,
         teams: Vec::new(),
@@ -117,12 +129,12 @@ pub(super) fn routes_args(
 ) -> anyhow::Result<(Option<PathBuf>, Option<String>)> {
     let file = routes_file(way.name)?;
     if way.proxy.routes.is_empty() {
-        let _ = std::fs::remove_file(&file);
+        link_format::aside_unless_missing(&file, std::fs::remove_file(&file));
         return Ok((None, None));
     }
     if by == Secrets::Handed {
         // A file left by a run of before goes: handed, none is read.
-        let _ = std::fs::remove_file(&file);
+        link_format::aside_unless_missing(&file, std::fs::remove_file(&file));
         return Ok((None, Some(ROUTES_HANDED.into())));
     }
     // Never a value in the file: names, which each route's bridge reads
@@ -142,4 +154,22 @@ pub fn routes_file(name: &str) -> anyhow::Result<PathBuf> {
     rules_file(name)?;
     let [routes, _] = link_sandbox_client::secret_files(name);
     Ok(routes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Two sandboxes whose long names differ only at their ends are two
+    /// callers, each as a keyring takes it.
+    #[test]
+    fn long_names_stay_apart() {
+        let long = "a".repeat(80);
+        let callers = ["one", "two"].map(|ends| caller_of(&format!("{long}-{ends}")));
+        assert_ne!(callers[0], callers[1]);
+        for caller in callers {
+            link_sandbox_binding::check_agent(&caller).unwrap();
+        }
+        assert_eq!(caller_of("dev-1a2b3c4d"), "run-dev-1a2b3c4d");
+    }
 }

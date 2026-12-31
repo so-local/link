@@ -12,9 +12,9 @@ fn every_route_is_served_at_its_path() {
         ("/_link/question/create", Caller::Agent, "question:create"),
         ("/_link/tool/list", Caller::Agent, "tool:list"),
         ("/_link/browser/click", Caller::Agent, "browser:click"),
-        ("/_link/memory/show", Caller::Program, "memory:show"),
+        ("/_link/notepad/show", Caller::Program, "notepad:show"),
         ("/_link/memory/search", Caller::Agent, "memory:search"),
-        ("/_link/task/plan", Caller::Agent, "task:plan"),
+        ("/_link/task/run", Caller::Agent, "task:run"),
         ("/_link/web/fetch", Caller::Agent, "web:fetch"),
     ] {
         let (at, _) = route(&actions, path, caller).unwrap_or_else(|| panic!("{path}"));

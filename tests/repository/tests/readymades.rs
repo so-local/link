@@ -109,66 +109,63 @@ fn a_home_file_of_another_kind_is_refused() {
     assert_eq!(entries("photo.png", "").len(), 1);
 }
 
-/// A readymade's pinned models and its `needs` say the same providers:
-/// every agent's `[behavior.model] default` names a hosted provider's
-/// prefix (`anthropic/`, `openai/` or `openrouter/`), and its archive's
-/// `needs` names that provider, so an owner with only another provider's
-/// key is told before the agent starts, never by the agent's first call.
+/// A readymade recommends a level and its archive asks for a model choice,
+/// without choosing a service or pinning a provider-specific model.
 #[test]
-fn every_readymades_pinned_model_is_a_provider_its_archive_needs() {
+fn every_readymade_recommends_a_level_and_needs_a_model() {
     let here = Path::new(env!("CARGO_MANIFEST_DIR"));
     let root = here.join("../..").canonicalize().unwrap();
     let archives = root.join("agents/readymade");
-    let titles = [
-        ("anthropic", "Anthropic"),
-        ("openai", "OpenAI"),
-        ("openrouter", "OpenRouter"),
-    ];
-    let mut problems = Vec::new();
-    let mut pinned = 0;
+    let mut seen = 0;
     for archive in std::fs::read_dir(&archives).unwrap().flatten() {
         let folder = archive.path();
-        let Ok(manifest) = std::fs::read_to_string(folder.join("archive.toml")) else {
+        if !folder.join("archive.toml").exists() {
             continue;
-        };
-        let name = archive.file_name().to_string_lossy().into_owned();
-        let manifest: toml::Table = manifest.parse().unwrap();
-        let needs: Vec<&str> = manifest["needs"]
-            .as_array()
-            .map(|all| all.iter().filter_map(|n| n.as_str()).collect())
-            .unwrap_or_default();
-        let agents = folder.join("Safe/Agents");
-        for agent in std::fs::read_dir(&agents).unwrap().flatten() {
+        }
+        let manifest: toml::Table = std::fs::read_to_string(folder.join("archive.toml"))
+            .unwrap()
+            .parse()
+            .unwrap();
+        let needs = manifest["needs"].as_array().unwrap();
+        assert!(
+            needs.iter().any(|need| need.as_str() == Some("Model")),
+            "{}: no model choice",
+            folder.display()
+        );
+        for agent in std::fs::read_dir(folder.join("Safe/Agents"))
+            .unwrap()
+            .flatten()
+        {
             let settings = agent.path().join("agent.toml");
-            let Ok(text) = std::fs::read_to_string(&settings) else {
-                continue;
-            };
-            let table: toml::Table = text.parse().unwrap();
-            let Some(model) = table
-                .get("behavior")
-                .and_then(|b| b.get("model"))
-                .and_then(|m| m.get("default"))
-                .and_then(|d| d.as_str())
-            else {
-                continue;
-            };
-            pinned += 1;
-            let who = format!("{name}/{}", agent.file_name().to_string_lossy());
-            let prefix = model.split('/').next().unwrap_or_default();
-            match titles.iter().find(|(id, _)| *id == prefix) {
-                None => problems.push(format!(
-                    "{who}: pins {model:?}, which names no hosted provider's prefix"
-                )),
-                Some((_, title)) if !needs.contains(title) => problems.push(format!(
-                    "{who}: pins {model:?} but its archive's needs {needs:?} don't name {title}"
-                )),
-                Some(_) => {}
+            let table: toml::Table = std::fs::read_to_string(&settings).unwrap().parse().unwrap();
+            let model = table["behavior"]["model"].as_table().unwrap();
+            assert!(
+                matches!(
+                    model.get("level").and_then(toml::Value::as_str),
+                    Some("low" | "medium" | "high")
+                ),
+                "{}: no valid level",
+                settings.display()
+            );
+            for field in ["default", "service", "maker"] {
+                assert!(
+                    !model.contains_key(field),
+                    "{}: chooses {field}",
+                    settings.display()
+                );
             }
+            for provider in ["anthropic", "openai", "openrouter", "local", "ollama"] {
+                assert!(
+                    model
+                        .get(provider)
+                        .and_then(|table| table.get("default"))
+                        .is_none(),
+                    "{}: pins {provider}'s model",
+                    settings.display()
+                );
+            }
+            seen += 1;
         }
     }
-    assert!(
-        pinned > 0,
-        "no readymade agent pins a model: the audit read nothing"
-    );
-    assert!(problems.is_empty(), "{}", problems.join("\n"));
+    assert!(seen > 0, "the readymade audit read no agents");
 }

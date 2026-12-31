@@ -1,0 +1,50 @@
+# The Slack app a cloud has the owner make for an agent it hosts
+# (`describe --json`'s `app`): Slack's create-app page with this manifest
+# filled in, its events pushed to the cloud's address, and the two
+# secrets the owner enters once it's installed, kept together in one
+# secret. Its scopes and events live here alone: mentions and direct
+# messages, and the files in them, nothing more.
+page = "https://api.slack.com/apps?new_app=1"
+query = "manifest_json"
+fields = ["bot_token", "signing_secret"]
+# Slack signs each push with the app's signing secret.
+signs = "signing_secret"
+# Before the owner enters the signing secret, sift answers Slack's check
+# of the address alone, which Slack makes as the app is made.
+unconnected = { unconnected = true }
+
+[manifest.display_information]
+name = "Link {name}"
+description = "Your agent, through Link"
+
+[manifest.features.bot_user]
+display_name = "Link {name}"
+always_online = true
+
+[manifest.features.app_home]
+home_tab_enabled = false
+messages_tab_enabled = true
+messages_tab_read_only_enabled = false
+
+[manifest.oauth_config.scopes]
+bot = [
+    "app_mentions:read",
+    "chat:write",
+    "files:read",
+    "files:write",
+    "chat:write.customize",
+    "im:history",
+    "im:read",
+    "im:write",
+    "users:read",
+    "commands",
+]
+
+[manifest.settings]
+socket_mode_enabled = false
+org_deploy_enabled = false
+token_rotation_enabled = false
+
+[manifest.settings.event_subscriptions]
+request_url = "{url}"
+bot_events = ["app_mention", "message.im"]

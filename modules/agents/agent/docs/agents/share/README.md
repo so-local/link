@@ -2,11 +2,11 @@
 
 > Make Any Agent and Share It
 
-People share agents the way they share open-source code: start from one someone made, make it your own, and pass it on to your friends or publish it for everyone. One archive file carries an agent from one person to another, with [`lnk archive export`](../../../../../tooling/archive/docs/tooling/archive/README.md#export) and [`lnk archive import`](../../../../../tooling/archive/docs/tooling/archive/README.md#import).
+**Share an agent as one file that a friend can start.** Start from one someone made, make it your own, and pass it on to your friends or publish it for everyone. [`lnk archive export`](../../../../../tooling/archive/docs/tooling/archive/README.md#export) writes that file to `~/Link/Archive`, and your friend opens it with [`lnk archive import`](../../../../../tooling/archive/docs/tooling/archive/README.md#import). The [command reference](../../../../../tooling/archive/docs/more/reference/modules/tooling/archive.md) lists every flag.
 
 ```sh
-lnk archive export --select agent.link-up
-lnk archive import link-fitness-coach.tar.gz
+lnk archive export --select agent.link-up --without chats --without memory
+lnk archive import ~/Downloads/fitness-coach.tar.gz
 lnk agent start --agent fitness-coach
 ```
 
@@ -28,7 +28,7 @@ it, and they can improve it and pass it on.
 ## Make an Agent Worth Sharing
 
 An agent is plain files you can read and change: its instructions,
-skills, tools, sandbox, and Home. [Make an Agent Worth Sharing](worth-sharing.md)
+skills, tools, sandbox, and Home. [Prepare an Agent](worth-sharing.md)
 shows how to get the most out of each, whether you started the agent from
 scratch, imported it, or mean to give it away.
 
@@ -70,8 +70,8 @@ readymade agents.
 
 ## Docs
 
-- [Make an Agent Worth Sharing](worth-sharing.md): Get the most out of an agent by shaping its instructions, skills, tools, and Home, whether you started it from scratch, imported it, or mean to give it away
-- [Export Your Agent](export.md): Export an agent you made to one archive file, and give it to your friends or your community
-- [Import an Agent](import.md): Import an agent a friend, your community, or Local Link made, and start it as your own
+- [Prepare an Agent](worth-sharing.md): Get the most out of an agent by shaping its instructions, skills, tools, and Home
+- [Export Your Agent](export.md): Export an agent you made to one archive file
+- [Import an Agent](import.md): Import an agent a friend, your community, or Local Link made
 
 <!-- docs-tree:end -->

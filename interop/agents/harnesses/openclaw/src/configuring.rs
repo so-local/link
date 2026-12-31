@@ -2,53 +2,33 @@
 //! servers and the config sections it sets.
 
 use super::*;
+use crate::workarounds::boot_identity as boot;
+use link_files::nofollow::Dir;
+use link_format::Reported;
+use link_harness_contract::harness::traces::Sent;
+use std::process::Stdio;
+use std::time::Duration;
 
 /// The MCP servers Link added to OpenClaw's settings, in its home's
 /// `.openclaw/`, so it removes only its own.
 pub(crate) const TOOLS_RECORD: &str = "link-tools.json";
 
-/// The settings Link hands `configure` that it never reads: the agent's
-/// spec and what Link knows of its model and its surroundings
-/// (teammates, the commands here), which change without OpenClaw's
-/// configuration changing; and a fallback model, which it doesn't take.
-const NOT_READ: &[&str] = &[
-    "actions",
-    "spec",
-    "identity",
-    "remembered",
-    "defaults",
-    "model_facts",
-    "environment",
-    "fallback",
-    "fallback_facts",
-    "tools",
-    "memory",
-];
-
-/// Of the settings `input`, what [`configure`] reads, as bytes to tell
-/// whether it changed since the last one: the rest left out, so a
-/// teammate added doesn't run OpenClaw's CLI again.
-pub(super) fn read_by_configure(input: &str) -> anyhow::Result<Vec<u8>> {
-    let mut settings: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_str(input).within("reading settings on stdin")?;
-    for key in NOT_READ {
-        settings.remove(*key);
-    }
-    // These values are written only to `.env`, which is refreshed on
-    // every configure. Link rotates its endpoint key at a start, and a
-    // user can rotate a provider key without changing OpenClaw's JSON
-    // structure. Neither should pay for a Node process per config key.
-    settings.remove("endpoint_key");
-    if let Some(model) = settings.get_mut("model").and_then(|m| m.as_object_mut()) {
-        model.remove("api_key");
-        // Provider JSON names the environment variable, never this URL.
-        // Its presence selects that provider entry; its rotating secret
-        // and address are refreshed in `.env`.
-        if model.get("base_url").is_some_and(|url| !url.is_null()) {
-            model.insert("base_url".into(), true.into());
-        }
-    }
-    Ok(serde_json::to_vec(&settings)?)
+/// What [`configure`] tells OpenClaw for `settings` at `prefix`, as bytes to
+/// tell whether it changed since the last one. Taken from what it writes,
+/// never from the settings less a list of names: Link hands addresses
+/// holding each start's own secret, and one more of them would run
+/// OpenClaw's CLI at every start. What `.env` holds is refreshed on every
+/// configure, so a key or an address that changed is none of it.
+pub(super) fn told(settings: &Settings, prefix: &Path) -> anyhow::Result<Vec<u8>> {
+    let model = &settings.model;
+    let facts = settings.model_facts.as_ref().map(|known| &known.facts);
+    Ok(serde_json::to_vec(&(
+        sections(settings, prefix)?,
+        providers(model, facts),
+        &model.provider,
+        model_id(model),
+        model.base_url.is_some(),
+    ))?)
 }
 
 /// Refreshes the values OpenClaw reads from `.env`. This is deliberately
@@ -61,7 +41,7 @@ pub(super) fn configure_environment(settings: &Settings) -> Result<(), Report> {
         // Link's key for this start, which its bridge sends: else its own.
         match (
             &settings.endpoint_key,
-            harness::read_env_file(&env_file, "LNK_OPENCLAW_GATEWAY_TOKEN"),
+            harness::read_env_file(&env_file, "LNK_OPENCLAW_GATEWAY_TOKEN")?,
         ) {
             (Some(key), _) => key.expose_owned(),
             (None, Some(token)) => token,
@@ -105,20 +85,59 @@ pub(super) fn configure_environment(settings: &Settings) -> Result<(), Report> {
         }
     }
     secrets.retain(|(name, value)| *name != MODEL_URL || value.is_some());
-    harness::merge_env_file(&env_file, &secrets).within("writing its .env")?;
+    harness::merge_env_file(&own(env_file), &secrets).within("writing its .env")?;
     Ok(())
 }
 
 /// Refresh native MCP endpoints even when only the proxy's address or
 /// credential changed, without invoking the structural Node CLI.
 pub(super) fn configure_endpoints(settings: &Settings) -> Result<(), Report> {
-    let servers = settings.mcp_servers();
-    let gone = harness::tools_gone(&prefix().join(TOOLS_RECORD), &servers)?;
-    write_mcp_servers(&prefix().join("openclaw.json"), &servers, &gone)?;
-    Ok(())
+    Ok(endpoints_in(&link_files::home_dir(), settings)?)
 }
 
-pub(super) fn configure(settings: &Settings) -> Result<(), Report> {
+/// Link's tools at their own addresses, as `configure` kept them for
+/// `serve`, in OpenClaw's home `prefix`.
+pub(super) fn served_tools(prefix: &Path) -> PathBuf {
+    prefix.join("link-served.json")
+}
+
+/// The hub's key, the gateway's token too, in its `.env`.
+pub(super) const ENDPOINT_KEY: &str = "LNK_OPENCLAW_GATEWAY_TOKEN";
+
+/// [`configure_endpoints`] of home `home`.
+fn endpoints_in(home: &std::path::Path, settings: &Settings) -> anyhow::Result<()> {
+    let prefix = crate::installing::prefix_in(home);
+    let own = |name| Kept::in_home(home, prefix.join(name));
+    // Each at the hub, which says whose message a call answers and passes it
+    // on: one set for every chat, as OpenClaw takes no session's own.
+    let tools = link_harness_hub::Tools::of(settings);
+    tools.keep(home, &served_tools(&prefix))?;
+    let key = harness::read_env_file(&prefix.join(".env"), ENDPOINT_KEY)?
+        .within("the hub has no key for its tools' addresses")?;
+    let servers = tools.addresses(crate::endpoint_port(), &key.into());
+    let gone = harness::tools_gone(&own(TOOLS_RECORD), &servers)?;
+    write_mcp_servers(&own("openclaw.json"), &servers, &gone)
+}
+
+/// `path` of this home, which the agent writes: never followed out of it.
+fn own(path: PathBuf) -> Kept {
+    Kept::in_home(&link_files::home_dir(), path)
+}
+
+/// OpenClaw's settings in home `home`, which is leaving Link, set aside where
+/// OpenClaw couldn't read them either.
+pub(super) fn set_aside_unread(home: &Path) -> anyhow::Result<()> {
+    let path = crate::installing::prefix_in(home).join("openclaw.json");
+    home_files::set_aside_unread(home, &path, |text| match crate::json5::parse(text) {
+        Ok(serde_json::Value::Object(_)) => Ok(()),
+        Ok(_) => Err("it isn't an object".to_string()),
+        Err(err) => Err(err.to_string()),
+    })
+}
+
+/// Sets OpenClaw up for `settings`: whether all of it is done. What it
+/// couldn't unset is said, and left for the next start to unset.
+pub(super) fn configure(settings: &Settings) -> Result<bool, Report> {
     if !bin().is_file() {
         return Err(Report::error(sentence!("OpenClaw isn't installed."))
             .next(cmd!("lnk agent start"), "install it by starting the agent"));
@@ -132,62 +151,60 @@ pub(super) fn configure(settings: &Settings) -> Result<(), Report> {
     // Link's bridge carries every connection: the sections of OpenClaw's
     // channels that are plugins of their own are unset, Telegram's off
     // ([`sections`]).
+    let config = prefix().join("openclaw.json");
+    let mut whole = true;
     for connection in CHANNELS_OFF {
-        let _ = openclaw()
-            .args(["config", "unset", &format!("channels.{connection}")])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
+        if !held(&config, &["channels", connection]) {
+            continue;
+        }
+        let unset = harness::run_quiet(openclaw().args([
+            "config",
+            "unset",
+            &format!("channels.{connection}"),
+        ]));
+        whole &= unset.is_ok();
+        harness::note_run_failed(&format!("unset OpenClaw's {connection} channel"), unset);
     }
-    for (key, value) in sections(settings, &prefix()) {
-        harness::run_quiet(
-            link_secretive::process::command(bin())
-                .args([
-                    "config",
-                    "set",
-                    key,
-                    &value.to_string(),
-                    "--strict-json",
-                    "--merge",
-                ])
-                .env_remove("OPENCLAW_HOME")
-                .envs(crate::FS_SAFE),
-        )?;
-    }
-
-    let providers = providers(model);
-    let record = prefix().join(PROVIDERS_SET);
+    let facts = settings.model_facts.as_ref().map(|known| &known.facts);
+    let providers = providers(model, facts);
+    let record = own(prefix().join(PROVIDERS_SET));
     // Another model's, set earlier: OpenClaw would pick it when no model
     // is named. Only those Link set; gone already is fine. One that
     // doesn't go stays in the record, to be unset next time.
     let mut kept = Vec::new();
     for name in providers_gone(&record, &providers)? {
-        let unset = openclaw()
-            .args(["config", "unset", &format!("models.providers.{name}")])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .status();
-        if !unset.is_ok_and(|s| s.success()) {
+        if !held(&config, &["models", "providers", name]) {
+            continue;
+        }
+        let unset = harness::run_quiet(openclaw().args([
+            "config",
+            "unset",
+            &format!("models.providers.{name}"),
+        ]));
+        if unset.is_err() {
+            harness::note_run_failed(&format!("unset OpenClaw's provider {name}"), unset);
             kept.push(name);
         }
     }
-    for (name, entry) in &providers {
-        if let Some(provider) = entry {
-            harness::run_quiet(openclaw().args([
-                "config",
-                "set",
-                &format!("models.providers.{name}"),
-                &provider.to_string(),
-                "--strict-json",
-                "--merge",
-            ]))?;
-        }
-    }
+    // All of it in one run of its CLI, which takes seconds to start: a run
+    // per section would be most of a start.
+    let set: Vec<serde_json::Value> = sections(settings, &prefix())?
+        .into_iter()
+        .map(|(path, value)| json!({"path": path, "value": value}))
+        .chain(providers.iter().filter_map(|(name, entry)| {
+            let path = format!("models.providers.{name}");
+            Some(json!({"path": path, "value": entry.as_ref()?}))
+        }))
+        .collect();
+    let set = serde_json::Value::from(set).to_string();
+    boot::run_quiet(openclaw().args(["config", "set", "--batch-json", &set, "--merge"]))?;
+    searching::record(&own(prefix().join(searching::NOTES_SET)), &notes(settings))?;
     record_providers(&record, &providers, &kept)?;
+    whole &= kept.is_empty();
     // No entry names the model's address now: OpenClaw refuses a config
     // naming a variable that isn't set, so it goes only then.
     if model.base_url.is_none() && kept.is_empty() {
-        harness::merge_env_file(&prefix().join(".env"), &[(MODEL_URL, None)])
+        harness::merge_env_file(&own(prefix().join(".env")), &[(MODEL_URL, None)])
             .within("writing its .env")?;
     }
     // A fresh install skipped onboarding, which sets up and migrates the
@@ -203,22 +220,26 @@ pub(super) fn configure(settings: &Settings) -> Result<(), Report> {
     let hosted = providers
         .iter()
         .any(|(name, entry)| *name == model.provider && *name != "ollama" && entry.is_some());
-    if hosted && std::fs::read_to_string(doctored()).ok().as_deref() == Some(VERSION) {
+    if hosted && doctor_ran() {
         forget_keys(&model.provider);
     }
     match model_id(model) {
         // `models set` accepts a model its catalog doesn't list yet.
-        Some(id) => harness::run_quiet(openclaw().args(["models", "set", &id]))?,
+        Some(id) => boot::run_quiet(openclaw().args(["models", "set", &id]))?,
         // No model named: OpenClaw's own default for the provider.
-        None => {
-            let _ = openclaw()
-                .args(["config", "unset", "agents.defaults.model"])
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .status();
+        None if held(&config, &["agents", "defaults", "model"]) => {
+            let unset =
+                harness::run_quiet(openclaw().args(["config", "unset", "agents.defaults.model"]));
+            whole &= unset.is_ok();
+            harness::note_run_failed("unset OpenClaw's default model", unset);
         }
+        None => {}
     }
-    Ok(())
+    // Its own memory search answers from an index: one not built yet has
+    // the agent tell its owner to run `openclaw`, which they may not have.
+    let indexed = run_within(openclaw().args(["memory", "index"]), INDEXING);
+    harness::note_run_failed("build OpenClaw's memory index", indexed);
+    Ok(whole)
 }
 
 /// The key profiles of `provider` a listing (`models auth list --json`)
@@ -235,31 +256,39 @@ fn key_profiles(listed: &serde_json::Value, provider: &str) -> Vec<String> {
         .collect()
 }
 
-/// The files an older install kept auth profiles in, among `files` of an
-/// agent's folder: `auth-profiles.json`, and the backups doctor keeps
+/// The files an older install kept auth profiles in, in `folder`, an
+/// agent's: `auth-profiles.json`, and the backups doctor keeps
 /// beside it once it has taken them in.
-fn profile_files(files: impl Iterator<Item = PathBuf>) -> Vec<PathBuf> {
-    files
-        .filter(|f| {
-            f.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("auth-profiles"))
-        })
-        .collect()
+fn profile_files(folder: &Dir) -> std::io::Result<Vec<std::ffi::OsString>> {
+    let mut files = folder.names()?;
+    files.retain(|name| name.as_encoded_bytes().starts_with(b"auth-profiles"));
+    Ok(files)
 }
 
 /// OpenClaw's own copies of `provider`'s key: each key profile logged
 /// out of each agent's store, and the files an older install kept them
 /// in, which doctor has taken in, removed. One that doesn't go is said.
 fn forget_keys(provider: &str) {
-    let listed = openclaw()
+    let listing = openclaw()
         .args(["models", "auth", "list", "--provider", provider, "--json"])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())
-        .unwrap_or_default();
+        .output();
+    let listed = match listing {
+        Ok(o) if o.status.success() => serde_json::from_slice::<serde_json::Value>(&o.stdout)
+            .map_err(|err| anyhow::anyhow!("its listing wasn't JSON: {err}")),
+        Ok(o) => Err(anyhow::anyhow!(
+            "it ended with {}: {}",
+            o.status,
+            harness::stderr_tail(&o.stderr)
+        )),
+        Err(err) => Err(anyhow::anyhow!("{err}")),
+    };
+    let listed = match listed {
+        Ok(listed) => listed,
+        Err(err) => {
+            harness::note_run_failed(&format!("list OpenClaw's keys for {provider}"), Err(err));
+            return;
+        }
+    };
     for id in key_profiles(&listed, provider) {
         if let Err(err) =
             harness::run_quiet(openclaw().args(["models", "auth", "logout", &id, "--yes"]))
@@ -271,52 +300,79 @@ fn forget_keys(provider: &str) {
                 ))
                 .why(sentence!(
                     "The system said: {}.",
-                    Foreign::new(&err.to_string())
+                    Foreign::new(&format!("{err:#}"))
                 )),
             );
         }
     }
-    let agents = std::fs::read_dir(prefix().join("agents"))
-        .into_iter()
-        .flatten()
-        .flatten();
-    for agent in agents {
-        let files = std::fs::read_dir(agent.path().join("agent"))
-            .into_iter()
-            .flatten()
-            .flatten();
-        for file in profile_files(files.map(|f| f.path())) {
-            let _ = std::fs::remove_file(file);
+    match agent_folders(&prefix()) {
+        Ok(folders) => {
+            for (folder, at) in folders {
+                match profile_files(&folder) {
+                    Ok(files) => {
+                        for file in files {
+                            let removed = folder.remove_file(&file);
+                            link_format::aside_unless_missing(&at.join(&file), removed);
+                        }
+                    }
+                    failed => failed.reported(&format!("list {}", at.display())),
+                }
+            }
+        }
+        failed => failed.reported("list its agents' folders"),
+    }
+}
+
+/// Each agent's own folder in OpenClaw home `root` (`agents/<agent>/agent`),
+/// and where it is. A link among them leads out of the home, to what isn't
+/// the home's to change: it's never followed.
+fn agent_folders(root: &Path) -> std::io::Result<Vec<(Dir, PathBuf)>> {
+    let mut folders = Vec::new();
+    let Some(agents) = home_files::own_folders(root, &["agents"])? else {
+        return Ok(folders);
+    };
+    for agent in agents.names()? {
+        if let Some(agent_home) = home_files::own_folder(&agents, &agent)?
+            && let Some(folder) = home_files::own_folder(&agent_home, "agent".as_ref())?
+        {
+            folders.push((folder, root.join("agents").join(agent).join("agent")));
         }
     }
+    Ok(folders)
 }
 
 /// Secrets `values` taken out of a copy of an install in home `home`,
 /// before OpenClaw starts there: every SQLite database of its keeps none
 /// ([`crate::key_stores::forget`]), and in each agent's auth profiles
 /// files each profile holding one goes, and a file left with none goes
-/// with it.
+/// with it. A link in the copy is never followed.
 pub(super) fn forget_values(home: &Path, values: &[link_secretive::Secret]) -> anyhow::Result<()> {
     let values: Vec<&str> = values.iter().map(|v| v.expose().as_str()).collect();
-    crate::key_stores::forget(&home.join(".openclaw"), &values)?;
-    let agents = std::fs::read_dir(home.join(".openclaw/agents"))
-        .into_iter()
-        .flatten()
-        .flatten();
-    for agent in agents {
-        let files = std::fs::read_dir(agent.path().join("agent"))
-            .into_iter()
-            .flatten()
-            .flatten();
-        for file in profile_files(files.map(|f| f.path())) {
-            let text =
-                std::fs::read_to_string(&file).within(format!("reading {}", file.display()))?;
+    let root = home.join(".openclaw");
+    let reading = || format!("reading {}", root.display());
+    // The copy's own home: a link there leads out of it.
+    if home_files::own_folders(home, &[".openclaw"])
+        .within(reading())?
+        .is_none()
+    {
+        return Ok(());
+    }
+    crate::key_stores::forget(&root, &values)?;
+    for (folder, at) in agent_folders(&root).within(reading())? {
+        for name in profile_files(&folder).within(format!("reading {}", at.display()))? {
+            let file = at.join(&name);
+            let Some(bytes) = home_files::read_own(&folder, &name)
+                .within(format!("reading {}", file.display()))?
+            else {
+                continue;
+            };
+            let text = String::from_utf8(bytes).within(format!("reading {}", file.display()))?;
             if !values.iter().any(|v| text.contains(v)) {
                 continue;
             }
             match without(&text, &values) {
-                Some(kept) => link_files::write_private(&file, kept.as_bytes()),
-                None => std::fs::remove_file(&file),
+                Some(kept) => folder.write_whole(&name, kept.as_bytes(), 0o600),
+                None => folder.remove_file(&name),
             }
             .within(format!("taking secrets out of {}", file.display()))?;
         }
@@ -324,34 +380,69 @@ pub(super) fn forget_values(home: &Path, values: &[link_secretive::Secret]) -> a
     Ok(())
 }
 
+/// Each auth profile store in OpenClaw's home `root`, by the file it's
+/// in: its databases' ([`crate::key_stores`]), then each agent's
+/// `auth-profiles.json`.
+pub(super) fn profile_stores(root: &Path) -> anyhow::Result<Vec<(PathBuf, serde_json::Value)>> {
+    let mut stores = crate::key_stores::stores(root)?;
+    for agent in crate::key_stores::agents(root)? {
+        let file = agent.join("agent/auth-profiles.json");
+        if file.is_file() {
+            let reading = || format!("reading {}", file.display());
+            let text = std::fs::read_to_string(&file).within(reading())?;
+            let store = serde_json::from_str(&text).within(reading())?;
+            stores.push((file, store));
+        }
+    }
+    Ok(stores)
+}
+
 /// `secrets <root>`: each key OpenClaw keeps in an auth profile store in
 /// its home `root`, as the contract's `stored` JSON: its databases' stores
 /// ([`crate::key_stores`], where its own onboarding writes the key it's
 /// given), then each agent's `auth-profiles.json`. An API key's or a
 /// token's, never a sign-in's, named by its provider's variable
-/// (`ANTHROPIC_API_KEY`), each value once. Link makes each its own, as a
-/// `.env`'s, and takes it out of the copy with `clean` ([`forget_values`]).
+/// (`ANTHROPIC_API_KEY`); then what its secret store and settings keep
+/// ([`crate::kept`]); each value once. A link to nothing where one goes is
+/// said and passed over. Link makes each its own, as a `.env`'s, and takes
+/// it out of the copy with `clean` ([`forget_values`]).
 pub(super) fn stored(root: &Path) -> anyhow::Result<String> {
-    let mut stores = crate::key_stores::stores(root)?;
-    let mut files: Vec<PathBuf> = std::fs::read_dir(root.join("agents"))
-        .into_iter()
-        .flatten()
-        .flatten()
-        .map(|entry| entry.path().join("agent/auth-profiles.json"))
-        .filter(|file| file.is_file())
-        .collect();
-    files.sort();
-    for file in files {
-        let text = std::fs::read_to_string(&file).within(format!("reading {}", file.display()))?;
-        stores.push(serde_json::from_str(&text).within(format!("reading {}", file.display()))?);
-    }
     let mut variables: Vec<serde_json::Value> = Vec::new();
-    for store in &stores {
+    // Where its settings send keys.
+    let config = crate::kept::config(root)?;
+    let mut sent = Vec::new();
+    link_harness_contract::harness::key_names::pairs(&config, &mut sent);
+    let (kept, tools) = crate::kept::found(root)?;
+    sent.extend(tools.into_iter().map(|name| Sent {
+        name,
+        to: String::new(),
+    }));
+    // Settings kept in a file of their own aren't read here.
+    if includes(&config) {
+        sent.push(Sent {
+            name: "*".into(),
+            to: "an address in settings it includes from another file".into(),
+        });
+    }
+    for (_, store) in &profile_stores(root)? {
         for profile in store["profiles"]
             .as_object()
             .into_iter()
             .flat_map(|p| p.values())
         {
+            // A key it reads from the environment goes where its provider's
+            // address says.
+            if let (Some(name), Some(provider)) = (
+                profile["keyRef"]["id"].as_str(),
+                profile["provider"].as_str(),
+            ) && profile["keyRef"]["source"] == "env"
+                && let Some(to) = config["models"]["providers"][provider]["baseUrl"].as_str()
+            {
+                sent.push(Sent {
+                    name: name.to_string(),
+                    to: to.to_string(),
+                });
+            }
             let held = match profile["type"].as_str() {
                 Some("api_key") => &profile["key"],
                 Some("token") => &profile["token"],
@@ -364,16 +455,31 @@ pub(super) fn stored(root: &Path) -> anyhow::Result<String> {
             if value.trim().is_empty() || variables.iter().any(|v| v["value"] == value) {
                 continue;
             }
-            let name = format!(
-                "{}_API_KEY",
-                provider.to_ascii_uppercase().replace('-', "_")
-            );
+            let name = link_harness_contract::harness::key_names::of_provider(provider);
             variables.push(serde_json::json!({"name": name, "value": value}));
         }
     }
-    Ok(serde_json::to_string(
-        &serde_json::json!({ "variables": variables }),
-    )?)
+    for (name, value) in kept {
+        if !variables.iter().any(|v| v["value"] == value.as_str()) {
+            variables.push(serde_json::json!({"name": name, "value": value}));
+        }
+    }
+    Ok(link_harness_contract::harness::key_names::answered(
+        variables,
+        sent,
+        &[],
+    ))
+}
+
+/// Whether settings `value` take any of themselves from another file.
+fn includes(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(fields) => {
+            fields.contains_key("$include") || fields.values().any(includes)
+        }
+        serde_json::Value::Array(items) => items.iter().any(includes),
+        _ => false,
+    }
 }
 
 /// Profiles file `text` without the profiles holding any of `values`, as
@@ -391,35 +497,38 @@ fn without(text: &str, values: &[&str]) -> Option<String> {
     serde_json::to_string_pretty(&file).ok()
 }
 
+/// One of OpenClaw's commands, as `configure` runs it: on a Mac with
+/// Local Link's answer to its boot question ([`boot::prepare`]) and a
+/// temporary folder its broker's socket fits in. It opens its settings by
+/// their path, so a link there is its own to follow.
 pub(super) fn openclaw() -> Command {
     let mut command = link_secretive::process::command(bin());
     command.env_remove("OPENCLAW_HOME").envs(crate::FS_SAFE);
+    boot::prepare(&mut command, &crate::installing::programs_root());
+    crate::workarounds::spawn_broker::prepare(&mut command);
     command
 }
 
 /// Each server as OpenClaw's MCP server: at its address, over
 /// streamable HTTP.
 /// Each server, as [`mcp_servers`] makes it, written into OpenClaw's
-/// config at `path` under `mcp.servers`, and those `gone` taken out; the
+/// config, `file`, under `mcp.servers`, and those `gone` taken out; the
 /// rest of it as it was. Written here, never with `openclaw config set`:
 /// an address holds the proxy's secret, and a command's arguments are any
-/// user's to see. The file is this user's alone. It's read as JSON: it's
-/// the adapter's own, in its own home, written by `openclaw config set`,
-/// which writes JSON; one edited by hand into JSON5 (comments, trailing
-/// commas) is refused with its path and left as it was, never rewritten.
+/// user's to see. The file is this user's alone. It's read as OpenClaw
+/// reads it, so one edited by hand into JSON5 (comments, trailing commas)
+/// goes on, and written as JSON, as `openclaw config set` writes it.
 pub(super) fn write_mcp_servers(
-    path: &Path,
+    file: &Kept,
     servers: &std::collections::BTreeMap<String, String>,
     gone: &[String],
 ) -> anyhow::Result<()> {
-    let text = std::fs::read_to_string(path).unwrap_or_default();
-    let mut config: serde_json::Value = match text.trim() {
-        "" => json!({}),
-        _ => serde_json::from_str(&text).within(format!("reading {}", path.display()))?,
-    };
+    let mut config: serde_json::Value = file
+        .settings(crate::json5::parse)?
+        .unwrap_or_else(|| json!({}));
     let root = config
         .as_object_mut()
-        .within(format!("reading {} as an object", path.display()))?;
+        .within(format!("reading {} as an object", file.path().display()))?;
     let mcp = root.entry("mcp").or_insert_with(|| json!({}));
     if !mcp.is_object() {
         *mcp = json!({});
@@ -439,17 +548,53 @@ pub(super) fn write_mcp_servers(
     for (name, server) in mcp_servers(servers) {
         listed.insert(name.clone(), server);
     }
-    link_files::write_private(path, serde_json::to_string_pretty(&config)?.as_bytes())?;
+    file.write(serde_json::to_string_pretty(&config)?.as_bytes())?;
     Ok(())
 }
 
 fn mcp_servers(
     servers: &std::collections::BTreeMap<String, String>,
 ) -> Vec<(&String, serde_json::Value)> {
+    // Longer than the tool's own limit, which ends the call.
+    let patience = harness::tool_limits::PATIENCE.as_secs() * 1000;
+    let server = |url| {
+        json!({
+            "url": url,
+            "transport": "streamable-http",
+            "requestTimeoutMs": patience,
+        })
+    };
     servers
         .iter()
-        .map(|(name, url)| (name, json!({"url": url, "transport": "streamable-http"})))
+        .map(|(name, url)| (name, server(url)))
         .collect()
+}
+
+/// Whether OpenClaw's settings at `config` hold anything at `path`. None
+/// there holds nothing; one that can't be read may hold it, and
+/// OpenClaw says.
+fn held(config: &Path, path: &[&str]) -> bool {
+    let text =
+        match home_files::read(config).and_then(|bytes| bytes.map(home_files::text).transpose()) {
+            Ok(Some(text)) => text,
+            Ok(None) => return false,
+            Err(err) => {
+                link_format::aside_failed("read OpenClaw's settings", &err);
+                return true;
+            }
+        };
+    let Ok(mut value) = crate::json5::parse(&text) else {
+        return true;
+    };
+    path.iter().all(|key| {
+        value
+            .get_mut(*key)
+            .map(serde_json::Value::take)
+            .is_some_and(|v| {
+                value = v;
+                true
+            })
+    })
 }
 
 /// OpenClaw's channels that are plugins of their own, and WhatsApp:
@@ -462,8 +607,11 @@ const CHANNELS_OFF: &[&str] = &["slack", "discord", "signal", "whatsapp"];
 /// holds it in, which OpenClaw reads (`${VAR}` in a config value).
 const GATEWAY_TOKEN_VAR: &str = "${LNK_OPENCLAW_GATEWAY_TOKEN}";
 
-fn sections(settings: &Settings, prefix: &Path) -> Vec<(&'static str, serde_json::Value)> {
-    vec![
+pub(super) fn sections(
+    settings: &Settings,
+    prefix: &Path,
+) -> anyhow::Result<Vec<(&'static str, serde_json::Value)>> {
+    let mut sections = vec![
         (
             "gateway",
             json!({
@@ -475,8 +623,16 @@ fn sections(settings: &Settings, prefix: &Path) -> Vec<(&'static str, serde_json
                 "auth": {"mode": "token", "token": GATEWAY_TOKEN_VAR},
                 // Its chat completions off: Link's bridge reaches it over ACP, through the hub.
                 "http": {"endpoints": {"chatCompletions": {"enabled": false}}},
+                // Only Link starts it again: restarted by itself, it keeps
+                // its start's scope, and runs what was cut off again.
+                "reload": {"mode": "off"},
             }),
         ),
+        ("commands", json!({"restart": false})),
+        // OpenClaw works on a goal in turns of its own. By default a
+        // message sent meanwhile joins that turn, and `openclaw acp` ends
+        // the message's own with no answer.
+        ("messages.queue", json!({"mode": "followup"})),
         (
             "agents.defaults",
             json!({"workspace": prefix.join("workspace")}),
@@ -491,17 +647,83 @@ fn sections(settings: &Settings, prefix: &Path) -> Vec<(&'static str, serde_json
         // agent sets a schedule with Link's scheduler, never one that
         // would never fire.
         ("cron", json!({"enabled": false})),
-        ("tools", json!({"deny": denied(prefix)})),
-    ]
+        // A command left in the background wakes no turn as it ends: Link
+        // asked for none, so its answer would reach no chat. OpenClaw then
+        // has the agent collect what it said.
+        (
+            "tools",
+            json!({"deny": denied(prefix)?, "exec": {"notifyOnExit": false}}),
+        ),
+    ];
+    let config = home_files::settings(&prefix.join("openclaw.json"), crate::json5::parse)?;
+    sections.push((
+        "memory.search",
+        searching::section(
+            &config.unwrap_or_default(),
+            &notes(settings),
+            &prefix.join(searching::NOTES_SET),
+        )?,
+    ));
+    // Its update checks and its telemetry, off.
+    sections.extend(crate::telemetry::sections());
+    Ok(sections)
+}
+
+/// The agent's `memory` folder, where every harness's notes are.
+fn notes(settings: &Settings) -> PathBuf {
+    settings.files.join(harness::layout::MEMORY)
+}
+
+/// The most a start waits for OpenClaw to index its notes: with many, or a
+/// slow embedding model, OpenClaw goes on with it as it runs.
+const INDEXING: Duration = Duration::from_secs(30);
+
+/// Runs `command`, ended with what it started once `most` has passed: an
+/// error then, or when it fails, with what it said on stderr.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "polls a program of its own until it ends or its time is up"
+)]
+fn run_within(command: &mut Command, most: Duration) -> anyhow::Result<()> {
+    use std::io::Read;
+    use std::os::unix::process::CommandExt;
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .within("running openclaw")?;
+    let mut stderr = child.stderr.take().within("no stderr")?;
+    let said = std::thread::spawn(move || {
+        let mut said = Vec::new();
+        stderr.read_to_end(&mut said).map(|_| said)
+    });
+    let until = std::time::Instant::now() + most;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if std::time::Instant::now() >= until {
+            // SAFETY: signals the group of a child not yet waited for.
+            unsafe { libc::kill(-(child.id() as i32), libc::SIGKILL) };
+            child.wait()?;
+            anyhow::bail!("it wasn't done in {} s", most.as_secs());
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    if status.success() {
+        return Ok(());
+    }
+    let said = said.join().ok().within("reading what it said")??;
+    anyhow::bail!("{status}: {}", harness::stderr_tail(&said))
 }
 
 /// The tools OpenClaw's config at `prefix` denies, with its native cron
 /// tool among them: `config set --merge` replaces a list, so the agent's
 /// own denials are kept by naming them again.
-fn denied(prefix: &Path) -> Vec<String> {
-    let config = std::fs::read(prefix.join("openclaw.json"))
-        .ok()
-        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok());
+fn denied(prefix: &Path) -> anyhow::Result<Vec<String>> {
+    let config = home_files::settings(&prefix.join("openclaw.json"), crate::json5::parse)?;
     let mut denied: Vec<String> = config
         .as_ref()
         .and_then(|config| config["tools"]["deny"].as_array())
@@ -512,7 +734,7 @@ fn denied(prefix: &Path) -> Vec<String> {
     if !denied.iter().any(|tool| tool == NATIVE_CRON_TOOL) {
         denied.push(NATIVE_CRON_TOOL.into());
     }
-    denied
+    Ok(denied)
 }
 
 /// OpenClaw's own tool that sets a schedule on its cron.
@@ -522,16 +744,19 @@ const NATIVE_CRON_TOOL: &str = "cron";
 /// succeeds: it migrates an older install's config and state database.
 /// Silent: its report is long, and shows only if doctor fails.
 fn doctor() -> Result<(), Report> {
-    let doctored = doctored();
-    if std::fs::read_to_string(&doctored).ok().as_deref() != Some(VERSION) {
-        match harness::run_quiet(openclaw().args(["doctor", "--fix", "--non-interactive"])) {
-            Ok(()) => link_files::write_private(&doctored, VERSION.as_bytes())
-                .within("recording its doctor")?,
-            Err(err) => link_format::aside(
+    if !doctor_ran() {
+        match boot::run_quiet(openclaw().args(["doctor", "--fix", "--non-interactive"])) {
+            Ok(()) => {
+                home_files::write_in(&link_files::home_dir(), &doctored(), VERSION.as_bytes())
+                    .within("recording its doctor")?
+            }
+            // Its boot question unanswered on a Mac: no start gets past it.
+            Err(boot::Failed::Unanswered) => return Err(boot::unanswered()),
+            Err(boot::Failed::Ran(err)) => link_format::aside(
                 Report::warning(sentence!("The OpenClaw doctor reported a problem."))
                     .why(sentence!(
                         "The system said: {}.",
-                        Foreign::new(&err.to_string())
+                        Foreign::new(&format!("{err:#}"))
                     ))
                     .next(
                         cmd!("lnk agent start"),
@@ -544,278 +769,4 @@ fn doctor() -> Result<(), Report> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Only a key's profiles of the model's provider are logged out: an
-    /// API key's and a token's, never a login's, nor another provider's.
-    #[test]
-    fn only_the_provider_s_keys_are_forgotten() {
-        let listed = serde_json::json!({"profiles": [
-            {"id": "anthropic:manual", "provider": "anthropic", "type": "api_key"},
-            {"id": "anthropic:setup", "provider": "anthropic", "type": "token"},
-            {"id": "anthropic:me", "provider": "anthropic", "type": "oauth"},
-            {"id": "openai:manual", "provider": "openai", "type": "api_key"},
-        ]});
-        assert_eq!(
-            key_profiles(&listed, "anthropic"),
-            ["anthropic:manual", "anthropic:setup"]
-        );
-        assert!(key_profiles(&serde_json::Value::Null, "anthropic").is_empty());
-    }
-
-    /// The old profiles file and doctor's backups of it go, nothing else.
-    #[test]
-    fn the_old_profiles_and_their_backups_are_found() {
-        let files = [
-            "auth-profiles.json",
-            "auth-profiles.json.1761500000.bak",
-            "auth-state.json",
-            "models.json",
-        ]
-        .map(|f| PathBuf::from("/a/agents/main/agent").join(f));
-        let found = profile_files(files.into_iter());
-        assert_eq!(found.len(), 2, "{found:?}");
-    }
-
-    /// A secret Link took leaves every profiles file of a copy; a login's
-    /// profile and a file without it stay.
-    #[test]
-    fn a_taken_secret_leaves_the_profiles() {
-        let home = link_test_kit::TempDir::new("clean");
-        let agent = home.join(".openclaw/agents/main/agent");
-        std::fs::create_dir_all(&agent).unwrap();
-        let profile = |key: &str| json!({"type": "api_key", "provider": "anthropic", "key": key});
-        let login = json!({"type": "oauth", "provider": "anthropic", "access": "a"});
-        let write = |name: &str, profiles: serde_json::Value| {
-            let file = json!({"version": 1, "profiles": profiles});
-            std::fs::write(agent.join(name), file.to_string()).unwrap();
-        };
-        write(
-            "auth-profiles.json",
-            json!({"anthropic:default": profile("sk-taken"), "anthropic:me": login}),
-        );
-        write(
-            "auth-profiles.json.1.bak",
-            json!({"a:d": profile("sk-taken")}),
-        );
-        write(
-            "auth-profiles.json.2.bak",
-            json!({"a:d": profile("sk-other")}),
-        );
-        forget_values(&home, &[link_secretive::Secret::new("sk-taken".into())]).unwrap();
-        let kept = std::fs::read_to_string(agent.join("auth-profiles.json")).unwrap();
-        assert!(
-            !kept.contains("sk-taken") && kept.contains("anthropic:me"),
-            "{kept}"
-        );
-        assert!(!agent.join("auth-profiles.json.1.bak").exists());
-        assert!(agent.join("auth-profiles.json.2.bak").exists());
-    }
-
-    /// The keys OpenClaw's onboarding keeps in its agents' auth profiles
-    /// are named by their provider's variable, each value once; a sign-in,
-    /// a backup file and an empty key aren't.
-    #[test]
-    fn its_profiles_keys_are_named_by_their_providers_variable() {
-        let home = link_test_kit::TempDir::new("openclaw-stored");
-        let root = home.join(".openclaw");
-        let write = |agent: &str, name: &str, profiles: serde_json::Value| {
-            let folder = root.join("agents").join(agent).join("agent");
-            std::fs::create_dir_all(&folder).unwrap();
-            let file = json!({"version": 1, "profiles": profiles});
-            std::fs::write(folder.join(name), file.to_string()).unwrap();
-        };
-        let key = |provider: &str, key: &str| json!({"type": "api_key", "provider": provider, "key": key});
-        write(
-            "main",
-            "auth-profiles.json",
-            json!({
-                "anthropic:default": key("anthropic", "sk-ant-one"),
-                "anthropic:me": {"type": "oauth", "provider": "anthropic", "access": "a"},
-                "openai:empty": key("openai", " "),
-            }),
-        );
-        write(
-            "ops",
-            "auth-profiles.json",
-            json!({"a:d": key("anthropic", "sk-ant-one")}),
-        );
-        write(
-            "ops",
-            "auth-profiles.json.1.bak",
-            json!({"a:d": key("openai", "sk-old")}),
-        );
-        write(
-            "sales",
-            "auth-profiles.json",
-            json!({"or": {"type": "token", "provider": "openrouter", "token": "sk-or-two"}}),
-        );
-        let said: serde_json::Value = serde_json::from_str(&stored(&root).unwrap()).unwrap();
-        assert_eq!(
-            said,
-            json!({"variables": [
-                {"name": "ANTHROPIC_API_KEY", "value": "sk-ant-one"},
-                {"name": "OPENROUTER_API_KEY", "value": "sk-or-two"},
-            ]})
-        );
-        let none = link_test_kit::TempDir::new("openclaw-stored-none");
-        assert_eq!(stored(&none).unwrap(), r#"{"variables":[]}"#);
-    }
-
-    /// A change to what configure never reads (a teammate added, a
-    /// command found here, the spec) leaves it skipped; one to what it
-    /// reads doesn't.
-    #[test]
-    fn only_what_configure_reads_decides_whether_it_runs() {
-        let read = |settings: serde_json::Value| read_by_configure(&settings.to_string()).unwrap();
-        let before = read(json!({
-            "actions": {"task": "http://127.0.0.1/first-secret"},
-            "endpoint_key": "first-bridge-key",
-            "model": {"provider": "anthropic", "name": "claude", "api_key": "first-model-key", "base_url": "http://127.0.0.1/first-model-secret"},
-            "environment": {"teammates": []},
-            "spec": {"turns": {"rounds": 8}},
-        }));
-        let teammate = read(json!({
-            "actions": {"task": "http://127.0.0.1/rotated-secret"},
-            "endpoint_key": "rotated-bridge-key",
-            "spec": {"turns": {"rounds": 9}},
-            "environment": {"teammates": [{"name": "scout"}]},
-            "defaults": ["window.max"],
-            "model_facts": {"window": 200000},
-            "model": {"provider": "anthropic", "name": "claude", "api_key": "rotated-model-key", "base_url": "http://127.0.0.1/rotated-model-secret"},
-        }));
-        assert_eq!(before, teammate);
-        let model = read(json!({"model": {"provider": "anthropic", "name": "other"}}));
-        assert_ne!(before, model);
-    }
-
-    /// The agent's own denials stay, its native cron tool added once.
-    #[test]
-    fn its_cron_tool_is_denied_beside_the_agent_s_own_denials() {
-        let prefix = link_test_kit::TempDir::new("openclaw-denied");
-        assert_eq!(denied(&prefix), ["cron"]);
-        std::fs::write(
-            prefix.join("openclaw.json"),
-            r#"{"tools": {"deny": ["exec", "cron", 7]}}"#,
-        )
-        .unwrap();
-        assert_eq!(denied(&prefix), ["exec", "cron"]);
-        std::fs::write(
-            prefix.join("openclaw.json"),
-            r#"{"tools": {"deny": ["exec"]}}"#,
-        )
-        .unwrap();
-        assert_eq!(denied(&prefix), ["exec", "cron"]);
-    }
-
-    #[test]
-    fn config_sections() {
-        let settings = Settings {
-            actions: Default::default(),
-            files: "/Users/me/Link".into(),
-            agent: None,
-            data: None,
-            model: harness::Model {
-                provider: "anthropic".into(),
-                api_key: "sk-ant-secret".to_string().into(),
-                ..Default::default()
-            },
-            telegram: Some(harness::Telegram {
-                bot_token: "123:secret".to_string().into(),
-                allowed_users: vec![42],
-                api_root: None,
-            }),
-            slack: None,
-            discord: None,
-            signal: None,
-            endpoint_key: None,
-            store: None,
-            storage: None,
-            tools: Default::default(),
-            read_sources: Vec::new(),
-            memory: None,
-            allowed: Vec::new(),
-            unsandboxed: false,
-            proxied: true,
-            spec: None,
-            identity: None,
-            remembered: None,
-            defaults: Vec::new(),
-            model_facts: None,
-            fallback: None,
-            fallback_facts: None,
-            environment: None,
-            connections: Default::default(),
-        };
-        let sections = sections(&settings, Path::new("/Users/me/.openclaw"));
-        let all = serde_json::to_string(&sections).unwrap();
-        // Keys stay out of the config (and off command lines).
-        assert!(!all.contains("secret"), "{all}");
-        let get = |name| sections.iter().find(|(k, _)| *k == name).unwrap().1.clone();
-        // The gateway's token too: OpenClaw reads it from its `.env`.
-        assert_eq!(
-            get("gateway")["auth"]["token"],
-            "${LNK_OPENCLAW_GATEWAY_TOKEN}"
-        );
-        assert!(get("agents.defaults").get("model").is_none());
-        // Link's bridge carries Telegram, given or not.
-        assert_eq!(get("channels.telegram"), json!({"enabled": false}));
-        assert_eq!(get("cron"), json!({"enabled": false}));
-        assert_eq!(get("tools"), json!({"deny": ["cron"]}));
-        assert_eq!(
-            get("gateway")["http"]["endpoints"]["chatCompletions"]["enabled"],
-            false
-        );
-        assert_eq!(get("gateway")["bind"], "loopback");
-        // Behind its proxy, its browser is on, set every time so a yes given
-        // later turns it back on.
-        assert_eq!(get("browser"), json!({"enabled": true}));
-        assert!(!sections.iter().any(|(k, _)| *k == "channels.slack"));
-        assert!(!sections.iter().any(|(k, _)| *k == "channels.discord"));
-        assert!(!sections.iter().any(|(k, _)| *k == "channels.signal"));
-    }
-
-    #[test]
-    fn each_tool_is_an_mcp_server_at_its_proxy() {
-        let settings = Settings {
-            memory: Some("http://127.0.0.1:40781/_link/mcp/memory-main".into()),
-            ..Default::default()
-        };
-        let all = settings.mcp_servers();
-        let servers = mcp_servers(&all);
-        assert_eq!(servers.len(), 1);
-        assert_eq!(servers[0].0, "memory");
-        assert_eq!(
-            servers[0].1,
-            json!({"url": "http://127.0.0.1:40781/_link/mcp/memory-main", "transport": "streamable-http"})
-        );
-        // Written into its config: OpenClaw's own, and a server of the
-        // user's, stay; Link's gone one is taken out.
-        let dir = std::env::temp_dir().join(format!("lnk-openclaw-mcp-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("openclaw.json");
-        std::fs::write(
-            &path,
-            r#"{"gateway":{"port":1},"mcp":{"servers":{"mine":{"url":"http://mine"},"old":{"url":"http://old"}}}}"#,
-        )
-        .unwrap();
-        write_mcp_servers(&path, &all, &["old".to_string()]).unwrap();
-        let config: serde_json::Value =
-            serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-        assert_eq!(config["gateway"]["port"], 1);
-        assert_eq!(config["mcp"]["servers"]["mine"]["url"], "http://mine");
-        assert_eq!(
-            config["mcp"]["servers"]["memory"]["url"],
-            "http://127.0.0.1:40781/_link/mcp/memory-main"
-        );
-        assert!(config["mcp"]["servers"].get("old").is_none());
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-            assert_eq!(mode & 0o777, 0o600);
-        }
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-}
+mod tests;

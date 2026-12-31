@@ -9,7 +9,7 @@ use anyhow::anyhow;
 use link_aws::flags::AwsConnectArgs as Connect;
 use link_cloud_contract::Account;
 use link_format::{
-    Exit, Foreign, Note, Out, Question, Report, WithinExt, cmd, phrase, prose, refused, sentence,
+    Exit, Foreign, Note, Out, Question, Report, WithinExt, phrase, prose, refused, sentence,
 };
 
 /// The region new things go in when nothing names one.
@@ -70,7 +70,7 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
             if id.is_empty() || secret.is_empty() {
                 return Err(
                     Report::error(sentence!("A key id and a secret are needed."))
-                        .next(cmd!("lnk cloud connect aws"), "try again")
+                        .next(out.typed(), "try again")
                         .exit(Exit::Usage),
                 );
             }
@@ -120,9 +120,9 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
             );
         }
         None => out.block(Note(sentence!(
-            "Boxes need the AWS CLI, which isn't installed: lnk cloud connect aws in a \
-             terminal installs it, or https://aws.amazon.com/cli (or brew install awscli). \
-             Buckets don't."
+            "Boxes need the AWS CLI, which isn't installed: {} in a terminal installs it, or \
+             https://aws.amazon.com/cli (or brew install awscli). Buckets don't.",
+            out.typed()
         ))),
     }
     Ok(account)

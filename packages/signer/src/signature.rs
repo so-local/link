@@ -69,19 +69,19 @@ mod tests {
     use super::*;
     use crate::Protocol;
 
-    const IAM: &str = "service:k3m4n5p6q7r8";
+    const AUDIENCE: &str = "service:k3m4n5p6q7r8";
 
     #[test]
     fn a_signature_is_taken_once_where_it_was_meant() {
         let signer = Signer::generate(Protocol::Ssh).unwrap();
         let held: Verifiers = [signer.verifier()].into_iter().collect();
         let seen = Seen::new();
-        let text = sign(&signer, "user:a1b2c3d4e5f6", IAM, 1_000);
-        let signed = check(text.expose(), &held, IAM, 1_010, &seen).unwrap();
+        let text = sign(&signer, "user:a1b2c3d4e5f6", AUDIENCE, 1_000);
+        let signed = check(text.expose(), &held, AUDIENCE, 1_010, &seen).unwrap();
         assert_eq!(signed.sub, "user:a1b2c3d4e5f6");
         assert_eq!(&signed.fingerprint, signer.fingerprint());
         assert_eq!(
-            check(text.expose(), &held, IAM, 1_011, &seen),
+            check(text.expose(), &held, AUDIENCE, 1_011, &seen),
             Err(Refused::Spent)
         );
     }
@@ -90,7 +90,7 @@ mod tests {
     fn a_signature_for_another_ended_or_unheld_is_refused() {
         let signer = Signer::generate(Protocol::Ssh).unwrap();
         let held: Verifiers = [signer.verifier()].into_iter().collect();
-        let text = sign(&signer, "user:a1b2c3d4e5f6", IAM, 1_000);
+        let text = sign(&signer, "user:a1b2c3d4e5f6", AUDIENCE, 1_000);
         let check_at = |aud: &str, now: u64, verifiers: &Verifiers| {
             check(text.expose(), verifiers, aud, now, &Seen::new())
         };
@@ -98,23 +98,23 @@ mod tests {
             check_at("service:zzzzzzzzzzzz", 1_010, &held),
             Err(Refused::Audience)
         );
-        assert_eq!(check_at(IAM, 1_060, &held), Err(Refused::Time));
-        assert_eq!(check_at(IAM, 990, &held), Err(Refused::Time));
+        assert_eq!(check_at(AUDIENCE, 1_060, &held), Err(Refused::Time));
+        assert_eq!(check_at(AUDIENCE, 990, &held), Err(Refused::Time));
         assert_eq!(
-            check_at(IAM, 1_010, &Verifiers::none()),
+            check_at(AUDIENCE, 1_010, &Verifiers::none()),
             Err(Refused::UnknownVerifier)
         );
         // One that lives longer than a minute, though signed.
         let long = SignatureClaims {
             sub: "user:a1b2c3d4e5f6".into(),
-            aud: IAM.into(),
+            aud: AUDIENCE.into(),
             iat: 1_000,
             exp: 1_000 + limits().signature_life + 1,
             jti: crate::jti(),
         };
         let text = jws::sign(&signer, TYP, &long);
         assert_eq!(
-            check(text.expose(), &held, IAM, 1_010, &Seen::new()),
+            check(text.expose(), &held, AUDIENCE, 1_010, &Seen::new()),
             Err(Refused::TooLong)
         );
     }

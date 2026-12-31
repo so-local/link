@@ -94,7 +94,7 @@ pub fn is_test(file: &str) -> bool {
 }
 
 /// Whether `file` is left out as another's or as history: a lock file,
-/// a session's frozen record, or research into another company's product.
+/// or a session's frozen record.
 pub fn skipped(file: &str) -> bool {
     let name = Path::new(file)
         .file_name()
@@ -104,7 +104,6 @@ pub fn skipped(file: &str) -> bool {
         name.as_str(),
         "Cargo.lock" | "package-lock.json" | "pnpm-lock.yaml"
     ) || file.contains("data/logs/")
-        || file.contains("docs/discovery/")
 }
 
 /// The lines of `text` that name a Link version past `line`, each with
@@ -190,10 +189,14 @@ pub fn check(root: &Path, manifest: &Path, list: &Path) -> Vec<String> {
     #[serde(deny_unknown_fields)]
     struct List {
         #[serde(default)]
+        exclude: Vec<String>,
+        #[serde(default)]
         lines: BTreeMap<String, usize>,
     }
     let text = std::fs::read_to_string(list).unwrap_or_else(|e| panic!("{}: {e}", list.display()));
     let listed: List = toml::from_str(&text).unwrap_or_else(|e| panic!("{}: {e}", list.display()));
     let line = line(manifest);
-    compare(&found(root, line), &listed.lines, line)
+    let mut found = found(root, line);
+    found.retain(|file, _| !listed.exclude.iter().any(|prefix| file.starts_with(prefix)));
+    compare(&found, &listed.lines, line)
 }

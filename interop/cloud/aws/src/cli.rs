@@ -181,7 +181,7 @@ impl PrivateFile {
 
 impl Drop for PrivateFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.dir);
+        link_format::aside_unless_missing(&self.dir, std::fs::remove_dir_all(&self.dir));
     }
 }
 

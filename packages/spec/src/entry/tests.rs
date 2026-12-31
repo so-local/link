@@ -707,7 +707,7 @@ struct Boxes {
 #[derive(Subcommand, Debug)]
 enum BoxCommand {
     Create {
-        #[arg(long)]
+        #[arg(short, long)]
         cloud: Option<String>,
         #[arg(long)]
         bundle: Option<String>,
@@ -743,6 +743,21 @@ fn a_replay_typed_for_another_lnk_names_the_programs_namespace_first() {
     assert_eq!(parsed.replay.typed_without("bundle").unwrap(), typed);
     // The program's own replay holds only what it was given.
     assert_eq!(parsed.replay.without("bundle").unwrap(), typed[1..]);
+}
+
+/// A failure's issue reads a short flag as the parser did: the long one
+/// it's short for, and whether what's joined to it is its value.
+#[test]
+fn a_replay_says_the_short_flags_its_command_takes() {
+    let line = ["lnk-box", "create", "-caws"];
+    let shorts = try_run::<Boxes>(&BoxProgram, args(&line), |c| c)
+        .unwrap()
+        .replay
+        .shorts();
+    let known = |letter| shorts.iter().find(|short| short.letter == letter);
+    let cloud = known('c').unwrap();
+    assert!(cloud.long.as_deref() == Some("cloud") && cloud.value);
+    assert!(!known('h').unwrap().value);
 }
 
 thread_local! {
@@ -845,27 +860,74 @@ fn a_word_where_the_namespace_flag_names_it_says_the_flag_to_type() {
                 .short('a')
                 .global(true),
         )
-        .subcommand(clap::Command::new("start"))
+        .subcommand(
+            clap::Command::new("start")
+                .arg(clap::Arg::new("harness").long("harness"))
+                .arg(
+                    clap::Arg::new("json")
+                        .long("json")
+                        .action(clap::ArgAction::SetTrue),
+                ),
+        )
         .subcommand(clap::Command::new("log").subcommand(clap::Command::new("show")))
-        .subcommand(clap::Command::new("show").arg(clap::Arg::new("name")));
-    let said = |typed: &[&str], words: &[&str]| {
+        .subcommand(clap::Command::new("show").arg(clap::Arg::new("name")))
+        .subcommand(clap::Command::new("forget").arg(clap::Arg::new("request").long("request")));
+    // `typed`, and what's left of it once its field flags are taken out.
+    let said_of = |typed: &[&str], left: &[&str], words: &[&str]| {
         let error = command
             .clone()
-            .try_get_matches_from(typed)
+            .try_get_matches_from(left)
             .expect_err("refused");
         let words: Vec<String> = words.iter().map(|w| w.to_string()).collect();
-        let args: Vec<std::ffi::OsString> = typed.iter().map(Into::into).collect();
-        named_as_a_word(&command, Some("agent"), &words, &args, &error)
+        let os = |words: &[&str]| -> Vec<OsString> { words.iter().map(Into::into).collect() };
+        let line = (&os(&typed[1..])[..], &os(left)[..]);
+        named_as_a_word(&command, Some("agent"), &words, line, &error).map(|report| {
+            link_format::render::block(
+                &link_format::Block::from(report),
+                &link_format::render::Ctx::plain(),
+            )
+        })
     };
-    assert_eq!(
-        said(&["lnk-agent", "start", "personal-assistant"], &["start"]).as_deref(),
-        Some(
-            "lnk agent start names its agent with --agent, not as a word: lnk agent start --agent personal-assistant"
-        )
+    let said = |typed: &[&str], words: &[&str]| said_of(typed, typed, words);
+    // A command taking a request: the word is likely what it acts on, not
+    // the agent, so its help is what's offered.
+    let refused = said(&["lnk-agent", "forget", "nightly"], &["forget"]).unwrap();
+    assert!(refused.contains("lnk agent forget --help"), "{refused}");
+    // A field flag, which the parser never sees, stays in the command.
+    let typed = ["lnk-agent", "start", "--model", "main", "main"];
+    let refused = said_of(&typed, &["lnk-agent", "start", "main"], &["start"]).unwrap();
+    assert!(
+        refused.contains("lnk agent start --model main --agent main "),
+        "{refused}"
+    );
+    // The same word as another flag's value stays that flag's.
+    for (typed, next) in [
+        (
+            ["lnk-agent", "start", "--harness", "main", "main"].as_slice(),
+            "lnk agent start --harness main --agent main ",
+        ),
+        (
+            ["lnk-agent", "start", "--json", "main"].as_slice(),
+            "lnk agent start --json --agent main ",
+        ),
+    ] {
+        let refused = said(typed, &["start"]).unwrap();
+        assert!(refused.contains(next), "{refused}");
+    }
+    // A report as any refusal is, its Next the whole command line again.
+    let refused = said(&["lnk-agent", "start", "personal-assistant"], &["start"]).unwrap();
+    assert!(
+        refused.contains("lnk agent start names its agent with --agent, not as a word."),
+        "{refused}"
+    );
+    assert!(
+        refused.contains("Next\n")
+            && refused.contains("lnk agent start --agent personal-assistant "),
+        "{refused}"
     );
     assert!(
         said(&["lnk-agent", "log", "show", "pa"], &["log", "show"])
-            .is_some_and(|s| s.ends_with("lnk agent log show --agent pa"))
+            .is_some_and(|s| s.contains("lnk agent log show --agent pa "))
     );
     // A flag mistyped is clap's own refusal, and so is a word where the
     // command takes one already.
@@ -881,12 +943,14 @@ fn a_word_where_the_namespace_flag_names_it_says_the_flag_to_type() {
         &["lnk-agent", "start", "--agent", "ceo", "notes.md"][..],
         &["lnk-agent", "start", "--agent=ceo", "notes.md"][..],
     ] {
-        assert_eq!(
-            said(typed, &["start"]).as_deref(),
-            Some(
-                "lnk agent start takes no word like notes.md: lnk agent start --help lists the flags it takes"
-            ),
-            "{typed:?}"
+        let refused = said(typed, &["start"]).unwrap();
+        assert!(
+            refused.contains("lnk agent start takes no word like notes.md.")
+                && refused.contains("lnk agent start --help"),
+            "{typed:?}: {refused}"
         );
     }
 }
+
+#[path = "refused_tests.rs"]
+mod refused;

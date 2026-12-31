@@ -76,9 +76,30 @@ impl Trace {
     }
 }
 
-/// A place in the code, from the workspace's root.
+/// `file`, a source file's path as the compiler kept it: a dependency's
+/// from its crate's folder, past the build machine's folder of them.
+fn in_crate(file: &str) -> &str {
+    let slash = |c: char| c == '/' || c == '\\';
+    let mut rest = file;
+    while let Some((folder, after)) = rest.split_once(slash) {
+        let within = |of: &str| after.strip_prefix(of).and_then(|a| a.strip_prefix(slash));
+        // `registry/src/<index>/<crate>`, and `git/checkouts/<crate>`.
+        let krate = match folder {
+            "registry" => within("src").and_then(|a| Some(a.split_once(slash)?.1)),
+            "git" => within("checkouts"),
+            _ => None,
+        };
+        if let Some(krate) = krate {
+            return krate;
+        }
+        rest = after;
+    }
+    file
+}
+
+/// A place in the code, from the workspace's root or a dependency's.
 pub(crate) fn place(at: &Location<'_>) -> String {
-    format!("{}:{}", at.file(), at.line())
+    format!("{}:{}", in_crate(at.file()), at.line())
 }
 
 /// A cause added on the way up, with its place: `link-format`'s
@@ -143,6 +164,36 @@ impl<T> WithinExt<T> for Option<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A dependency's place is its crate's name and file, never the build
+    /// machine's folder of them.
+    #[test]
+    fn a_place_is_never_the_build_machines() {
+        for (file, want) in [
+            (
+                "/home/ada/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/tokio-1.47.1/src/task/spawn.rs",
+                "tokio-1.47.1/src/task/spawn.rs",
+            ),
+            (
+                "/home/ada/.cargo/git/checkouts/acme-0123456789abcdef/4f2a9c1/src/lib.rs",
+                "acme-0123456789abcdef/4f2a9c1/src/lib.rs",
+            ),
+            (
+                "C:\\Users\\ada\\.cargo\\registry\\src\\index.crates.io-1949\\a-1.0.0\\src\\lib.rs",
+                "a-1.0.0\\src\\lib.rs",
+            ),
+            (
+                "packages/format/src/trace.rs",
+                "packages/format/src/trace.rs",
+            ),
+            (
+                "/rustc/0123456789abcdef/library/core/src/option.rs",
+                "/rustc/0123456789abcdef/library/core/src/option.rs",
+            ),
+        ] {
+            assert_eq!(in_crate(file), want);
+        }
+    }
 
     #[test]
     fn each_step_has_its_place() {

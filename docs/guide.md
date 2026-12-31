@@ -1,13 +1,6 @@
 # Overview
 
-Install Local Link, start an agent, and choose the services and tools the agent needs. Run the agent on your computer or in your own clouds.
-
-```sh
-curl -fsSL https://local.link/install.sh | sh
-lnk up
-lnk agent start
-lnk agent chat
-```
+**Local Link runs AI agents on your computer or in your own cloud.** [Get Started](../README.md#install) installs one small program and starts your first agent. This page is a map of everything after that.
 
 ## Agents
 
@@ -17,7 +10,7 @@ Make any agent you can imagine, share it with your community, and start the agen
 - [Start Your Agent](../modules/agents/agent/docs/agents/start/README.md): start your first agent, blank or from an archive
 - [Talk to Your Agent](../modules/agents/agent/docs/agents/chat/README.md): chat in the terminal, or text your agent from your phone
 - [Share Your Agent](../modules/agents/agent/docs/agents/share/README.md): start from a community agent, make it yours, and pass it on
-- [Use Link Harness](../modules/agents/harnesses/link/docs/agents/link.md): edit, inspect, and measure the harness Local Link made
+- [Link Harness](../modules/agents/harnesses/link/docs/agents/harnesses/link/README.md): edit, inspect, and measure the harness Local Link made
 - [Create a Team](../modules/agents/agent/docs/agents/team/README.md): give several agents distinct purposes and a shared folder
 - [Move Your Agent](../modules/agents/agent/docs/agents/move/README.md): take your agent between your computer and your cloud
 - [Migrate Your Agent](../modules/agents/agent/docs/agents/migrate/README.md): move an agent between Local Link, OpenClaw, Hermes, and DeepSeek
@@ -37,7 +30,7 @@ Tooling is what you use around Local Link to make it easier to use. The [Sandbox
 
 - [Sandbox](../modules/security/sandbox/docs/tooling/sandbox/README.md): run any program with only the access you give it
 - [Permissions](../modules/agents/agent/docs/tooling/sandbox/permissions/README.md): choose the folders and hosts an agent can reach
-- [Where Local Link Keeps Things](more/reference/locations.md): see what Local Link keeps where, and which folders no agent can read
+- [File Locations](more/reference/locations.md): see what Local Link keeps where, and which folders no agent can read
 - [Measure](../modules/tooling/measure/docs/tooling/measure/README.md): see what each agent costs
 - [Manual](../modules/tooling/manual/docs/tooling/manual/README.md): read these docs offline with [`lnk man`](../modules/tooling/manual/docs/tooling/manual/README.md#manual)
 - [Bundle](../modules/tooling/bundle/docs/tooling/bundle/README.md): build Local Link's programs yourself
@@ -49,7 +42,7 @@ Configuration is specifications and settings together. Use [specifications](conf
 
 - [Specifications](config/specs/README.md): describe an agent, a box, or a sandbox in a TOML file
 - [Installations](../packages/machine/docs/config/installation.md): who Local Link is on this machine, under your user
-- [Configuration](config/README.md): specifications, settings, and secrets
+- [Secrets](../modules/security/secret/docs/config/secrets/README.md): keep keys on this computer and out of every file
 
 ## More
 

@@ -1,6 +1,6 @@
 # Model Runtimes
 
-`lnk model runtime` manages the local inference servers Local Link discovers. Add the server you are building at its own address so your agent can use it while you restart and develop it.
+**Model runtimes are the local inference servers Local Link discovers.** `lnk model runtime` manages the runtimes. Add the server you are building at its own address so your agent can use it while you restart and develop it.
 
 ## Use a model at its own address
 
@@ -18,6 +18,13 @@ Your server needs to answer OpenAI's `/v1/models` and
 `/v1/chat/completions`, as vLLM and llama.cpp do. Local Link adds only an
 address on this machine, which is `localhost`, `127.0.0.1` or `[::1]`.
 While nothing answers there, `list` shows it as not answering.
+
+### Use a Server on Another Computer
+
+A server on another computer is given to an agent by its address, as
+[`lnk agent model set openai/mymodel --base-url http://192.168.1.2:5000/v1`](../../../../../agent/docs/agents/models/agent/README.md#switch-in-one-command). That address is never
+sent your provider's key. A machine of your network also needs
+[`lnk agent permission add --lan.hosts 192.168.1.2`](../../../../../agent/docs/tooling/sandbox/permissions/README.md#choose-what-your-agent-can-reach), since your agent reaches none by itself.
 
 ## List Runtime Servers
 

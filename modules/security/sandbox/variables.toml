@@ -8,6 +8,18 @@ description = "Into the sandbox, for its first program, which removes it: the de
 type = "string"
 description = "The sandbox a tool's server serves, which the bridge sets as it starts the server for that sandbox's session, and the agent's action bridge as it calls a namespace for that sandbox's route: a namespace asks and pauses as its caller, and serves no sandbox without it."
 
+[defines.LNK_SANDBOX_CALLER_ID]
+type = "string"
+description = "Whose a sandbox's calls are, by the ID they're proved as, which the bridge sets as it starts a tool's server for that sandbox's session: a namespace checks what its caller may reach again once you've answered its question."
+
+[defines.LNK_SANDBOX_CALLER_START]
+type = "string"
+description = "Which of an agent's starts proved a sandbox's calls, by a digest of that start's key, which the agent's action bridge sets as it calls a namespace: the namespace holds each call to the turns that start is answering, and refuses it once the agent stopped or started again."
+
+[defines.LNK_SANDBOX_TOOL]
+type = "string"
+description = "The tool a server is started as, by the name you gave it, which whatever starts the server sets: a server at a URL answers a sandbox by this name when a call fails, never by its URL."
+
 [defines.LNK_TEST_CA]
 type = "string"
 description = "A certificate authority's PEM file the sandbox's proxy trusts beside this machine's, for a test's own host over TLS. A debug build reads it; a release build doesn't."
@@ -92,13 +104,27 @@ name = "LD_PRELOAD"
 access = ["set"]
 context = "runtime"
 
+[[uses]]
+name = "LNK_TEST_BOX_ROOT"
+access = ["set"]
+context = "runtime"
+
 [readers]
+"bridges::shared::reached" = "The one variable that carries the owner's network to a tool's shared server."
+"bridges::tools::session::start" = "Whose a session's calls are, given to each tool's server as its session starts."
 "bridges::tools::server" = "The owner's network (`OwnerNetwork`), handed to each tool's server as this bridge was started with it."
-"bridges::shared::connect" = "The owner's network (`OwnerNetwork`), handed to the shared bridge's server as this bridge was started with it."
 "commands::run::run" = "The variables a run is given: those it keeps, its caller's (`--with-fd`) and its wrap's."
 "check::run::run_probes" = "The variables the wrapped program a probe runs is given, from its wrap."
-"bridges::open::launch" = "The desktop session's variables, given to the program opening a page."
-"bridges::tools::here" = "Read names in the tool definition's environment bindings, with explicit NAME=value bindings supplied directly instead."
+"bridges::open::launch::spawn" = "The desktop session's variables, given to the program opening a page."
+"bridges::tools::here_lent" = "Read names in the tool definition's environment bindings, with explicit NAME=value bindings supplied directly instead."
 "commands::enter::enter" = "Read only variable names explicitly supplied by --keep-env when entering the named user's sandbox."
 "commands::proxy::proxying" = "Read the caller-selected handoff variable for route data and the variable whose proxy URL supplies its authentication proof."
 "wrap::launch::prepare" = "Read names in the validated confinement given-variable list before preparing the sandbox environment."
+"commands::enter::drop" = "Link's settings folder and `HOME`, put back as they were once the session ends, or unset."
+"commands::enter::outside" = "Link's settings folder and `HOME`, for a session whose own folder holds this command's: private ones, until it ends."
+"commands::users::run_as" = "`HOME`, `PATH` and Link's settings folder for a test's stand-in box, whose users' sandboxes are listed and stopped on their own wire."
+
+[[uses]]
+name = "LNK_TEST_NEWER_COPY"
+access = ["set"]
+context = "runtime"

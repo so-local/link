@@ -72,16 +72,18 @@ holds = "inside"
 A TOML file keeps its comments, key order, line endings and permissions
 through a conversion, which is the same steps engine every read uses.
 The converted text is read back as its owner's type before it's
-written, and a file changed meanwhile is refused.
+written.
 
 ### Modules Stopped First
 
 Before any file changes, [`lnk upgrade`](../../../../../../../docs/more/modules/guide.md#upgrade) has each installed module stop what it runs, as
 [`lnk module remove`](../../../../../../../docs/more/modules/guide.md#add-or-remove-a-module) stops it, so no program of the older release reads
 or writes a file as it changes, and says what stopped for you to start
-again. The older release's own programs stop, so stopping needs nothing
-of the new release. A module that can't stop stops the upgrade, with
-nothing changed.
+again. The older release's own programs stop. One that can't say what it
+runs, or can't stop it, is never taken for one that runs nothing: the
+program the new release brings in its place is asked to stop it instead,
+since the upgrade may be what mends it. Where that can't either, the
+upgrade stops with nothing changed.
 
 ### Writer Locks
 
@@ -89,8 +91,11 @@ Each file is read and written under the lock its writers hold
 (`link_files::saved::lock`, at `link_files::lock_path`).
 `link_files::saved::write` and `link_files::saved::append` take it for
 every write, so a writer waits for the conversion and the conversion for
-the writer. A folder an upgrade can't read fails it, since a file it
-holds would otherwise outlive the upgrade unconverted.
+the writer. An upgrade waits 10 seconds in all for the locks each
+program asks for, then names each file whose lock is still held and
+goes on. [Putting files back](#put-back) after a failed upgrade takes
+each lock too, waiting 10 seconds in all, and a file whose lock is still
+held is named with its copy, never changed under its writer.
 
 ### Where a Lock Is
 
@@ -116,8 +121,37 @@ A file this release can't read or convert is kept as it is too, as
 file a glob found, or one a newer release wrote. The plan names each
 before the yes, with what's wrong by its line, never what the file
 holds, and the upgrade goes on with the others, so one file never stops
-it. Upgrading to an older release this way keeps every file it can't
+it. After it, the upgrade says to mend the file or move it elsewhere, then
+run `lnk upgrade` again. Upgrading to an older release this way keeps every file it can't
 read, and names each.
+
+### How Long a File May Be
+
+Converting a file takes many times its length in memory, so one too long
+is named as `unread` too. Any file may hold 64 MiB, but for two limits
+outside a safe, where an agent may write. A TOML file there may hold
+1 MiB. A JSON file or ledger there that has to be converted may hold
+8 MiB, while one already in the current schema, such as a long
+conversation, needs nothing.
+
+### Where an Agent Writes
+
+An agent writes the folders of its own state, so an upgrade trusts
+nothing it finds there. It opens each folder and file from the one that
+holds it, follows no link, and waits on no pipe. Whatever stands where a
+file, its folder or its lock should be, such as a link, a pipe, a file
+for a folder, a folder it can't read or a lock kept held, is named as
+`unread` and left as it is, and the upgrade goes on. Where a `*` in the
+place stands for any name, only what could be one of its files counts: a
+link or a stray file there is passed over.
+
+### In a Safe
+
+Only you and Link write a safe, so there a fault is the machine's. A
+folder an upgrade can't read, a file it can't write or a transfer it
+can't make fails the upgrade, since a file would otherwise outlive it
+unconverted. A single file it can't read is still
+[only named](#files-it-cant-read).
 
 ### Specifications You Wrote
 
@@ -254,7 +288,7 @@ only for a plan, which is answered in the program's own version.
 
 The program lists each file it will convert, each transfer it will run
 and each specification of yours it offers, changing nothing. It tries each
-conversion in memory, so one that would fail is refused before your yes.
+conversion in memory, so one that would fail is named before your yes.
 Its request names the transfers every program of the release will run,
 and each source is tried without the paths they take. The core gets
 those transfers by asking every program for a plan with none first.
@@ -272,24 +306,78 @@ reading each back as its owner's type before writing it.
 ### Agreed Plan
 
 A stage that writes is given the plan you agreed to and makes only its
-changes. A transfer or conversion that differs from it, as when a file
-changed after your yes, is refused, and `lnk upgrade` asks again on its
-next run. Finishing a transfer the journal holds is never refused. A
-program asked to write by an asker stating no version refuses.
+changes. A file whose conversion differs from it, as when the file was
+made after your yes, is kept as it is and named, and the next `lnk
+upgrade` asks again. Until then it's read through its steps. A transfer
+that differs is refused. Finishing a transfer the journal holds is never
+refused. A program asked to write by an asker stating no version refuses.
 
 ### Order
 
 [`lnk upgrade` downloads and checks the release](../../../../../../../docs/more/modules/guide.md#upgrade), asks for every plan,
-and shows the changes once with what it installs. After the yes, every
+and shows the changes once with what it installs. After the yes, the
+installed modules stop, what will change is [kept](#put-back), every
 program runs its transfers, then every program its conversions, from the
 folder it was downloaded to, and only then is the release put in place.
 The older `lnk` reads the settings it needs first, and touches none of
 Link's files once a program has converted one.
 
+## Failures and Reruns
+
+An upgrade that fails, is killed or meets another at work leaves nothing
+half done, or says what it left.
+
 ### Put Back
 
-Before anything changes, `lnk upgrade` keeps a copy of each file the plan
-writes, the journal among them when a transfer runs, the settings files
-`lnk` notes programs in, and each program the release replaces. A step
-that fails after the yes puts each back, so the older release and every
-file are as they were.
+Once the modules have stopped, and before anything changes, `lnk
+upgrade` keeps a copy of each file the plan writes, the journal among
+them, the settings files `lnk` notes programs in, and each program the
+release replaces. Each is read, and later put back, through a handle on
+its folder that followed no link. A step that fails after the yes puts
+each back, so the older release and every file are as they were. The
+transfers' journal goes back first, and each file records left before the
+file they went to, so one cut short there leaves every record in a file.
+
+### Changes Saved Meanwhile
+
+A failed upgrade keeps what another program saved after the upgrade's
+own changes. The file goes back as it was, in the shape the older
+release reads, and what was saved stays beside its copy, its name ending
+in `.since`. The upgrade names both. A change saved while the upgrade is
+still changing files is taken for the upgrade's own.
+
+### Copies Kept
+
+The copies are in a new folder of `~/.lnk/safe/link/upgrades/kept`, each
+at the file's own path under it once it's whole. No agent reads the
+safe, so a copy of a file there is as closed as the file. The folder
+goes when the upgrade ends, unless a file couldn't be put back or was
+[changed meanwhile](#changes-saved-meanwhile). The upgrade then names
+both paths and why, and says all is as it was only when it is.
+
+### Upgrade Killed Partway
+
+An upgrade killed partway leaves its folder of copies. The folder also
+lists what the upgrade stopped, written before the first of them stopped.
+Each later `lnk upgrade` names the folder, and what was stopped, until you
+delete it, and
+[`lnk uninstall`](../../../../../../../docs/more/modules/guide.md#uninstall)
+removes the folder with the `rest` part.
+
+### One at a Time
+
+One `lnk` at a time changes the installed programs: an upgrade, `lnk
+module add` and `remove`, and `lnk uninstall` each wait up to a minute
+for another of the same home to end, and say so. One whose own program was
+replaced while it waited changes nothing. Each downloads into a folder
+beside `lnk`, removed when it ends, and one killed partway leaves its
+folder for the next download or uninstall to remove. Homes that share the
+folder `lnk` is in don't wait for each other, and leave a download still
+under way there alone.
+
+### Files Already Converted
+
+An `lnk` older than its files, as after a newer one ran in the same
+home, refuses them and names `lnk upgrade`. That still works: `lnk`
+installs the newer release without reading them, and names a second `lnk
+upgrade`, by the new release, for the modules from outside Link.

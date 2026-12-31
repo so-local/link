@@ -1,15 +1,31 @@
 //! Telling the agent how a command ended, and the sweeps that find one
 //! whose supervisor is gone.
 
+use link_connection_contract::acp::NotStarted;
+
 use super::*;
 
 /// Tells the agent how `record` ended, through its bridge's way in, once:
 /// marked told before it's handed over, unmarked only when the way in
-/// can't be reached. The caller holds its lock.
+/// can't be reached, with why kept in its record. The caller holds its
+/// lock.
 pub fn tell(state: &Path, record: &mut Record) -> anyhow::Result<()> {
     if record.told || record.state.running() {
         return Ok(());
     }
+    let Err(err) = hand_over(state, record) else {
+        return Ok(());
+    };
+    // Never taken in: told again later.
+    record.told = false;
+    record.told_error = Some(format!("{err:#}"));
+    save(state, record)?;
+    Err(err)
+}
+
+/// Hands the ending of `record` to its agent's bridge: an error is one
+/// the bridge never took, so it may be handed over again.
+fn hand_over(state: &Path, record: &mut Record) -> anyhow::Result<()> {
     let firing = link_connection_contract::Firing {
         parent: None,
         delivery: None,
@@ -21,12 +37,14 @@ pub fn tell(state: &Path, record: &mut Record) -> anyhow::Result<()> {
         answer: link_connection_contract::AnswerTo::Chat,
         hops: record.hops.saturating_add(1),
         tools: None,
-        // As its sender stands: a background command records no
-        // conversation's standing of its own.
-        standing: link_connection_contract::access::Standing::of(Some(&format!(
+        // As its sender stands, at most as whoever started it did.
+        standing: link_connection_contract::access::standing_from(Some(&format!(
             "run:{}",
             record.id
-        ))),
+        )))
+        .at_most(record.standing),
+        number: record.number,
+        made: None,
     };
     let socket = match std::os::unix::net::UnixStream::connect(&record.way_in) {
         Ok(socket) => socket,
@@ -37,18 +55,58 @@ pub fn tell(state: &Path, record: &mut Record) -> anyhow::Result<()> {
         }
     };
     let binding = record.caller.binding()?;
+    // Set before anything's sent: macOS refuses it once the bridge hangs up.
+    socket.set_read_timeout(Some(link_run_tool_contract::limits().tell_answer()))?;
     record.told = true;
+    record.told_error = None;
     save(state, record)?;
-    let sent = link_sandbox_binding::call(&socket, &binding, &firing)
-        .and_then(|()| Ok(socket.shutdown(std::net::Shutdown::Write)?));
-    if let Err(err) = sent {
-        // Never taken in: told again later.
-        record.told = false;
-        save(state, record)?;
-        return Err(err).context("handing the ending to the agent's bridge");
+    link_sandbox_binding::call(&socket, &binding, &firing)
+        .context("handing the ending to the agent's bridge")?;
+    match socket.shutdown(std::net::Shutdown::Write) {
+        Ok(()) => {}
+        // macOS says so of a bridge that answered and hung up already: its
+        // answer is still there to read.
+        Err(err) if err.kind() == std::io::ErrorKind::NotConnected => {}
+        Err(err) => return Err(err).context("handing the ending to the agent's bridge"),
     }
-    // The bridge answers once the agent did; nobody waits for that.
-    Ok(())
+    // The bridge answers once the agent's turn on it is done, or at once
+    // if it won't take it: what it answers is read, so a refusal is never
+    // lost unseen.
+    match link_sandbox_binding::read_answer::<link_connection_contract::Fired>(
+        &socket,
+        link_sandbox_binding::CALL_MAX,
+    ) {
+        // Held, and nobody keeps it: told again later.
+        Ok(fired) if fired.not_started.as_ref().is_some_and(NotStarted::again) => {
+            record.told = false;
+            save(state, record)?;
+            bail!("the agent's conversation takes nothing now")
+        }
+        Ok(_) => Ok(()),
+        // Busy: nothing was done, and it may be told again.
+        Err(err)
+            if err
+                .downcast_ref::<link_sandbox_binding::Failure>()
+                .is_some_and(|failure| failure.why == link_sandbox_binding::Why::Busy) =>
+        {
+            Err(err).context("the agent's bridge was busy")
+        }
+        // Not told again: it may have taken it before it failed, and a
+        // second telling would start a second turn.
+        Err(err) => {
+            let why = format!("{err:#}");
+            link_format::daemon::warn!(
+                "the agent's bridge didn't take the end of {}: {why}",
+                record.id
+            );
+            record.told_error = Some(why);
+            if let Err(err) = save(state, record) {
+                // Handed over all the same: never an error, which tells it again.
+                link_format::daemon::warn!("keeping why of {}: {err:#}", record.id);
+            }
+            Ok(())
+        }
+    }
 }
 
 /// What a sweep did.
@@ -88,7 +146,7 @@ fn sweep_ids(state: &Path, ids: &[String]) -> Swept {
         if record.state.running() {
             kill_left(&record);
             record.state = State::Lost;
-            record.why = Some("its supervisor ended: the agent or the machine stopped".into());
+            record.why = Some(why_lost(state, id));
             record.ended = Some(now());
             if save(state, &record).is_ok() {
                 swept.lost.push(record.id.clone());
@@ -101,9 +159,18 @@ fn sweep_ids(state: &Path, ids: &[String]) -> Swept {
             .is_some_and(|ended| now().saturating_sub(ended) >= record.keep_secs)
         {
             remove_output(&record.files, &record.id);
-            let _ = std::fs::remove_file(record_path(state, &record.id));
-            let _ = std::fs::remove_file(stop_path(state, &record.id));
-            let _ = std::fs::remove_file(lock_path(state, &record.id));
+            link_format::aside_unless_missing(
+                AsRef::<std::path::Path>::as_ref(&record_path(state, &record.id)),
+                std::fs::remove_file(record_path(state, &record.id)),
+            );
+            link_format::aside_unless_missing(
+                AsRef::<std::path::Path>::as_ref(&stop_path(state, &record.id)),
+                std::fs::remove_file(stop_path(state, &record.id)),
+            );
+            link_format::aside_unless_missing(
+                AsRef::<std::path::Path>::as_ref(&lock_path(state, &record.id)),
+                std::fs::remove_file(lock_path(state, &record.id)),
+            );
             swept.removed.push(record.id.clone());
         }
         drop(lock);
@@ -111,17 +178,43 @@ fn sweep_ids(state: &Path, ids: &[String]) -> Swept {
     swept
 }
 
+/// Why command `id`, whose supervisor is gone, was lost: what it was asked
+/// to stop for, whose end then couldn't be saved, or no one asked.
+fn why_lost(state: &Path, id: &str) -> String {
+    match std::fs::read_to_string(stop_path(state, id)) {
+        Ok(why) if why.trim().is_empty() => UNSAVED.into(),
+        Ok(why) => why.trim().into(),
+        Err(err) => {
+            link_format::aside_unless_missing(&stop_path(state, id), Err::<(), _>(err));
+            "its supervisor ended: the agent or the machine stopped, or its folder was gone".into()
+        }
+    }
+}
+
 /// [`sweep_quietly`], then tells the agent of each command ended and
 /// untold, trying again while its bridge can't be reached, for a while.
-#[expect(clippy::disallowed_methods, reason = "the sweep's own period")]
 pub fn sweep(state: &Path) -> Swept {
     let mut swept = sweep_quietly(state);
+    swept.untold = tell_each(state, swept.untold, &AtomicBool::new(false));
+    swept
+}
+
+/// Tells the agent of each command `ids` names, trying again while its
+/// bridge can't be reached, for a while or until `stopping`: those left
+/// untold. Each one's lock is held only for its try, so a sweep that
+/// finds the bridge there tells it first.
+#[expect(clippy::disallowed_methods, reason = "the period of its tries")]
+pub(super) fn tell_each(state: &Path, ids: Vec<String>, stopping: &AtomicBool) -> Vec<String> {
+    let limits = link_run_tool_contract::limits();
+    let mut untold = ids;
     let mut wait = Duration::from_secs(2);
-    let until = Instant::now() + link_run_tool_contract::limits().tell_for();
+    let until = Instant::now() + limits.tell_for();
     loop {
         let mut left = Vec::new();
-        for id in &swept.untold {
+        for id in &untold {
             let Some(lock) = take_lock(state, id) else {
+                // Another looks at it, and may not be telling it.
+                left.push(id.clone());
                 continue;
             };
             if let Ok(mut record) = load(state, id)
@@ -131,11 +224,17 @@ pub fn sweep(state: &Path) -> Swept {
             }
             drop(lock);
         }
-        if left.is_empty() || Instant::now() >= until {
-            swept.untold = left;
-            return swept;
+        untold = left;
+        let next = Instant::now() + wait;
+        if untold.is_empty() || next >= until {
+            return untold;
         }
-        std::thread::sleep(wait);
+        while Instant::now() < next {
+            if stopping.load(Ordering::SeqCst) {
+                return untold;
+            }
+            std::thread::sleep(limits.tick());
+        }
         wait = (wait * 2).min(Duration::from_secs(60));
     }
 }
@@ -155,9 +254,12 @@ pub fn forget(state: &Path) -> Vec<String> {
     let said = stop_all(state, "the agent moved away or was deleted");
     for record in records(state) {
         remove_output(&record.files, &record.id);
-        let _ = std::fs::remove_dir(record.files.join(FOLDER));
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(&record.files.join(FOLDER)),
+            std::fs::remove_dir(record.files.join(FOLDER)),
+        );
     }
-    let _ = std::fs::remove_dir_all(state);
+    link_format::aside_unless_missing(state, std::fs::remove_dir_all(state));
     said
 }
 
@@ -191,6 +293,90 @@ pub fn stop_all(state: &Path, why: &str) -> Vec<String> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// An agent whose ending a way in refuses: the refusal, as the bridge
+    /// answered it, is kept in its record (the ending isn't told again,
+    /// the bridge may have taken it), never dropped unread.
+    #[test]
+    fn a_bridge_that_refuses_an_ending_has_its_reason_kept() {
+        const AGENT: &str = "aaaaaaaaaaaa";
+        let dir = link_test_kit::TempDir::new("run-tell-refused");
+        let state = dir.join("state");
+        std::fs::create_dir_all(&state).unwrap();
+        let keys = dir.join("keys");
+        link_store_contract::testing::bound(&keys, AGENT);
+        let socket = dir.join("way-in.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        let limits = link_sandbox_binding::Limits {
+            name: "a refusing way in",
+            calls: 8,
+            per_agent: 8,
+            per_owner: 8,
+            action_max: link_sandbox_binding::CALL_MAX,
+            action_wait: Duration::from_secs(30),
+            answer_wait: Duration::from_secs(30),
+        };
+        let bridge_keys: Arc<dyn link_sandbox_binding::Keys> =
+            Arc::new(link_sandbox_binding::Keyring::at(&keys));
+        std::thread::spawn(move || {
+            let never = std::sync::atomic::AtomicBool::new(false);
+            link_sandbox_binding::serve(
+                listener,
+                bridge_keys,
+                &limits,
+                &never,
+                |_who, _firing: link_connection_contract::Firing| -> anyhow::Result<Value> {
+                    Err(link_sandbox_binding::Failure::new(
+                        link_sandbox_binding::Why::Refused,
+                        "a chain capped at 3 messages",
+                    )
+                    .into())
+                },
+            )
+        });
+        let id = link_id::candidate().unwrap();
+        let files = dir.to_path_buf();
+        let mut record: Record = serde_json::from_value(json!({
+            "id": id, "command": "sh", "argv": ["sh"], "path": "",
+            "files": files, "thread": "link:main", "hops": 0, "way_in": socket,
+            "caller": {"agent": AGENT, "keyring": keys},
+            "timeout_ms": 0, "output_max": 8, "tail": 8, "keep_secs": 3600,
+            "started": 0, "ended": 1, "state": "exited", "exit": 0}))
+        .unwrap();
+        save(&state, &record).unwrap();
+        tell(&state, &mut record).unwrap();
+        assert!(record.told);
+        let kept = load(&state, &id).unwrap();
+        assert!(
+            kept.told_error
+                .as_deref()
+                .is_some_and(|why| why.contains("a chain capped at 3 messages")),
+            "{:?}",
+            kept.told_error
+        );
+    }
+
+    /// What a call keeps of who it answers: the standing it names, a
+    /// member's when it names none, and nothing when it names no standing.
+    /// A record that kept none is a member's too.
+    #[test]
+    fn a_command_no_one_is_named_for_is_a_members() {
+        let named = |said: Value| standing_of(&json!({ STANDING_META: said }));
+        assert_eq!(named(json!("owner")).unwrap(), Standing::Owner);
+        assert_eq!(named(json!("stranger")).unwrap(), Standing::Stranger);
+        assert_eq!(named(Value::Null).unwrap(), Standing::Member);
+        assert_eq!(standing_of(&json!({})).unwrap(), Standing::Member);
+        for wrong in [json!("admin"), json!(""), json!(2)] {
+            let refused = format!("{:#}", named(wrong).unwrap_err());
+            assert!(refused.contains("owner, member or stranger"), "{refused}");
+        }
+        let record: Record = serde_json::from_value(json!({
+            "id": "a1b2c3d4e5f6", "command": "sh", "argv": ["sh"], "path": "", "files": "/",
+            "thread": "t", "hops": 0, "way_in": "/", "timeout_ms": 0, "output_max": 8,
+            "tail": 8, "keep_secs": 1, "started": 0, "state": "running"}))
+        .unwrap();
+        assert_eq!(record.standing, Standing::Member);
+    }
 
     /// A record its supervisor ended and told after a sweep listed it, and
     /// before the sweep took its lock, is read again: never marked lost,

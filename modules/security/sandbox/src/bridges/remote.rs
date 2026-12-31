@@ -6,6 +6,10 @@
 //! or an event stream, the server's session id kept. Its headers, a token
 //! among them, come from its environment (`LNK_MCP_HEADER_<n>`, `Name:
 //! value`), which the tool's file keeps outside every sandbox.
+//!
+//! A URL may hold a key in its path or its query. A call that fails
+//! answers the sandbox with the tool's name and what failed ([`failed`]),
+//! and the log outside it adds the server's host and the cause.
 
 use std::sync::Arc;
 
@@ -126,7 +130,35 @@ fn client(headers: reqwest::header::HeaderMap) -> anyhow::Result<reqwest::Client
     Ok(reqwest::Client::builder()
         .default_headers(headers)
         .redirect(reqwest::redirect::Policy::none())
-        .build()?)
+        .build()
+        .map_err(link_fetch::unmade)?)
+}
+
+/// `err`, a call's to the server, in two parts: what failed, which the
+/// sandbox may be told, and under it the client's own words, its URL
+/// taken out, for the log.
+fn failed(err: reqwest::Error) -> anyhow::Error {
+    let refused = std::iter::successors(std::error::Error::source(&err), |err| err.source())
+        .filter_map(|err| err.downcast_ref::<std::io::Error>())
+        .any(|err| err.kind() == std::io::ErrorKind::ConnectionRefused);
+    let said = if refused {
+        "its server refused the connection"
+    } else if err.is_timeout() {
+        "its server didn't answer in time"
+    } else if err.is_connect() {
+        "its server couldn't be reached"
+    } else if err.is_body() || err.is_decode() {
+        "its server's answer was cut short"
+    } else {
+        "its server couldn't be asked"
+    };
+    anyhow::Error::new(err.without_url()).context(said)
+}
+
+/// `url`'s host, and its port if it says one: what a log may say of it.
+fn host(url: &str) -> &str {
+    let after = url.split_once("://").map_or(url, |(_, after)| after);
+    &after[..after.find(['/', '?', '#']).unwrap_or(after.len())]
 }
 
 /// All of `response`'s body, refused past [`MAX_EVENT`], however much
@@ -140,7 +172,7 @@ async fn capped(mut response: reqwest::Response) -> anyhow::Result<Vec<u8>> {
         MAX_EVENT >> 20
     );
     let mut body = Vec::new();
-    while let Some(chunk) = response.chunk().await? {
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
         body.extend_from_slice(&chunk);
         ensure!(
             body.len() <= MAX_EVENT,
@@ -153,7 +185,15 @@ async fn capped(mut response: reqwest::Response) -> anyhow::Result<Vec<u8>> {
 
 /// `sandbox mcp-remote <url>`: MCP over stdio, to the server at `url`.
 pub async fn bridge(url: &str) -> anyhow::Result<()> {
-    check_url(url)?;
+    let tool = match std::env::var(super::tools::TOOL) {
+        Ok(name) => format!("tool {name}"),
+        // Run by hand: no tool of anyone's.
+        Err(_) => "the tool".into(),
+    };
+    // Checked as the tool was added: said again without it, in a log.
+    if check_url(url).is_err() {
+        anyhow::bail!("{tool}'s URL isn't an MCP server's: https://, or http:// on this machine");
+    }
     let mut headers = reqwest::header::HeaderMap::new();
     for (key, value) in link_secretive::process::variables(|k| k.starts_with(HEADER_ENV)) {
         let (name, value) = check_header(&value).within(format!("${key}"))?;
@@ -172,7 +212,8 @@ pub async fn bridge(url: &str) -> anyhow::Result<()> {
         let Ok(message) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
-        let (client, url, session, out) = (
+        let (tool, client, url, session, out) = (
+            tool.clone(),
             client.clone(),
             url.to_string(),
             session.clone(),
@@ -182,15 +223,20 @@ pub async fn bridge(url: &str) -> anyhow::Result<()> {
         let initialize = message.get("method").and_then(Value::as_str) == Some("initialize");
         let task = tokio::spawn(async move {
             let id = message.get("id").cloned();
-            if let Err(err) = post(&client, &url, &message, &session, &out).await
-                && let Some(id) = id
-            {
+            let Err(err) = post(&client, &url, &message, &session, &out).await else {
+                return;
+            };
+            link_sandbox_route::bridge::note(&format!("{tool} at {}: {err:#}", host(&url)));
+            if let Some(id) = id {
                 let error = serde_json::json!({
                     "jsonrpc": "2.0",
                     "id": id,
-                    "error": {"code": -32000, "message": format!("the server at {url}: {err:#}")},
+                    "error": {"code": -32000, "message": format!("{tool}: {err}")},
                 });
-                let _ = write(&out, &error).await;
+                link_format::Reported::reported(
+                    write(&out, &error).await,
+                    "tell the tool why its call failed",
+                );
             }
         });
         // Its answer names the session the rest go on.
@@ -200,13 +246,21 @@ pub async fn bridge(url: &str) -> anyhow::Result<()> {
     }
     let id = session.lock().ok().and_then(|s| s.clone());
     if let Some(id) = id {
-        let _ = client.delete(url).header("Mcp-Session-Id", id).send().await;
+        link_format::Reported::reported(
+            client
+                .delete(url)
+                .header("Mcp-Session-Id", id)
+                .send()
+                .await
+                .map_err(failed),
+            "end the remote tool session",
+        );
     }
     Ok(())
 }
 
 /// One message to the server, and each message its answer holds, written
-/// out as a line.
+/// out as a line. What an error says first is safe to tell the sandbox.
 async fn post(
     client: &reqwest::Client,
     url: &str,
@@ -222,7 +276,7 @@ async fn post(
     if let Some(id) = session.lock().ok().and_then(|s| s.clone()) {
         request = request.header("Mcp-Session-Id", id);
     }
-    let mut response = request.send().await?;
+    let mut response = request.send().await.map_err(failed)?;
     if let Some(id) = response
         .headers()
         .get("mcp-session-id")
@@ -232,7 +286,7 @@ async fn post(
         *session = Some(id.to_string());
     }
     let status = response.status();
-    ensure!(status.is_success(), "{status}");
+    ensure!(status.is_success(), "its server answered {status}");
     let stream = response
         .headers()
         .get("content-type")
@@ -246,7 +300,7 @@ async fn post(
         return Ok(());
     }
     let mut events = Events::default();
-    while let Some(chunk) = response.chunk().await? {
+    while let Some(chunk) = response.chunk().await.map_err(failed)? {
         for data in events.push(&chunk)? {
             if let Ok(answer) = serde_json::from_str::<Value>(&data) {
                 write(out, &answer).await?;
@@ -296,7 +350,24 @@ mod tests {
         assert_eq!(moved.status(), 302, "the redirect is the answer");
         let large = client.get(format!("http://{at}/mcp")).send().await.unwrap();
         assert!(capped(large).await.is_err());
+        // Nor does an error of its own hold the URL it was sent.
+        let err = client.get("http://127.0.0.1:1/made-up-path?key=made-up-key");
+        let err = failed(err.send().await.unwrap_err());
+        assert_eq!(err.to_string(), "its server refused the connection");
+        assert!(!format!("{err:#} {err:?}").contains("made-up"), "{err:?}");
         assert_eq!(server.await.unwrap(), 2, "nothing followed");
+    }
+
+    #[test]
+    fn a_log_names_a_servers_host_alone() {
+        for (url, said) in [
+            ("https://mcp.example/k/key?token=key", "mcp.example"),
+            ("https://mcp.example?token=key", "mcp.example"),
+            ("http://127.0.0.1:8080#key", "127.0.0.1:8080"),
+            ("http://[::1]:8080/key", "[::1]:8080"),
+        ] {
+            assert_eq!(host(url), said);
+        }
     }
 
     #[test]

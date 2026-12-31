@@ -1,4 +1,4 @@
-//! The random secrets IAM makes, each its prefix, a random body, and a
+//! Random secrets, each its prefix, a random body, and a
 //! checksum, so a secret scanner confirms a match offline: a client
 //! secret, an API key, or a one-time code's machine half. Whoever takes
 //! one keeps only its [`Hash`], never the secret.

@@ -9,8 +9,7 @@ runs Claude Code over its Agent Client Protocol (ACP) adapter.
 
 ### Pages
 
-- [Claude Code](docs/agents/harnesses/claude/README.md): Claude Code is Anthropic's coding agent, and Link runs it as a harness over its Agent Client Protocol (ACP) adapter, in Link's sandbox, with your Anthropic key
-  - [Claude Code Guide](docs/agents/harnesses/claude/guide.md): Run Claude Code with an Anthropic API key or a compatible local model, then connect it to your chats
+- [Claude Code](docs/agents/harnesses/claude/README.md): Claude Code is Anthropic's coding agent, which Link runs as a harness
   - [Runtime](docs/agents/harnesses/claude/more/runtime.md): The Claude Code adapter installs, configures, and runs the native harness for Link
 
 ### More

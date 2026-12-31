@@ -107,6 +107,8 @@ impl Commands<'_, '_> {
         let mut variants = String::new();
         let mut arms: BTreeMap<Vec<String>, String> = BTreeMap::new();
         let mut bindings = String::new();
+        // Each command's typed call: its action's ID and what it was given.
+        let mut calls = String::new();
         for action in module.actions.values() {
             let stem = pascal(&method(&action.id));
             self.args(action, &stem)
@@ -117,6 +119,12 @@ impl Commands<'_, '_> {
             if !action.surfaces.contains(&Surface::Cli) {
                 continue;
             }
+            let _ = writeln!(
+                calls,
+                "            Self::{stem}(args) => Some(({:?}, ::link_actions::cli::given(args, {}.args))),",
+                action.id.to_string(),
+                table(&stem).trim_start_matches('&')
+            );
             let words: Vec<String> = action.id.words().into_iter().map(str::to_string).collect();
             let read = format!(
                 "::link_actions::cli::read(command, m, {}.args).map(Command::{stem})",
@@ -229,6 +237,19 @@ impl Commands<'_, '_> {
             );
         }
         self.every_accessors()?;
+        if self.cli {
+            let _ = write!(
+                self.out,
+                "impl Command {{\n    \
+                 /// The action this command calls, by its ID, and the arguments it\n    \
+                 /// was given, by their declared names: what a typed call\n    \
+                 /// (`link_actions::Call`) carries. None for a command no action\n    \
+                 /// declares.\n    \
+                 #[allow(unreachable_patterns, reason = \"a module whose every command is an action's\")]\n    \
+                 pub fn call(&self) -> Option<(&'static str, ::std::result::Result<::serde_json::Value, ::serde_json::Error>)> {{\n        \
+                 match self {{\n{calls}            _ => None,\n        }}\n    }}\n}}\n\n"
+            );
+        }
         // Core's protocols for a module that answers questions or runs a
         // guest service: a hidden root flag, and a hidden command.
         if !module.answers.is_empty() {
@@ -615,7 +636,7 @@ impl Commands<'_, '_> {
                 built += &format!(".about(\"The {kind} spec's own commands\")");
             }
             // A second kind's own word, where no resource of the module
-            // is (`iam policy`), says its kind, as the registry does.
+            // is (`example policy`), says its kind, as the registry does.
             if path.len() == 1
                 && !module.types.contains_key(&path[0])
                 && children.iter().all(|c| *c == core().spec)

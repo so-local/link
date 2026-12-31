@@ -15,9 +15,9 @@ pub mod certs;
 mod copying;
 mod hosts;
 mod sessions;
-pub use copying::{copy, open_unlinked, remote_folder};
+pub use copying::{Item, Listing, copy, listing, open_unlinked, remote_folder, send};
 use hosts::{adopt, at};
-pub use hosts::{alias, forget, key, pin, public_key};
+pub use hosts::{alias, forget, key, pin, pinned, public_key};
 use sessions::{Shared, shared};
 pub use sessions::{
     append_key, can_login, certified_login, close, command, forward, forward_socket, interactive,
@@ -96,7 +96,7 @@ fn proxy_command(
     Ok(words.join(" ").replace('%', "%%"))
 }
 
-fn ssh() -> anyhow::Result<PathBuf> {
+pub(crate) fn ssh() -> anyhow::Result<PathBuf> {
     find("ssh").ok_or_else(|| missing("ssh"))
 }
 

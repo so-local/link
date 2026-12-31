@@ -58,7 +58,7 @@ need its key granted and its proxy started, which only a start does.
 ## Why do a fork and a resume copy nothing?
 
 A chat keeps one log, and each conversation is read back from the
-command events that began it: [`/chat:create`](../../../../../../../agent/docs/agents/chat/README.md#manage-history), [`/chat:fork`](../../../../../../../agent/docs/agents/chat/README.md#fork-a-conversation) and
+command events that began it: [`/chat:reset`](../../../../../../../agent/docs/agents/chat/README.md#manage-history), [`/chat:fork`](../../../../../../../agent/docs/agents/chat/README.md#fork-a-conversation) and
 [`/chat:resume`](../../../../../../../agent/docs/agents/chat/README.md#manage-history). Copying events would renumber them, which breaks the
 window's marks and the summaries that cover them. Reading them back
 keeps every event as it was written, and a fork's shared start is the
@@ -68,7 +68,7 @@ same events, so the provider's cache holds for it too.
 
 A repository is often someone else's, cloned to work in. If its skills
 could take a command's name, cloning one could change what `/stop` or
-`/chat:create` does. Your own skills are yours to trust, so one of yours
+`/chat:reset` does. Your own skills are yours to trust, so one of yours
 replaces a command of its name, and `/skill:<name>` reaches every
 skill whatever its name.
 

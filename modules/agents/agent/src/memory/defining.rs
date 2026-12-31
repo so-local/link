@@ -1,18 +1,9 @@
-//! An agent's memory tool defined ([`define`]): its notes, what it reads,
-//! where its conversations are kept, and the tool's definition.
+//! An agent's memory tool defined ([`define`]): what it reads, where its
+//! conversations are kept, and the tool's definition.
 
 use super::engine::{Network, Port};
 use super::*;
 use link_format::WithinExt;
-
-/// The agent's notes file, which its memory may write (`remember`),
-/// though by default its harness writes nothing else of its
-/// instructions: none when its sandbox file locks them (`instructions`
-/// under `[files] read`).
-pub fn notes_of(agent: &Settings) -> Option<PathBuf> {
-    let folders = link_agent::sandbox_file::of(&agent.name).folders();
-    notes_written(&folders).then(|| agent.folder().agent.join(layout::NOTES))
-}
 
 /// What memory reads of the agent's own folder `own` and its data
 /// `data`: its conversations' copies and its skills, and its
@@ -23,12 +14,6 @@ pub(super) fn own_reads(own: &Path, data: &Path) -> Vec<PathBuf> {
         .map(|name| own.join(name))
         .chain([data.join(layout::CONVERSATIONS)])
         .collect()
-}
-
-/// Whether memory writes the notes under `folders`: unless the owner
-/// locked `instructions` (under `read`, and not under `write`).
-fn notes_written(folders: &link_harness_contract::harness::Folders) -> bool {
-    folders.writes_notes()
 }
 
 /// Defines `agent`'s memory as its tool, as it should be now: its engine
@@ -44,7 +29,6 @@ pub fn define(out: &mut Out, agent: &Settings) -> Result<Option<String>, Report>
         own: Some(agent.folder().agent),
         data: Some(agent.folder().data),
         state: agent.memory_state(&engine.name),
-        notes: notes_of(agent),
         serving: Serving::of(agent)?,
         record: settings::config_of(&agent.name).join("memory.json"),
         shared: false,
@@ -58,11 +42,12 @@ pub fn define(out: &mut Out, agent: &Settings) -> Result<Option<String>, Report>
 }
 
 /// The names of the store drivers `agent`'s conversations are kept by (a
-/// conversation's folder holds `store.<name>`) or its spec names
-/// (`[storage] conversations`).
+/// conversation's folder holds `store.<name>`, or `sqlite`'s database is
+/// there), were kept by on this machine ([`settings::records::chats_at`]) or
+/// its spec names (`[storage] conversations`).
 pub fn store_drivers(agent: &Settings) -> anyhow::Result<Vec<String>> {
     use link_agent_spec::{COMPACT, LOG};
-    let mut names = Vec::new();
+    let mut names = settings::records::chats_at(&agent.name)?;
     let named = agent.spec()?.spec.storage.unwrap_or_default();
     let named = named.conversations();
     if ![LOG, COMPACT].contains(&named) {
@@ -71,6 +56,10 @@ pub fn store_drivers(agent: &Settings) -> anyhow::Result<Vec<String>> {
     let conversations = agent
         .folder()
         .state(link_store_contract::storage::Collection::Conversations);
+    let database = conversations.join(link_store_contract::storage::DATABASE);
+    if database.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
+        names.push(link_store_contract::storage::SQLITE.to_string());
+    }
     for folder in std::fs::read_dir(&conversations)
         .into_iter()
         .flatten()
@@ -161,13 +150,11 @@ pub(super) struct Defining {
     pub(super) tool: String,
     pub(super) engine: Engine,
     /// The folder it serves, the agent's own folder and its data beside
-    /// it (none for a team's), where it keeps what it knows, and the notes
-    /// it may write.
+    /// it (none for a team's), and where it keeps what it knows.
     pub(super) folder: PathBuf,
     pub(super) own: Option<PathBuf>,
     pub(super) data: Option<PathBuf>,
     pub(super) state: PathBuf,
-    pub(super) notes: Option<PathBuf>,
     pub(super) serving: Serving,
     /// Its record: what it was last defined from.
     pub(super) record: PathBuf,
@@ -194,7 +181,6 @@ pub(super) fn define_tool(defining: &Defining) -> anyhow::Result<String> {
         own,
         data,
         state,
-        notes,
         serving,
         record,
         shared,
@@ -208,26 +194,13 @@ pub(super) fn define_tool(defining: &Defining) -> anyhow::Result<String> {
     let mut defined = defined_as(defining, &programs_of(&recorded_programs(record)));
     let kept = crate::defined::kept::<Definition>(record);
     defined.tool_argv_sha256 = kept.as_ref().and_then(|kept| kept.tool_argv_sha256.clone());
-    if state.is_dir()
-        && kept.as_ref() == Some(&defined)
-        && crate::confine::defined_tools().is_ok_and(|tools| tools.contains(&tool))
-    {
+    if state.is_dir() && kept.as_ref() == Some(&defined) && crate::defined::is_current(&tool) {
         return Ok(tool);
     }
-    let _ = std::fs::remove_file(record);
+    link_format::aside_unless_missing(record, std::fs::remove_file(record));
     std::fs::create_dir_all(folder).within(format!("creating {}", folder.display()))?;
     link_files::create_private_dir(state).within(format!("creating {}", state.display()))?;
     engine.install(serving, state)?;
-    // The folder its notes are in, written: a file alone couldn't be
-    // replaced whole, in one step.
-    let instructions = notes
-        .as_deref()
-        .and_then(Path::parent)
-        .map(Path::to_path_buf);
-    if let Some(instructions) = &instructions {
-        std::fs::create_dir_all(instructions)
-            .within(format!("creating {}", instructions.display()))?;
-    }
     let reads = own
         .as_deref()
         .zip(data.as_deref())
@@ -236,13 +209,7 @@ pub(super) fn define_tool(defining: &Defining) -> anyhow::Result<String> {
     for read in &reads {
         std::fs::create_dir_all(read).within(format!("creating {}", read.display()))?;
     }
-    let serve = engine.serve(
-        serving,
-        folder,
-        own.as_deref().zip(data.as_deref()),
-        state,
-        notes.as_deref(),
-    )?;
+    let serve = engine.serve(serving, folder, own.as_deref().zip(data.as_deref()), state)?;
     let program = PathBuf::from(&serve.argv[0]);
     // The other modules' programs it runs, read where they're installed.
     let programs = programs_of(&serve.programs);
@@ -252,7 +219,7 @@ pub(super) fn define_tool(defining: &Defining) -> anyhow::Result<String> {
         .get_program()
         .to_string_lossy()
         .into_owned();
-    let mut add: Vec<String> = vec!["sandbox".into(), "tool".into(), "add".into(), tool.clone()];
+    let mut add = crate::defined::adding(&tool);
     for call in &serve.allow {
         add.extend(["--add".into(), call.clone()]);
     }
@@ -260,7 +227,6 @@ pub(super) fn define_tool(defining: &Defining) -> anyhow::Result<String> {
         add.push("--shared".into());
     }
     add.push("--".into());
-    let write: Vec<&Path> = instructions.iter().map(PathBuf::as_path).collect();
     // Whether it reaches this machine's models, and how its sandbox
     // does: the model served for it, at its port alone, or, finding
     // runtimes itself, the machine's whole network.
@@ -287,7 +253,6 @@ pub(super) fn define_tool(defining: &Defining) -> anyhow::Result<String> {
                 reads: reads.clone(),
                 programs: programs.clone(),
                 state: state.clone(),
-                notes: write.first().map(|dir| dir.to_path_buf()),
                 network,
                 model: serve.model.clone(),
                 argv: serve.argv.clone(),
@@ -314,7 +279,7 @@ pub(super) fn define_tool(defining: &Defining) -> anyhow::Result<String> {
         }
         _ => {
             if let Some(kept_at) = &kept_at {
-                let _ = std::fs::remove_file(kept_at);
+                link_format::aside_unless_missing(kept_at, std::fs::remove_file(kept_at));
             }
             // Its model, served outside its sandbox while it runs.
             let mut env: Vec<String> = match &serve.model {
@@ -342,7 +307,7 @@ pub(super) fn define_tool(defining: &Defining) -> anyhow::Result<String> {
                         &program,
                         &run,
                         state,
-                        &write,
+                        &[],
                         &read,
                         &reach,
                         &env,
@@ -362,7 +327,7 @@ pub(super) fn define_tool(defining: &Defining) -> anyhow::Result<String> {
         .current_dir(state)
         .output()
         .within("running lnk sandbox tool add")?;
-    crate::confine::forget_defined_tools();
+    crate::defined::forget_listed();
     if !output.status.success() {
         // Not a refusal: the program Link runs to add its tool failed.
         bail!(
@@ -445,7 +410,6 @@ struct Definition {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     data: Option<PathBuf>,
     state: PathBuf,
-    notes: Option<PathBuf>,
     /// The spec's memory table, the sandbox and where its conversations
     /// are kept, as their own types write them.
     spec: serde_json::Value,
@@ -468,7 +432,7 @@ pub(crate) fn saved() -> link_files::upgrade::Saved {
 
 /// What `define` defines the memory tool from: the engine's
 /// program (which a new release changes), the other modules' programs it
-/// runs (one installed since changes them), its folders and notes, the
+/// runs (one installed since changes them), its folders, the
 /// spec's memory table, the sandbox, where its conversations are kept,
 /// and this Link. The same record, kept
 /// after the last `define`, means it's defined as it would be again.
@@ -482,7 +446,6 @@ fn defined_as(
         own,
         data,
         state,
-        notes,
         serving,
         shared,
         owner,
@@ -507,7 +470,6 @@ fn defined_as(
         own: own.clone(),
         data: data.clone(),
         state: state.clone(),
-        notes: notes.clone(),
         spec: serde_json::to_value(&serving.spec).unwrap_or_default(),
         sandbox: serde_json::to_value(serving.sandbox).unwrap_or_default(),
         shared: *shared,
@@ -527,23 +489,6 @@ fn defined_as(
 mod tests {
     use super::*;
 
-    /// Memory keeps the notes by default, though the agent's harness no
-    /// longer writes its instructions; an owner who locks them locks the
-    /// notes too.
-    #[test]
-    fn notes_are_written_unless_locked() {
-        let folders = |write: &[&str], read: &[&str]| link_harness_contract::harness::Folders {
-            write: write.iter().map(|n| n.to_string()).collect(),
-            read: read.iter().map(|n| n.to_string()).collect(),
-            teams: Default::default(),
-        };
-        assert!(notes_written(
-            &link_harness_contract::harness::Folders::default()
-        ));
-        assert!(notes_written(&folders(&["instructions", "work"], &[])));
-        assert!(!notes_written(&folders(&["work"], &["instructions"])));
-    }
-
     /// The modules an engine ran are read back from its record, so one
     /// installed since changes what it's defined from; a name that isn't
     /// a module's is never looked for.
@@ -562,7 +507,6 @@ mod tests {
             own: None,
             data: None,
             state: "/s".into(),
-            notes: None,
             spec: serde_json::Value::Null,
             sandbox: serde_json::Value::Null,
             shared: false,

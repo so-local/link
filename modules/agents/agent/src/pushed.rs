@@ -36,9 +36,14 @@ use link_secretive::Duplicate;
 use link_secretive::inbound::{LONGEST_KEEP, Refused};
 use serde::{Deserialize, Serialize};
 
+use link_connection_contract::acp::NotStarted;
+
+use crate::constants::{POST_CUT_OFF, POST_NOT_STARTED, webhook_failed, webhook_waits};
+
 /// What the pushed way in takes at once, and waits for: as many posts at
 /// once as the way in takes messages ([`crate::bridge::WAY_IN`]), each
-/// body read within its wait, and each `sift` answered within its.
+/// counted from when its connection is let in, its head and then its body
+/// read within its wait, and each `sift` answered within its.
 const LIMITS: link_sandbox_binding::Limits = crate::bridge::WAY_IN;
 
 /// A hook: which connection's module checks its posts, what `sift` is handed
@@ -63,7 +68,7 @@ pub struct Hook {
 impl Hook {
     /// Its webhook's name: what its messages are from, after `webhook:`.
     pub fn name(&self) -> &str {
-        self.from.strip_prefix("webhook:").unwrap_or(&self.from)
+        name_of(&self.from)
     }
 }
 
@@ -87,20 +92,71 @@ pub type Deliver = Arc<
 >;
 
 /// Hands each post to `way_in`: delivered once its harness has taken it,
-/// the turn running on and its answer (sent nowhere) read apart.
+/// the turn running on and its answer (sent nowhere) read apart. So is one
+/// its harness has already, sent again as nobody heard it was taken. Its
+/// poster hears nothing more, so the owner is told of a turn that fails.
 pub(crate) fn delivering(way_in: Arc<crate::bridge::WayIn>) -> Deliver {
     Arc::new(move |firing| {
         let way_in = way_in.clone();
         Box::pin(async move {
-            let taken = way_in.take(firing).await?;
+            let from = firing.from.clone();
+            let taken = match way_in.take(firing).await {
+                Err(err) if err.is::<link_connection_contract::acp::Repeated>() => {
+                    link_format::daemon::warn!("a hook's post, sent again: {err:#}");
+                    tell_failed(&way_in, from, POST_CUT_OFF.into());
+                    return Ok(());
+                }
+                taken => way_in.unless_refused(taken?)?,
+            };
             tokio::spawn(async move {
-                if let Err(err) = way_in.finish(taken).await {
-                    link_format::daemon::warn!("a hook's post, taken: its turn: {err:#}");
+                match way_in.finish(taken).await {
+                    Ok(fired) => match fired.not_started {
+                        None => way_in.worked(&from),
+                        // Its harness starts it by itself.
+                        Some(NotStarted::Kept(_)) => {}
+                        Some(NotStarted::Unsettled) => tell_waiting(&way_in, from),
+                        Some(why) => {
+                            link_format::daemon::warn!("a hook's post started no turn: {why:?}");
+                            tell_failed(&way_in, from, POST_NOT_STARTED.into());
+                        }
+                    },
+                    Err(err) => {
+                        link_format::daemon::warn!("a hook's post, taken: its turn: {err:#}");
+                        tell_failed(&way_in, from, format!("{err:#}"));
+                    }
                 }
             });
             Ok(())
         })
     })
+}
+
+/// Tells the owner, apart from the turns running, that a post `from` one of
+/// their webhooks wasn't finished with.
+fn tell_failed(way_in: &Arc<crate::bridge::WayIn>, from: String, why: String) {
+    let text = webhook_failed(name_of(&from), &way_in.endpoint().agent, &why);
+    tell(way_in, from, text);
+}
+
+/// Tells the owner that the posts `from` one of their webhooks wait for
+/// their word: apart from one that failed, which they may know of already.
+fn tell_waiting(way_in: &Arc<crate::bridge::WayIn>, from: String) {
+    let text = webhook_waits(name_of(&from), &way_in.endpoint().agent);
+    tell(way_in, crate::bridge::waiting_of(&from), text);
+}
+
+fn tell(way_in: &Arc<crate::bridge::WayIn>, of: String, text: String) {
+    let way_in = way_in.clone();
+    tokio::task::spawn_blocking(move || {
+        if let Err(err) = way_in.tell_failed(&of, &text, |text| way_in.tell_owner(text)) {
+            link_format::daemon::warn!("telling the owner a hook's post failed: {err:#}");
+        }
+    });
+}
+
+/// The webhook whose posts are `from` it.
+fn name_of(from: &str) -> &str {
+    from.strip_prefix("webhook:").unwrap_or(from)
 }
 
 /// Whether `id` is the shape of a hook's id: hex, at least 128 bits of
@@ -124,25 +180,35 @@ pub struct PushedIn {
     /// Where its webhooks' questions are asked of the owner; None: a
     /// question is a message like any other.
     questions: Option<questions::Questions>,
+    /// Gives the number a post has that is received now.
+    number: Numbering,
 }
 
+/// Gives the number of a message that's received now, if it can be read.
+type Numbering = Arc<dyn Fn() -> Option<link_interactions::stops::Number> + Send + Sync>;
+
 impl PushedIn {
-    /// Agent `agent`'s, each post it takes handed to its way in as `plan`
-    /// says ([`crate::bridge::WayIn`], whose checks a stranger's message
+    /// Agent `agent`'s, each post it takes handed to its `way_in`
+    /// ([`crate::bridge::WayIn`], whose checks a stranger's message
     /// passes), its hooks as `hooks` finds them, and what it took kept in
     /// its settings' folder.
     pub fn new(
         agent: &crate::settings::Settings,
-        plan: &crate::bridge::Plan,
+        way_in: crate::bridge::WayIn,
         hooks: Hooks,
     ) -> Self {
-        Self::with(
-            delivering(Arc::new(crate::bridge::WayIn::new(agent, plan))),
+        let way_in = Arc::new(way_in);
+        let numbers = way_in.clone();
+        let taking = Self::with(
+            delivering(way_in),
             hooks,
             Arc::new(link_core::find_module),
             Seen::at(crate::settings::config_of(&agent.name).join(SEEN_FILE)),
-        )
-        .asking(questions::Questions::of(agent))
+        );
+        Self {
+            number: Arc::new(move || link_connection_contract::work::number(numbers.endpoint())),
+            ..taking.asking(questions::Questions::of(agent))
+        }
     }
 
     /// The same, its webhooks' questions asked as `question list` says.
@@ -160,6 +226,7 @@ impl PushedIn {
             seen: Arc::new(seen),
             calls: Arc::new(tokio::sync::Semaphore::new(LIMITS.calls)),
             questions: None,
+            number: Arc::new(|| None),
         }
     }
 
@@ -201,7 +268,10 @@ impl PushedIn {
             .worker_threads(2)
             .enable_all()
             .build()?;
-        let app = self.router();
+        let app = self
+            .router()
+            .layer(axum::middleware::from_fn(listening::answering))
+            .into_make_service_with_connect_info::<listening::Requests>();
         Ok(std::thread::spawn(move || {
             runtime.block_on(async move {
                 let listener = match tokio::net::TcpListener::from_std(listener) {
@@ -210,6 +280,7 @@ impl PushedIn {
                         return link_format::daemon::warn!("the pushed way in: {err:#}");
                     }
                 };
+                let listener = listening::Limited::new(listener, LIMITS.calls, LIMITS.action_wait);
                 let stopped = async move {
                     while !stop.load(Ordering::Relaxed) {
                         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -273,14 +344,17 @@ async fn posted(
     headers: HeaderMap,
     body: Body,
 ) -> Response {
-    // Which hook, before anything is read of the post or a place is held
-    // for it: a stranger's guess holds nothing.
+    // Which hook, before the post's body is read or it counts among those
+    // answered at once: a stranger's guess holds its connection's place
+    // alone, and no longer than any other.
     let Some(hook) = Some(&id)
         .filter(|id| is_hook_id(id))
         .and_then(|id| (way_in.hooks)(id))
     else {
         return status(404);
     };
+    // Under the number any stop from here on comes after.
+    let number = (way_in.number)();
     // Capped before anything else is read of it.
     let declared = headers
         .get(axum::http::header::CONTENT_LENGTH)
@@ -340,6 +414,8 @@ async fn posted(
             body,
         )
             .into_response(),
+        // A bridge pairs no chat by a code: nothing for the agent.
+        Verdict::Pair { .. } | Verdict::Unpair { .. } => status(200),
         // Who it's from and where it goes are the hook's, never what the
         // module says.
         Verdict::Take { dedupe, .. } => {
@@ -377,11 +453,18 @@ async fn posted(
                     Err(code) => status(code),
                 };
             }
+            let delivery = match pending.delivery() {
+                Ok(delivery) => delivery,
+                Err(err) => {
+                    link_format::daemon::warn!("naming a hook's post: {err:#}");
+                    return status(503);
+                }
+            };
             // From the hook's sender, in its own conversation, answered
             // nowhere: the poster is told only that it was taken.
             let firing = link_connection_contract::Firing {
                 parent: None,
-                delivery: None,
+                delivery: Some(delivery),
                 occurrence: None,
                 thread: hook.thread.clone(),
                 from: hook.from.clone(),
@@ -390,29 +473,39 @@ async fn posted(
                 hops: 0,
                 tools: None,
                 model: None,
-                standing: link_connection_contract::access::Standing::of(Some(&hook.from)),
+                standing: link_connection_contract::access::standing_from(Some(&hook.from)),
+                number: number.unwrap_or_default(),
+                made: None,
             };
-            let delivered = (way_in.deliver)(firing).await;
-            drop(permit);
-            match delivered {
-                Ok(()) => {
-                    // The agent has it: a failure to keep it now only
-                    // lets a redelivery in, which is said.
-                    if let Err(err) = pending.settle(now()) {
-                        link_format::daemon::warn!("keeping what a hook took: {err:#}");
+            // Its own task: a poster that stops waiting ends this one, and
+            // the agent may have the post by then.
+            let handing = tokio::spawn(async move {
+                let delivered = (way_in.deliver)(firing).await;
+                drop(permit);
+                match delivered {
+                    Ok(()) => {
+                        // The agent has it: a failure to keep it now only
+                        // lets a redelivery in, which is said.
+                        if let Err(err) = pending.settle(now()) {
+                            link_format::daemon::warn!("keeping what a hook took: {err:#}");
+                        }
+                        202
                     }
-                    status(202)
+                    // Not delivered: let go, so the sender's redelivery is
+                    // taken.
+                    Err(err) => {
+                        link_format::daemon::warn!(
+                            "a post to a hook of {}: {err:#}",
+                            link_format::clean(&hook.connection)
+                        );
+                        503
+                    }
                 }
-                // Not delivered: let go, so the sender's redelivery is
-                // taken.
-                Err(err) => {
-                    link_format::daemon::warn!(
-                        "a post to a hook of {}: {err:#}",
-                        link_format::clean(&hook.connection)
-                    );
-                    status(503)
-                }
-            }
+            });
+            status(handing.await.unwrap_or_else(|err| {
+                link_format::daemon::warn!("handing a hook's post over: {err}");
+                503
+            }))
         }
     }
 }
@@ -445,8 +538,8 @@ async fn sift(
         // A webhook is shared with no chat: its posts are a stranger's.
         shared: Vec::new(),
     };
-    let mut input = serde_json::to_vec(&line)?;
-    input.push(b'\n');
+    // One line of the connection protocol, stating its version.
+    let input = link_connection_contract::stated(&line)?.into_bytes();
     // Handed nothing: it reads the hook's own secret on its stdin, and no
     // token or secret of this process's.
     let mut command = tokio::process::Command::from(link_secretive::process::command(program));
@@ -487,9 +580,11 @@ fn now() -> u64 {
 pub const SEEN_FILE: &str = "hooks-seen.json";
 
 /// What an agent's hooks took, by the id each post's module gave it
-/// ([`Verdict::Take`]'s `dedupe`), each kept for [`LONGEST_KEEP`] once
+/// ([`Verdict::Take`]'s `dedupe`), each kept for [`LONGEST_KEEP`] from when
 /// it reached the agent: a repeat inside it is refused, and so is one
-/// while the first is being handed to the agent ([`Pending`]). Kept in a
+/// while the first is being handed to the agent ([`Pending`]). One that
+/// may not have reached it is kept from when it first came, and taken
+/// again as the same delivery ([`Pending::delivery`]). Kept in a
 /// file of mode 600, read without following a link and written whole (a
 /// file beside it renamed over it), the expired ones dropped as it's
 /// written.
@@ -502,7 +597,7 @@ pub struct Seen {
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct SeenList {
-    taken: Vec<Taken>,
+    posts: Vec<Post>,
 }
 
 link_files::specification!(SeenList, include_str!("pushed/seen.schema.toml"));
@@ -514,9 +609,13 @@ pub(crate) fn saved() -> link_files::upgrade::Saved {
 
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Taken {
+struct Post {
     hook: String,
     id: String,
+    /// When it first came.
+    begun: u64,
+    /// Whether it reached the agent.
+    taken: bool,
     until: u64,
 }
 
@@ -527,9 +626,20 @@ pub struct Pending {
     seen: Arc<Seen>,
     /// Its hook and id, until it's settled or let go.
     post: Option<(String, String)>,
+    begun: u64,
 }
 
 impl Pending {
+    /// Its delivery's ID, by which its harness knows one it has: the same
+    /// each time the post is sent within its keep. The same post past it is
+    /// a new one, and so is its ID.
+    pub fn delivery(&self) -> anyhow::Result<link_connection_contract::TransportEventId> {
+        let (hook, id) = self.post.as_ref().within("a post settled already")?;
+        let post = link_digest::sha256(format!("{hook}\0{id}\0{}", self.begun).as_bytes());
+        link_connection_contract::TransportEventId::new(format!("hook:{post}"))
+            .map_err(anyhow::Error::msg)
+    }
+
     /// It reached the agent at `now`: kept, so a repeat is refused.
     pub fn settle(mut self, now: u64) -> anyhow::Result<()> {
         let Some((hook, id)) = self.post.take() else {
@@ -538,14 +648,16 @@ impl Pending {
         let mut pending = self.seen.pending.lock().unwrap_or_else(|e| e.into_inner());
         pending.remove(&(hook.clone(), id.clone()));
         let mut list = self.seen.read()?;
-        list.taken.retain(|t| t.until > now);
-        list.taken.push(Taken {
+        list.posts
+            .retain(|p| p.until > now && (&p.hook, &p.id) != (&hook, &id));
+        list.posts.push(Post {
             hook,
             id,
+            begun: self.begun,
+            taken: true,
             until: now + LONGEST_KEEP,
         });
-        link_files::write_private(&self.seen.path, &link_files::saved::print_json(&list)?)
-            .within(format!("writing {}", self.seen.path.display()))
+        self.seen.write(&list)
     }
 }
 
@@ -567,8 +679,9 @@ impl Seen {
     }
 
     /// Hook `hook`'s post `id` at `now`, pending while it's handed to the
-    /// agent; none when it was taken inside its keep, or is being handed
-    /// now. An empty id is refused: every post has one.
+    /// agent, and written down as begun before; none when it was taken
+    /// inside its keep, or is being handed now. An empty id is refused:
+    /// every post has one.
     pub fn begin(
         seen: &Arc<Self>,
         hook: &str,
@@ -578,18 +691,38 @@ impl Seen {
         anyhow::ensure!(!id.is_empty(), "a post with no id");
         let post = (hook.to_string(), id.to_string());
         let mut pending = seen.pending.lock().unwrap_or_else(|e| e.into_inner());
-        let taken = seen
-            .read()?
-            .taken
-            .iter()
-            .any(|t| t.until > now && t.hook == hook && t.id == id);
-        if taken || !pending.insert(post.clone()) {
+        if pending.contains(&post) {
             return Ok(None);
         }
+        let mut list = seen.read()?;
+        list.posts.retain(|p| p.until > now);
+        let known = list.posts.iter().find(|p| p.hook == hook && p.id == id);
+        let begun = match known {
+            Some(known) if known.taken => return Ok(None),
+            Some(known) => known.begun,
+            None => {
+                list.posts.push(Post {
+                    hook: hook.into(),
+                    id: id.into(),
+                    begun: now,
+                    taken: false,
+                    until: now + LONGEST_KEEP,
+                });
+                seen.write(&list)?;
+                now
+            }
+        };
+        pending.insert(post.clone());
         Ok(Some(Pending {
             seen: seen.clone(),
             post: Some(post),
+            begun,
         }))
+    }
+
+    fn write(&self, list: &SeenList) -> anyhow::Result<()> {
+        link_files::write_private(&self.path, &link_files::saved::print_json(list)?)
+            .within(format!("writing {}", self.path.display()))
     }
 
     fn read(&self) -> anyhow::Result<SeenList> {
@@ -614,306 +747,9 @@ impl Seen {
     }
 }
 
+mod listening;
 pub(crate) mod questions;
 pub use questions::PER_DAY as QUESTIONS_PER_DAY;
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn seen_in(dir: &std::path::Path) -> (Arc<Seen>, PathBuf) {
-        let path = dir.join(SEEN_FILE);
-        (Arc::new(Seen::at(path.clone())), path)
-    }
-
-    /// A post's id is refused while it's handed to the agent, and kept
-    /// for its keep once it reached it, per hook; one that didn't reach it
-    /// is let go, so a redelivery is taken; an empty one is refused; one
-    /// past its keep is dropped as the file is written.
-    #[test]
-    fn a_repeat_is_refused_inside_its_keep() {
-        let dir = link_test_kit::TempDir::new("pushed-seen");
-        let (seen, path) = seen_in(&dir);
-        let begin = |hook: &str, id: &str, at: u64| Seen::begin(&seen, hook, id, at).unwrap();
-        let first = begin("h1", "d-1", 1_000).expect("new");
-        assert!(begin("h1", "d-1", 1_000).is_none(), "while it's handed on");
-        first.settle(1_000).unwrap();
-        assert!(begin("h1", "d-1", 1_000 + LONGEST_KEEP - 1).is_none());
-        assert!(begin("h2", "d-1", 1_000).is_some(), "another hook's");
-        assert!(Seen::begin(&seen, "h1", "", 1_000).is_err());
-        // Not delivered, so let go: its redelivery is taken.
-        drop(begin("h3", "d-9", 1_000).expect("new"));
-        assert!(begin("h3", "d-9", 1_000).is_some());
-        // Past its keep: taken again, and the old entries gone.
-        begin("h1", "d-1", 1_000 + LONGEST_KEEP)
-            .expect("past its keep")
-            .settle(1_000 + LONGEST_KEEP)
-            .unwrap();
-        let list: SeenList = link_files::saved::parse_json(&std::fs::read(&path).unwrap()).unwrap();
-        assert_eq!(list.taken.len(), 1);
-        assert_eq!(list.taken[0].until, 1_000 + 2 * LONGEST_KEEP);
-        // Readable only by you.
-        let mode = std::os::unix::fs::PermissionsExt::mode(
-            &std::fs::metadata(&path).unwrap().permissions(),
-        );
-        assert_eq!(mode & 0o777, 0o600);
-    }
-
-    /// A link put where the file is is never followed: not read through,
-    /// and not written through either.
-    #[test]
-    fn the_file_is_never_followed() {
-        let dir = link_test_kit::TempDir::new("pushed-seen-link");
-        let (seen, path) = seen_in(&dir);
-        let elsewhere = dir.join("elsewhere");
-        std::fs::write(&elsewhere, r#"{"taken":[]}"#).unwrap();
-        std::os::unix::fs::symlink(&elsewhere, &path).unwrap();
-        assert!(Seen::begin(&seen, "h1", "d-1", 1_000).is_err());
-        assert_eq!(
-            std::fs::read_to_string(&elsewhere).unwrap(),
-            r#"{"taken":[]}"#
-        );
-    }
-
-    /// A `sift` that keeps what it was given (its environment) and answers
-    /// the verdict in `verdict.json` beside it.
-    const SIFT: &str = "#!/bin/sh\ndir=$(dirname \"$0\")\nenv > \"$dir/env\"\ncat > /dev/null\ncat \"$dir/verdict.json\"\necho\n";
-
-    /// Through the listener, with a `sift` of its own and an agent that
-    /// fails while `down` says: `sift` is handed no secret of the bridge's;
-    /// a post with no id is refused as the module's fault; a post that
-    /// didn't reach the agent is answered 503 and its redelivery taken; one
-    /// that did is answered 202 and its repeat refused.
-    #[test]
-    fn a_post_is_seen_once_it_reached_the_agent() {
-        let dir = link_test_kit::TempDir::new("pushed-delivered");
-        let program = dir.join("lnk-hooky");
-        link_test_kit::write_program(&program, SIFT).unwrap();
-        let verdict = |dedupe: &str| {
-            std::fs::write(
-                dir.join("verdict.json"),
-                format!(r#"{{"take":{{"thread":"t","chat":"c","dedupe":"{dedupe}"}}}}"#),
-            )
-            .unwrap();
-        };
-        // A secret this process holds, as the bridge holds its own: `ours`
-        // would hand it on, and `sift` must never be.
-        // SAFETY: a name of this test's own, read by no other.
-        unsafe { std::env::set_var("LNK_PUSHED_TEST_TOKEN", "held") };
-        let down = Arc::new(AtomicBool::new(true));
-        let delivered = Arc::new(Mutex::new(Vec::<String>::new()));
-        let deliver: Deliver = {
-            let (down, delivered) = (down.clone(), delivered.clone());
-            Arc::new(move |firing| {
-                let (down, delivered) = (down.clone(), delivered.clone());
-                Box::pin(async move {
-                    anyhow::ensure!(!down.load(Ordering::Relaxed), "the harness is down");
-                    delivered.lock().unwrap().push(firing.text);
-                    Ok(())
-                })
-            })
-        };
-        let found = program.clone();
-        let pushed = PushedIn::with(
-            deliver,
-            Arc::new(|id: &str| {
-                (id == HOOK).then(|| Hook {
-                    connection: "hooky".into(),
-                    settings: serde_json::Value::Null,
-                    secret: link_secretive::Secret::new("s".into()),
-                    previous: None,
-                    from: "webhook:deploys".into(),
-                    thread: "webhook:deploys".into(),
-                    questions_per_day: QUESTIONS_PER_DAY,
-                })
-            }),
-            Arc::new(move |_: &str| Some(found.clone())),
-            Seen::at(dir.join(SEEN_FILE)),
-        );
-        let (listener, port) = loopback();
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = pushed.serve(listener, stop.clone()).unwrap();
-        link_fetch::install_crypto_provider();
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let hook = format!("http://127.0.0.1:{port}/h/{HOOK}");
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let post = |text: &str| {
-            runtime.block_on(async {
-                let sent = client.post(&hook).body(text.to_string()).send();
-                sent.await.unwrap().status().as_u16()
-            })
-        };
-
-        // No id: refused, and never handed on.
-        verdict("");
-        assert_eq!(post("no id"), 503);
-        // Handed nothing: neither the secret this process holds nor the
-        // pipe `ours` hands it on.
-        let env = std::fs::read_to_string(dir.join("env")).unwrap();
-        assert!(!env.contains("LNK_PUSHED_TEST_TOKEN"), "{env}");
-        assert!(!env.contains(link_secretive::process::HANDED_ENV), "{env}");
-        // The agent is down: 503, and kept nowhere.
-        verdict("d-1");
-        assert_eq!(post("first"), 503);
-        assert!(delivered.lock().unwrap().is_empty());
-        // Up again: its redelivery is taken, and its repeat refused.
-        down.store(false, Ordering::Relaxed);
-        assert_eq!(post("first"), 202);
-        assert_eq!(post("first"), 401);
-        assert_eq!(*delivered.lock().unwrap(), ["first"]);
-        stop.store(true, Ordering::Relaxed);
-        thread.join().unwrap();
-    }
-
-    #[test]
-    fn a_hooks_id_is_hex_of_128_bits_at_least() {
-        assert!(is_hook_id(&"a".repeat(32)));
-        assert!(!is_hook_id(&"a".repeat(31)));
-        assert!(!is_hook_id(&format!("{}g", "a".repeat(32))));
-        assert!(!is_hook_id("../../etc"));
-    }
-
-    /// A listener on 127.0.0.1, on a port of its own, and the port: held
-    /// from the start, so no other test takes it between.
-    fn loopback() -> (std::net::TcpListener, u16) {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
-        (listener, port)
-    }
-
-    fn nowhere() -> Deliver {
-        Arc::new(|_| Box::pin(async { Ok(()) }))
-    }
-
-    fn nobody() -> PushedIn {
-        PushedIn::with(
-            nowhere(),
-            Arc::new(|_: &str| None),
-            Arc::new(|_: &str| None),
-            Seen::at(PathBuf::from("/nonexistent/seen.json")),
-        )
-    }
-
-    /// One with a hook at [`HOOK`], whose module isn't here.
-    const HOOK: &str = "0123456789abcdef0123456789abcdef";
-
-    fn one_hook() -> PushedIn {
-        PushedIn::with(
-            nowhere(),
-            Arc::new(|id: &str| {
-                (id == HOOK).then(|| Hook {
-                    connection: "nowhere".into(),
-                    settings: serde_json::Value::Null,
-                    secret: link_secretive::Secret::new("s".into()),
-                    previous: None,
-                    from: "webhook:deploys".into(),
-                    thread: "webhook:deploys".into(),
-                    questions_per_day: QUESTIONS_PER_DAY,
-                })
-            }),
-            Arc::new(|_: &str| None),
-            Seen::at(PathBuf::from("/nonexistent/seen.json")),
-        )
-    }
-
-    /// It listens on 127.0.0.1 alone: any other address is refused before
-    /// anything is bound.
-    #[test]
-    fn it_listens_on_127_0_0_1_alone() {
-        for at in ["0.0.0.0:0", "[::]:0", "[::1]:0", "192.168.1.2:0"] {
-            let at: SocketAddr = at.parse().unwrap();
-            let err = nobody()
-                .listen(at, Arc::new(AtomicBool::new(true)))
-                .err()
-                .unwrap_or_else(|| panic!("listened on {at}"));
-            assert!(format!("{err:#}").contains("127.0.0.1 alone"), "{err:#}");
-        }
-        // A listener bound elsewhere already: refused too.
-        let anywhere = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
-        let err = nobody()
-            .serve(anywhere, Arc::new(AtomicBool::new(true)))
-            .expect_err("served on 0.0.0.0");
-        assert!(format!("{err:#}").contains("127.0.0.1 alone"), "{err:#}");
-        let (listener, port) = loopback();
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = nobody().serve(listener, stop.clone()).unwrap();
-        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_ok());
-        stop.store(true, Ordering::Relaxed);
-        thread.join().unwrap();
-    }
-
-    /// What it answers before any module runs: a hook that isn't there,
-    /// first, holding no place and reading nothing; a body over the cap;
-    /// anything but a post to a hook; and a hook whose module isn't here.
-    #[test]
-    fn posts_refused_before_any_module() {
-        let (listener, port) = loopback();
-        let stop = Arc::new(AtomicBool::new(false));
-        let thread = one_hook().serve(listener, stop.clone()).unwrap();
-        link_fetch::install_crypto_provider();
-        let client = reqwest::Client::builder().no_proxy().build().unwrap();
-        let at = |path: &str| format!("http://127.0.0.1:{port}{path}");
-        let hook = at(&format!("/h/{HOOK}"));
-        let unknown = at(&format!("/h/{}", "a".repeat(32)));
-        let runtime = tokio::runtime::Runtime::new().unwrap();
-        let status = |request: reqwest::RequestBuilder| {
-            runtime.block_on(async { request.send().await.unwrap().status().as_u16() })
-        };
-        // A body over the cap, only declared: it's answered before any of
-        // it is read, so none is sent (a client still sending it could
-        // find the connection closed under it).
-        let declared = |path: &str| {
-            use std::io::{Read, Write};
-            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-            write!(
-                stream,
-                "POST {path} HTTP/1.1\r\nhost: 127.0.0.1\r\ncontent-length: {}\r\n\r\n",
-                UPDATE_MAX + 1
-            )
-            .unwrap();
-            let mut head = [0u8; 12];
-            stream.read_exact(&mut head).unwrap();
-            String::from_utf8_lossy(&head[9..12])
-                .parse::<u16>()
-                .unwrap()
-        };
-        assert_eq!(declared(&format!("/h/{}", "a".repeat(32))), 404);
-        assert_eq!(declared(&format!("/h/{HOOK}")), 413);
-        // A body over the cap, declaring no length (chunked): refused once
-        // the cap is read, 413 or the connection closed under the rest,
-        // never past the cap (where the missing module would answer 503).
-        let chunked = || {
-            use std::io::{Read, Write};
-            let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
-            let head = format!(
-                "POST /h/{HOOK} HTTP/1.1\r\nhost: 127.0.0.1\r\ntransfer-encoding: chunked\r\n\r\n"
-            );
-            stream.write_all(head.as_bytes()).unwrap();
-            let chunk = format!("{:x}\r\n{}\r\n", 64 * 1024, "x".repeat(64 * 1024));
-            for _ in 0..=UPDATE_MAX / (64 * 1024) {
-                if stream.write_all(chunk.as_bytes()).is_err() {
-                    break;
-                }
-            }
-            let _ = stream.write_all(b"0\r\n\r\n");
-            let mut head = [0u8; 12];
-            match stream.read_exact(&mut head) {
-                Ok(()) => String::from_utf8_lossy(&head[9..12]).parse::<u16>().ok(),
-                Err(_) => None,
-            }
-        };
-        let answer = chunked();
-        assert!(matches!(answer, Some(413) | None), "{answer:?}");
-        assert_eq!(status(client.post(&unknown).body("{}")), 404);
-        assert_eq!(status(client.post(at("/h/nothing")).body("{}")), 404);
-        assert_eq!(
-            status(client.post(at("/v1/chat/completions")).body("{}")),
-            404
-        );
-        assert_eq!(status(client.get(&hook)), 405);
-        // Its module isn't installed: the sender tries again later.
-        assert_eq!(status(client.post(&hook).body("{}")), 503);
-        stop.store(true, Ordering::Relaxed);
-        thread.join().unwrap();
-    }
-}
+mod tests;

@@ -34,8 +34,20 @@ pub fn set_zone(zone: &str) -> anyhow::Result<()> {
         std::env::set_var("TZ", format!(":{zone}"));
         tzset();
     }
-    let _ = ZONE.set(zone.to_string());
+    link_format::Reported::reported(
+        ZONE.set(zone.to_string()),
+        "remember the scheduler's time zone",
+    );
     Ok(())
+}
+
+/// The agent's time zone by name: the one it was set to ([`set_zone`]),
+/// else this machine's, else words for it where it has no name.
+pub(crate) fn zone_name() -> String {
+    ZONE.get()
+        .cloned()
+        .or_else(|| jiff::tz::TimeZone::system().iana_name().map(str::to_string))
+        .unwrap_or_else(|| "this machine's time zone".to_string())
 }
 
 /// The agent's time zone as a model reads it: its name, or this
@@ -67,7 +79,7 @@ pub(crate) fn offset_text(offset: i64) -> String {
 
 /// `secs` in the agent's time zone ([`set_zone`]).
 fn local_tm(secs: u64) -> libc::tm {
-    let time = secs as libc::time_t;
+    let time = secs as _;
     // SAFETY: localtime_r writes only into `tm`, which outlives the call.
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     unsafe { libc::localtime_r(&time, &mut tm) };

@@ -20,20 +20,23 @@ pub struct Address {
 impl Address {
     /// The rule for `base_url`, the secret sent in `header`: to its one
     /// host over HTTPS, at any path under its own, by GET or POST. An
-    /// error for any other address: plain HTTP, a port of its own, a
-    /// user, a query or fragment, or an IP address.
+    /// error for any other address: plain HTTP, a user, a query or
+    /// fragment, or an IP address.
     pub fn new(base_url: &str, header: SecretHeader) -> anyhow::Result<Address> {
-        let refused = || format!("{base_url:?} isn't an address over HTTPS on its own port");
+        let refused = || {
+            format!("{base_url:?} isn't an address over HTTPS, such as https://api.example.com/v1")
+        };
         let rest = base_url.strip_prefix("https://").with_context(refused)?;
         let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
         anyhow::ensure!(
-            !host.is_empty() && !host.contains([':', '@', '[']) && !rest.contains(['?', '#']),
+            !host.is_empty() && !host.contains(['@', '[']) && !rest.contains(['?', '#']),
             "{}",
             refused()
         );
+        let host = crate::net::https_host(host).with_context(refused)?;
         let path = path.trim_matches('/').to_string();
         let rule = SecretRule {
-            host: host.to_ascii_lowercase(),
+            host,
             paths: vec![SecretPath {
                 prefix: match path.is_empty() {
                     true => String::new(),
@@ -97,12 +100,20 @@ mod tests {
         );
     }
 
-    /// Anything but one host's name over HTTPS on its own port is refused.
+    /// One on a port of its own is that host's there, and no other's.
+    #[test]
+    fn an_address_on_a_port_of_its_own_is_its_hosts_there() {
+        let address = Address::new("https://Models.Example:8443/v1", bearer()).unwrap();
+        assert_eq!(address.rule.host, "models.example:8443");
+        assert_eq!(address.path, "v1");
+    }
+
+    /// Anything but one host's name over HTTPS is refused.
     #[test]
     fn an_address_the_proxy_cant_hold_to_is_refused() {
         for url in [
             "http://models.example/v1",
-            "https://models.example:8443/v1",
+            "https://models.example:port/v1",
             "https://user@models.example/v1",
             "https://192.0.2.1/v1",
             "https://[::1]/v1",

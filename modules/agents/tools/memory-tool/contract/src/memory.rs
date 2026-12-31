@@ -47,16 +47,10 @@
 //! environment. What the engine's tools are is the engine's own: the tool
 //! bridge passes them through as they are.
 //!
-//! Where the agent may write its instructions (its sandbox file's
-//! `[files] write` holds `instructions`), the engine may write one file
-//! of them, the agent's notes: [`NOTES_ENV`] names it to `command`, and
-//! the engine's sandbox writes the folder it's in. Nothing else of
-//! either folder is ever written.
-//!
 //! An engine that serves many folders from one process says so
 //! ([`Launch::shared`](crate::declared::Launch::shared)): then one process serves every agent of one owner
 //! on the machine, confined to the union of what each agent's would be
-//! (their folders read, their states and notes written), and each
+//! (their folders read, their states written), and each
 //! session is answered from the agent Link opened it for, named in its
 //! [`Hello`] by Link, outside every sandbox, never by the agent.
 
@@ -81,26 +75,16 @@ pub const MODEL_ENV: &str = "LNK_MEMORY_MODEL";
 /// and the agent that serves the model for it both say it.
 pub const NO_SUCH_MODEL: i32 = 2;
 
+/// What a model's address ([`MODEL_ENV`]) answers any request once no
+/// runtime here has the model, as HTTP's status 410 (Gone): the engine
+/// needn't ask again. While the model starts, it answers 503.
+pub const MODEL_GONE: u16 = 410;
+
 /// The agent's opinions for its memory, in the environment of every
 /// command of the engine's: its spec's `[tool.memory]` as JSON
 /// ([`crate::agent_spec::Tool`]), `model` the embedding model it ranks
 /// by and `tokens` the most a search returns. Unset: the engine's own.
 pub const SPEC_ENV: &str = "LNK_MEMORY_SPEC";
-
-/// The agent's notes file, in `command`'s environment: a path in
-/// `<agent>` (`memory/notes.md` in it) the engine may write, what
-/// the agent notes for itself, its size the spec's `notes`
-/// ([`SPEC_ENV`]). Unset, the agent may not write its instructions, and
-/// the engine writes nothing of the folder.
-pub const NOTES_ENV: &str = "LNK_MEMORY_NOTES";
-
-/// Whether the agent's harness is sent messages from others (its
-/// contract's `from`), in `command`'s environment: `1` when it is. Then
-/// each call names its conversation (`_meta` `link.local/thread`), and an
-/// engine that writes the agent's notes ([`NOTES_ENV`]) writes them only
-/// in a conversation that is the owner's, refusing a call that names
-/// none. Unset, every conversation is the owner's.
-pub const FROM_ENV: &str = "LNK_MEMORY_FROM";
 
 /// The store driver the agent's spec keeps its conversations by
 /// (`[storage] conversations`, when it names one), in `command`'s
@@ -109,22 +93,6 @@ pub const FROM_ENV: &str = "LNK_MEMORY_FROM";
 /// read: the agent writes its folders, and never picks what the engine
 /// runs. Unset, the engine runs no driver.
 pub const DRIVER_ENV: &str = "LNK_MEMORY_DRIVER";
-
-/// The most an agent's notes hold, in bytes, unless its spec's
-/// `[tool.memory] notes` says.
-pub const NOTES_MOST: u64 = 4096;
-
-/// The most agent's notes hold, as its memory's opinions `tool` say.
-pub fn notes_most(tool: &crate::agent_spec::Tool) -> anyhow::Result<u64> {
-    match &tool.notes {
-        None => Ok(NOTES_MOST),
-        Some(notes) => {
-            let most = crate::agent_spec::size(notes)?;
-            anyhow::ensure!(most > 0, "memory's notes hold at least a byte");
-            Ok(most)
-        }
-    }
-}
 
 /// A session's first line to a shared engine: the agent it's for, an ID
 /// of [`Agents`](crate::declared::Agents) or one bound ([`Bound`]), written by Link outside every
@@ -149,8 +117,8 @@ pub struct Hello {
     /// its index the one kept beside the team's folder. Only with `bound`
     /// naming a files bridge, which serves the index only to a member
     /// granted all of the folder. Its own session of the agent's, by
-    /// owner, agent and the team's ID: never its notes, never its
-    /// conversations, and ended with the agent's ([`Control::End`]).
+    /// owner, agent and the team's ID: never its conversations, and
+    /// ended with the agent's ([`Control::End`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub team: Option<TeamSession>,
 }
@@ -179,8 +147,8 @@ pub struct TeamSession {
 /// files bridge): `<name>` its own account's, `<account>/<name>` another's.
 pub use link_store_contract::files::TeamRef;
 
-/// Where an engine's index copy is reached for a binding. Its notes are
-/// always part of the memory collection; the engine's index is its own state.
+/// Where an engine's index copy is reached for a binding: the engine's
+/// index is its own state.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum IndexAt {
@@ -212,15 +180,10 @@ pub struct Bound {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub files: Option<std::path::PathBuf>,
     /// Where its collections are kept, and the storage bridge reaching
-    /// them ([`crate::storage::StorageAt`]): its conversations, its notes
-    /// and its index's copy, wherever its machine keeps each.
+    /// them ([`crate::storage::StorageAt`]): its conversations and its
+    /// index's copy, wherever its machine keeps each.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage: Option<crate::storage::StorageAt>,
-    /// The most its notes may hold, in bytes, where it may write them
-    /// (`remember`, its notes in its `memory` collection, through
-    /// the storage bridge): none, it writes none.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub notes: Option<u64>,
 }
 
 /// What Link tells a shared engine about a bound agent, named by its

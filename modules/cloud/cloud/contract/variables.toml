@@ -3,3 +3,12 @@ schema = 1
 [defines.LNK_RESOURCE_JOURNAL]
 type = "string"
 description = "Private JSONL file for durable machine launch intents and sibling disposable-job identity records; unset disables journaling."
+
+[defines.LNK_ACCOUNT_CONNECTING]
+type = "string"
+description = "Set by `lnk cloud connect` on the adapter it runs to sign in: without it an adapter's `connect` is refused, since the account it prints holds its keys."
+
+[[uses]]
+name = "LNK_ACCOUNT_CONNECTING"
+access = ["read"]
+context = "runtime"

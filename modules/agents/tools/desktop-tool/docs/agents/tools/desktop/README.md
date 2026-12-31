@@ -2,22 +2,14 @@
 
 > Desktop Apps Your Agent Works with a Mouse
 
-**Your agent works a virtual desktop, seen as screenshots and worked
-with the mouse and keys, so the agent can use programs with no command
-line or API.** Desktop works only on Linux, and [Desktop Tool Functions](functions.md) shows the six functions the model receives, from `screenshot` to `click`, `type`,
-and `key`.
+**Desktop gives your agent a virtual screen, mouse, and keyboard, for programs with no command line or API.** Desktop works only on Linux and needs [`Xvfb`](#what-desktop-needs). [Desktop Tool Functions](functions.md) shows the six functions.
 
 ```sh
 lnk agent start
 lnk agent tool add desktop
 ```
 
-Start your agent and add Desktop. Adding Desktop installs the tool's
-module if it's missing, picks a display number no X server here uses,
-makes the display's cookie, restarts the agent with the tool, and
-writes `[tool.desktop] enabled = true` in the agent's specification.
-[`lnk agent tool remove desktop`](../../../../../../agent/docs/agents/README.md#tools)
-takes the tool away. [Desktop Guide](guide.md) puts the tool to work.
+Adding Desktop installs the tool's module if it's missing, picks a display number no X server here uses, makes the display's cookie, restarts the agent with the tool, and writes `[tool.desktop] enabled = true` in its specification. [`lnk agent tool remove desktop`](../../../../../../agent/docs/agents/README.md#tools) takes the tool away. [Vibe Coder](../../../../../../../../agents/docs/agents/readymade/vibe-coder.md), the readymade agent that builds and runs code, has Desktop on already on Linux.
 
 <!-- tool:works-on -->
 ## What Desktop Works On
@@ -28,13 +20,26 @@ server with no monitor, 1280 by 800 pixels. Programs that
 draw on that display, and the display works on a box with no screen
 and never touches yours.
 
+### Work a Program by Mouse and Keyboard
+
+Your agent starts programs with [Run](../../../../../run-tool/docs/agents/tools/run/README.md), so it needs Run too. Ask `Open the spreadsheet in LibreOffice and total column C`, or `Start the installer, click through the license page, and stop at the folder choice`. Name the file, the result, and where to stop, and ask for a screenshot after each step.
+
+```sh
+lnk agent tool add run
+```
+
+### See a Page Your Agent Built
+
+Ask `Build a one-page to-do list, open it in a browser on your desktop, add three to-dos, and send me a screenshot`. The browser is [one Run may start](#browser-started-by-run), on the agent's own desktop, so your screen stays yours. Open the page from the files folder to see it there too. Link Harness also saves each screenshot in the agent's `exports/`, and the agent tells you the path.
+
 ### Browser Started by Run
 
 A program Run starts shows on the desktop, a browser among them, so the
 agent opens a page it built, or a server it started, and sees it as you
-would. With Desktop, Run may start the agent's browser as it's typed,
-such as `google-chrome --no-sandbox page.html`, with no command allowed
-by hand.
+would. With Desktop, Run may start the agent's browser with no command
+allowed by hand, and `$BROWSER` names its program:
+`"$BROWSER" --no-sandbox page.html`. A launcher such as `google-chrome`
+starts too where it needs nothing Run refuses.
 
 #### Which Browser Run Starts
 
@@ -43,7 +48,14 @@ The browser Run may start is the program Browser names
 `PATH`, with the launcher scripts that start it and its own folder,
 where its helpers are. It runs inside Run's sandbox and draws on the
 agent's display alone, never on your screen. `--no-sandbox` turns off
-Chromium's own sandbox, which can't start inside Link's.
+Chromium's own sandbox, which can't start inside Link's. None is taken
+from [a folder the agent writes](../../../../../browser-tool/docs/agents/tools/browser/README.md#folders-the-agent-writes),
+and starting the agent says which was passed over.
+
+### Empty Desktop
+
+A screenshot of a desktop with no window open says so, and how to start
+something on it, with no black picture to pass on.
 
 ### What Desktop Needs
 
@@ -75,6 +87,10 @@ free number, with a new cookie. A number is lost when another X server
 holds it, such as another user's, whose reservations Link can't see.
 A lock or socket that an ended X server of another user left also holds
 the number, since only that user or root can remove it from `/tmp`.
+Anything else at a lock's place, such as a pipe, holds the number too.
+
+#### When a Number Is Kept
+
 Desktop's own X server, still running from an earlier start, never
 loses its number. A number is lost too when another agent took it after
 the reservations went, since reservations go when you log out or the
@@ -83,8 +99,7 @@ computer restarts.
 <!-- tool:functions -->
 ## Desktop Functions
 
-Ask your agent to "open the spreadsheet in LibreOffice and total column
-C", and the agent starts the program with Run, takes a
+Your agent starts a program with Run, takes a
 [`screenshot`](functions.md#screenshot), and works the screen until
 done. Each function takes the arguments computer use takes, a pixel as
 `coordinate`, `[x, y]` of the screenshot.
@@ -100,17 +115,15 @@ moves to `coordinate`, and lets go.
 
 [`type`](functions.md#type) types text where the keyboard's focus is,
 up to 4000 characters a call, and [`key`](functions.md#key) presses a
-key or a combination, such as `Return` or `ctrl+c`. No window manager
-runs, so windows have no frames, and the agent closes a program from its
-own menu or ends the program with Run.
+key or a combination, such as `Return` or `ctrl+c`.
 
 ### No Window Manager
 
 A window manager is the program that draws windows' frames and title
-bars and moves, raises, and closes windows. No window manager runs on
-the desktop, so no key such as `alt+F4` closes a window. Each call's
-pixels stay inside the desktop, 1280 by 800 pixels, and a pixel past
-the edge is refused with an answer that names the desktop's size.
+bars and moves, raises, and closes windows. None runs on the desktop, so
+no key such as `alt+F4` closes a window: the agent closes a program from
+its own menu or ends it with Run. A pixel past the 1280 by 800 screen is
+refused with an answer that names the desktop's size.
 
 ### How Input Is Sent
 
@@ -188,22 +201,23 @@ display.
 <!-- tool:runs -->
 ## How Desktop Runs
 
-Desktop's server runs outside the agent's sandbox, and the display
-starts at the first call and ends once the tool's last session has been
-idle a while, with every program on it. The server answers one call at
-a time, in the order they arrived, and an X server that stops answering
-fails the call after 10 seconds. A display that stopped under the tool
-starts again at the next call, and that call says the programs that
-were on the display are gone, so the agent starts them again. The
-agent's other sessions share the display. [How a Tool Call Runs](../../../../../docs/agents/tools/calls.md)
+Desktop's server runs outside the agent's sandbox. The display starts at
+the first call, so a program started before it can't open it, and ends
+once the tool's last session has been idle a while, with every program
+on it. A display that stopped starts again at the next call, which says
+its programs are gone. The server answers one call at a time, in order,
+and an X server that stops answering fails the call after 10 seconds.
+The agent's other sessions share the display. [How a Tool Call Runs](../../../../../docs/agents/tools/calls.md)
 follows the whole loop.
 
 ### Terminal Actions
 
-`lnk agent desktop` exposes Desktop actions for the selected agent. A
-request's JSON arguments come from a file with `--request <file>`, or
-from standard input when the flag is omitted, and the action uses the
-running agent's tool and grants.
+`lnk agent desktop` runs Desktop actions for the selected agent, so a
+script or job can click, type, or capture the screen. A request's JSON
+arguments come from `--request <file>`, or from standard input, and the
+action uses the running agent's tool and grants. Programs on an idle
+display end, so a script that needs one running starts it again after a
+pause.
 
 #### Desktop Actions
 
@@ -219,14 +233,6 @@ the sandbox's own reason after `namespace failed:`.
 In Link Harness, the owner runs each call as a slash command with the
 same JSON arguments and grants: `/desktop:screenshot`, `/desktop:click`,
 `/desktop:type`, `/desktop:key`, `/desktop:scroll`, and `/desktop:drag`.
-
-### Inside Desktop
-
-Read why Desktop is built as it is in [Decisions](more/decisions.md), how
-the tool's process and calls fit together in [Developing](more/developing.md),
-and what to do when the tool fails in [Troubleshooting](troubleshooting.md).
-Local Link starts `lnk-desktop-tool` itself and [builds its command line](../../../../contract/docs/agents/tools/desktop/more/command-line.md)
-from the tool's own types. You never type the tool's commands.
 
 <!-- tool:cost -->
 ## What Desktop Costs
@@ -268,6 +274,7 @@ Desktop keeps its screen size, its waits, and the places of its X server fixed.
 - `errors-said = 3`, `errors-marker = "(EE)"`, and `errors-heading = "Fatal server error:"`: How many of its last lines say why it ended, once the frame X puts around a fatal error is taken off: its marker on lines of their own and at their ends, and its heading.
 - `start-ms = 10000` and `start-poll-ms = 50`: How long the display may take to start, in milliseconds, and how often a starting server is asked whether it serves.
 - `stop-ms = 3000` and `stop-poll-ms = 20`: How long a stopping server may take before it's killed, and how often it's asked whether it ended, in milliseconds.
+- `started-marker = "started"`: The file, beside the display's cookie, that says this tool started a display before: kept when the tool ends, so the next process that starts one says its programs are gone.
 - `sockets = "/tmp/.X11-unix"`: The folder every X server's socket is in, which X clients look in.
 - `lock = "/tmp/.X{display}-lock"`: The display's lock, as X servers name theirs; `{display}` is its number.
 - `drag-steps = 10` and `drag-step-ms = 10`: A drag moves in this many steps, this many milliseconds apart, as a hand moves, so a program following it sees it go.
@@ -295,13 +302,15 @@ your user's runtime folder, which goes when you log out.
 [Agent Files](../../../../../../agent/docs/agents/state/files.md#memory-and-tools)
 lists them.
 
+### Fix or Study Desktop
+
+[Troubleshooting](troubleshooting.md) fixes Desktop when it fails, and
+[Decisions](more/decisions.md) says why it works this way. To work on its code,
+read [Developing](more/developing.md) and the [command line](../../../../contract/docs/agents/tools/desktop/more/command-line.md) Local Link starts it with.
+
 <!-- docs-tree:start -->
 
 ## Docs
-
-### Pages
-
-- [Desktop Guide](guide.md): Use Desktop on Linux to work programs that have no command line or API, by screenshot, mouse, and keyboard
 
 ### References
 

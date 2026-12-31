@@ -7,6 +7,9 @@ use super::*;
 fn a_hosted_models_key_comes_from_its_providers_variable_or_the_saved_one() {
     let local = Model {
         actions_url: None,
+        names_requests: false,
+        account_url: None,
+        secret: None,
         provider: "ollama".into(),
         api_key: link_secretive::Secret::default(),
         name: Some("qwen3:8b".into()),
@@ -14,6 +17,9 @@ fn a_hosted_models_key_comes_from_its_providers_variable_or_the_saved_one() {
     };
     let anthropic = Model {
         actions_url: None,
+        names_requests: false,
+        account_url: None,
+        secret: None,
         provider: "anthropic".into(),
         api_key: "sk-ant-saved".to_string().into(),
         name: Some("claude-haiku-5-5".into()),
@@ -51,9 +57,12 @@ fn only_openrouters_key_never_serves_another_providers_model() {
         |var: &str| (var == "OPENROUTER_API_KEY").then(|| "sk-or-env".to_string());
     let openrouter = Model {
         actions_url: None,
+        names_requests: false,
+        account_url: None,
+        secret: None,
         provider: "openrouter".into(),
         api_key: "sk-or-saved".to_string().into(),
-        name: Some("openai/gpt-6.1-sol".into()),
+        name: Some("openai/gpt-6.2-sol".into()),
         base_url: None,
     };
     for provider in ["openai", "anthropic"] {

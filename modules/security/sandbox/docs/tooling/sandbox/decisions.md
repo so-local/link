@@ -171,10 +171,10 @@ it.
 ### How is a tool that runs outside named and approved?
 
 `lnk sandbox tool add <name> -- <command>`, and every call asks you but
-those `--add` names; `--ask none` asks for none. `--ask-if
+those `--add` names; `--ask none` asks for none, and `--ask others` until someone else talks to
+the agent. `--ask-if
 <call>.<argument>` asks a call by one boolean argument, unless it's given
-false, so a tool shaped as models are trained to call it, one call with a
-flag, asks only for the case that needs it. A sandbox reaches
+false, so one call with a flag asks only for the case that needs it. A sandbox reaches
 only the tools it names, as it does endpoints. A server's own word on a
 call, MCP's `destructiveHint` or `readOnlyHint`, is shown but never
 skips asking, since the server sets it itself.
@@ -247,6 +247,14 @@ user add` shows what a user's sandbox opens before adding them.
 ## Launch and policy boundaries
 
 What of the policy builds apart from what enforces it.
+
+### Why does `developer_tools` open the settings service's memory?
+
+A Mac program that reaches the settings service and can't read its shared
+memory fails to sync its settings, where one that reaches neither
+succeeds. Codex syncs before it starts, and on that failure it dropped
+its own settings and asked for a sign in. The two open together. (Not:
+closing the service, which `xcrun` reads Xcode's license through.)
 
 ### Policy types compile independently of their implementation
 

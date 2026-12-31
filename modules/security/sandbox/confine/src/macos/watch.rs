@@ -2,7 +2,7 @@
 //! learned or refused, read from Seatbelt's reports in the system log
 //! ([`super::reports`]).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 use std::time::Duration;
 
@@ -14,15 +14,24 @@ use super::reports::{self, stream};
 /// program, `env` its whole environment), and returns its exit status
 /// and each program it started, as Seatbelt reports them in the system
 /// log, a line each.
-pub fn learn(argv: &[String], env: &[(String, String)]) -> anyhow::Result<(ExitStatus, String)> {
+pub fn learn(
+    argv: &[String],
+    env: &[(String, String)],
+    folder: Option<&Path>,
+) -> anyhow::Result<(ExitStatus, String)> {
     let watch = stream::Stream::start().context(
         "macOS's log, where Seatbelt reports each program a sandbox runs, can't be read \
          here: log stream needs an admin user",
     )?;
-    let mut child = link_secretive::process::command(&argv[0])
+    let mut command = link_secretive::process::command(&argv[0]);
+    command
         .args(&argv[1..])
         .env_clear()
-        .envs(env.iter().cloned())
+        .envs(env.iter().cloned());
+    if let Some(folder) = folder {
+        command.current_dir(folder);
+    }
+    let mut child = command
         .spawn()
         .with_context(|| format!("running {}", argv[0]))?;
     let root = child.id();
@@ -44,6 +53,8 @@ pub fn refusals(programs: &[PathBuf], argv: &[String]) -> anyhow::Result<ExitSta
     let watch = stream::Stream::start();
     let mut child = link_secretive::process::carried(first)
         .args(&argv[1..])
+        // Where this stage leaves why it failed, never the program's.
+        .env_remove(link_format::INNER)
         .spawn()
         .with_context(|| format!("running {first}"))?;
     let root = child.id();
@@ -55,9 +66,21 @@ pub fn refusals(programs: &[PathBuf], argv: &[String]) -> anyhow::Result<ExitSta
     let (done, exited) = std::sync::mpsc::channel();
     let waker = watch.as_ref().map(stream::Stream::waker);
     std::thread::spawn(move || {
-        let _ = done.send(child.wait());
+        match done.send(child.wait()) {
+            Ok(()) => {}
+            Err(std::sync::mpsc::SendError(_status)) => {
+                // Nobody waiting any more is the ordinary end of a run that
+                // returned first: the child's status was for a waiter alone.
+            }
+        }
         if let Some(waker) = waker {
-            let _ = waker.send(None);
+            match waker.send(None) {
+                Ok(()) => {}
+                Err(std::sync::mpsc::SendError(_wake)) => {
+                    // The stream dropped first, as its run ended: nobody
+                    // waits to be woken.
+                }
+            }
         }
     });
     let mut said: Vec<PathBuf> = Vec::new();
@@ -76,7 +99,7 @@ pub fn refusals(programs: &[PathBuf], argv: &[String]) -> anyhow::Result<ExitSta
             return;
         }
         link_format::aside(link_format::Note(link_format::Sentence::adopt(
-            &reports::refusal(program),
+            &reports::refusal(program, programs),
         )));
         said.push(program.to_path_buf());
     };

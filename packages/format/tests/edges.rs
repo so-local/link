@@ -95,7 +95,7 @@ fn run_flow(
     let home = TempDir::new("flow-state");
     let ready = home.join("ready");
     let observed = home.join("observed");
-    let mut command = env::command(std::env::current_exe().unwrap(), home.path());
+    let mut command = env::command(link_secretive::process::program().unwrap(), home.path());
     command
         .args([
             "--ignored",
@@ -165,7 +165,7 @@ fn ctrl_c_ends_a_flow_at_its_step() {
     let home = TempDir::new("flow-ctrl-c");
     let records = home.join("records");
     let ready = home.join("ready");
-    let mut command = env::command(std::env::current_exe().unwrap(), home.path());
+    let mut command = env::command(link_secretive::process::program().unwrap(), home.path());
     command
         .args(["--ignored", "--exact", CHILD, "--nocapture"])
         .env(RECORDS, &records)
@@ -195,7 +195,7 @@ fn a_stop_or_a_hang_up_ends_a_flow_at_its_step() {
     for signal in [libc::SIGTERM, libc::SIGHUP] {
         let home = TempDir::new("flow-stopped");
         let ready = home.join("ready");
-        let mut command = env::command(std::env::current_exe().unwrap(), home.path());
+        let mut command = env::command(link_secretive::process::program().unwrap(), home.path());
         command
             .args(["--ignored", "--exact", CHILD, "--nocapture"])
             .env(READY, &ready)

@@ -221,6 +221,10 @@ fn running_in(_dir: &Path) -> Vec<String> {
 
 fn job(id: &str, due: u64) -> Job {
     Job {
+        number: Default::default(),
+        owners: false,
+        made: None,
+        firing: None,
         occurrence: None,
         portable: None,
         model: None,
@@ -242,6 +246,10 @@ fn job(id: &str, due: u64) -> Job {
         after: Vec::new(),
         description: None,
         outcome: None,
+        failed: None,
+        delayed: None,
+        untimed: false,
+        origin: None,
     }
 }
 

@@ -9,21 +9,35 @@ mod blank;
 #[cfg(target_os = "linux")]
 mod dotfiles;
 #[cfg(target_os = "linux")]
+mod dotfiles_across;
+#[cfg(target_os = "linux")]
 mod ends;
 #[cfg(target_os = "linux")]
 mod enter;
 #[cfg(target_os = "linux")]
+mod labels;
+#[cfg(target_os = "linux")]
 mod loopback;
+#[cfg(target_os = "macos")]
+mod mac;
 #[cfg(target_os = "linux")]
 mod open;
+#[cfg(target_os = "linux")]
+mod outer;
 #[cfg(target_os = "linux")]
 mod pins;
 #[cfg(target_os = "linux")]
 mod proxy;
 #[cfg(target_os = "linux")]
+mod replaced;
+#[cfg(target_os = "linux")]
 mod run;
+#[cfg(target_os = "linux")]
+mod saved;
 #[cfg(target_os = "macos")]
 mod seatbelt;
+#[cfg(target_os = "linux")]
+mod starts;
 #[cfg(unix)]
 mod stop;
 #[cfg(target_os = "linux")]
@@ -32,6 +46,8 @@ mod tcp;
 mod tools;
 #[cfg(target_os = "linux")]
 mod unwalled;
+#[cfg(target_os = "linux")]
+mod workers;
 
 /// Whether executable allowlist kernel coverage is available. File and
 /// network tests with unrestricted programs do not need this capability.
@@ -131,6 +147,7 @@ fn routes_here(
         let local = link_sandbox_route::local_model::local(
             bridge.clone(),
             models.iter().copied().collect(),
+            Default::default(),
         );
         routes.push(local.unwrap());
     }

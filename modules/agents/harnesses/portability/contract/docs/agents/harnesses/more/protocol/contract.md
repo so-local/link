@@ -7,29 +7,54 @@ its harness takes. Read by `lnk-agent`, which asks once a process.
 ## `lnk-<name> contract`
 
 Prints `link_harness_contract::harness::Contract` as JSON: `{"version",
-"proxy", "proof"?, "agent"?, "ports"?, "instructions"?,
+"proxy", "proof"?, "agent"?, "ports"?, "installed"?, "instructions"?,
 "from"?, "recover"?, "tools"?, "parts"?, "folders"?, "prompt"?,
-"conversations"?, "shared"?, "blank"?, "acp"?, "state"?, "notes"?,
-"native_memory"?, "identity"?, "workspace"?, "features"?}`. Each key left out is no,
+"conversations"?, "shared"?, "blank"?, "idle_after"?, "acp"?, "state"?, "notes"?,
+"native_memory"?, "identity"?, "logins"?, "workspace"?, "small_models"?, "features"?}`. Each key left out is no,
 unless it says otherwise.
 
 ## Its version and its model
 
 What contract it speaks, how it reaches its model, and how many ports
 it takes. The `version` is the version of this contract it speaks, the
-harness protocol's (`harness/protocol.toml`): 2. [`lnk agent start`](../../../../../../../../agent/docs/agents/README.md#start-your-agent)
+harness protocol's (`harness/protocol.toml`): 4. [`lnk agent start`](../../../../../../../../agent/docs/agents/README.md#start-your-agent)
 refuses an adapter stating one below the protocol's `oldest`, by name,
 naming [`lnk upgrade`](../../../../../../../../../../docs/more/modules/guide.md#upgrade).
+
+### `idle_after`
+
+How long its agent goes with nothing to do before its harness stops,
+such as `"5m"`, where the agent's specification leaves that to it. It's
+for a harness that answers within about a second of being started. Left
+out, its agent stays awake unless the agent's own `[run] idle_after`
+says otherwise.
 
 ### `proxy`
 
 Whether its harness reaches a hosted model at `model.base_url`, Link's
 proxy, which then holds the key: keys on the wire, by default.
 
+### `small_models`
+
+The models its harness asks for by itself, each `<provider>/<model>`,
+such as a cheaper one for its helpers. A start says which of them the
+agent's `[model] allow` leaves out, since those requests are refused.
+
 ### `ports`
 
 How many ports from `LNK_PORT` its harness takes. Link gives the agent
 that many and one more, for its proxy on a Mac; left out, 200.
+
+### `installed`
+
+Whether its program is all there is of it. A start then never asks it to
+`install`, as every start asks an adapter that leaves this out.
+
+### `logins`
+
+Whether it answers [`lnk-<name> logins <home>`](README.md#lnk-name-logins-home), the providers its
+harness keeps a login of its own for. Left out, Link says it couldn't
+tell, never that there are none.
 
 ## Its endpoint
 
@@ -61,20 +86,29 @@ Whether its `endpoint` keeps a conversation's tools. Left out, a
 subagent has all its parent's tools, and the bridge refuses to send a
 list.
 
+### `work`
+
+Whether each tool call names its work's conversation and number (`_meta`
+`link.local/thread` and `link.local/number`), as Link Harness's do. The
+sandbox's bridge and the agent's scheduler then refuse a call that lacks
+either. Left out, it's asked for none, even by an agent that has work
+from another harness. Local Link reads this from the installed adapter,
+never from what a call says.
+
 ### `parts`
 
 Whether its `endpoint` takes a message's images and documents as
 OpenAI's content parts. Each connection Link carries then downloads the
 photos and documents a message holds, PNG, JPEG, GIF or WebP images and
-PDF or text documents of at most 10 MiB and 8 a message
+PDF or UTF-8 text documents of at most 10 MiB and 8 a message
 (`link_connection_contract::{MEDIA, PART_MAX, PARTS_MAX}`).
 
 ### How the parts are sent
 
 They're sent as `image_url` and `file` parts with `data:` URLs, the
 message's text naming each one left out and why. Left out, none is ever
-sent, and a message holding only them is answered that the agent reads
-text only.
+sent. Either way each file is saved in the agent's `work` folder, and the
+message says where.
 
 ## Its folders and conversations
 
@@ -108,8 +142,8 @@ Left out, [`lnk agent show --instructions`](../../../../../../../../agent/docs/a
 
 ### `conversations`
 
-Whether it answers [`conversation`](conversations.md) and `conversations move`. Left out, [`lnk agent chat show`](../../../../../../../../agent/docs/agents/chat/README.md#talk-to-it-here)
-and [`lnk agent chat export --format`](../../../../../../../../agent/docs/agents/chat/README.md#manage-history) say it can't.
+Whether it answers [`conversation`](conversations.md) and `conversations move`. Left out with `conversation_history` left out too, [`lnk agent chat show`](../../../../../../../../agent/docs/agents/chat/README.md#manage-history)
+says it can't. Left out, [`lnk agent chat export --format`](../../../../../../../../agent/docs/agents/chat/README.md#manage-history) says it can't.
 
 ## How it runs
 
@@ -157,6 +191,34 @@ or `{"error"}` and stays blank (`link_harness_contract::harness::bind`).
 A second `Bind` is refused, and nothing unbinds it: the process ends
 when the agent sleeps.
 
+### What Stays as the Sandbox Goes
+
+A contract's `set_aside` says what of the harness's home is data and which
+of a files folder's names its harness loads. Link
+[sets the rest aside](../../../../../../../../agent/docs/agents/more/security.md#set-aside-at-the-switch)
+itself, with the harness stopped, and the adapter runs nothing for it.
+
+### Data in the Home
+
+`data` lists paths in the home, each starting `~/`, where `*` stands for
+any part of one name. A file or folder there stays, except a link or a
+pipe. Everything else goes, so name no file that a harness reads settings
+or a program from. An adapter with no `data` keeps nothing of its own.
+
+### Names in a Files Folder
+
+`files` lists what the harness would run or load by itself from the files
+folder, each a `what` for the person who may put it back and its `paths`,
+starting `./`. Each goes whole, by whatever spelling the disk opens it. A path
+of `./**/` looks in every folder. A link on the way to one goes in its
+place, and any other file there stays.
+
+### Coming Back With the Data Alone
+
+`install` and `configure` run again after, in a home that holds the data
+alone. An adapter keeps both lists in its `set_aside.toml`, and the
+conformance check holds every adapter to them.
+
 ## Without a contract
 
 An unsuccessful optional `contract` command supplies no capabilities,
@@ -183,7 +245,7 @@ its own way, which Link leaves to it: `{"repo-instructions": "native",
 
 ### A specification it doesn't honor
 
-`lnk agent start` refuses a specification whose own keys, or its profile's, turn
+`lnk agent start` warns about a specification whose own keys, or its profile's, turn
 on [a feature the list doesn't hold](../../../../../../../../agent/contract/spec/docs/config/specs/guides/features.md#what-a-harness-honors), naming every such feature at once and the command that turns each off.
 A feature or a way this Link doesn't know is left out of the list,
 never the whole contract refused.
@@ -276,7 +338,9 @@ is both ways (`link_harness_contract::harness::identity`).
 "standing"?, "skills"?}`: each text the agent's specification turns on, read from
 the agent's own folder, and its skills' names, which Link copies into
 the harness's home at `.lnk/safe/agents/places/skills/<name>/` before it, the folder
-there even when empty.
+there even when empty. An adapter names that folder in its harness's settings, or
+links each skill into the harness's own `skills` folder where there's no such
+setting, as in Claude Code and Codex. A skill already there keeps its name.
 
 ### Into its files
 
@@ -284,7 +348,8 @@ The adapter writes the texts into a block of its harness's own files,
 between `<!-- link:begin ... -->` and `<!-- link:end -->`
 (`identity::write_block`), the rest of each file kept, and points the
 harness's skills setting at the copy. A harness that reads everything
-from one file takes `identity::block`: every text, then the teams the
+from one file takes `identity::block`: your standing instructions as
+written, the persona and owner under their headings, then the teams the
 agent is on under `## Your teams`, as [Its Teams](settings.md#its-teams)
 says. On no team and with no text, the block is taken out.
 
@@ -299,11 +364,20 @@ alone still prints the paths [`lnk agent move`](../../../../../../../../agent/do
 ### What it exports
 
 One `AGENTS.md` of its files' text outside Link's block that isn't the
-harness's own default, each text under the heading `Identity::all`
-gives it (`## Who you are`, `## Your owner`, `## Standing
-instructions`); each skill it made as an Agent Skills folder, `{"name",
+harness's own default, as `Identity::all` writes it (standing
+instructions first and unheaded, then `## Who you are` and `## Your
+owner`); each skill it made as an Agent Skills folder, `{"name",
 "files"}`, its text files by their paths; and its memory files as
 notes, `{"path", "text", "source"}`.
+
+### What a skill leaves behind
+
+A skill's portable form holds text alone. What it can't hold stays in the
+harness and is named in the export's omissions, each file by its path: one
+that isn't text or is past 1 MiB, a link, and any past the 200th file. A
+script whose first line says what runs it (`#!`) can be run where it comes
+to. Another program's file is named, as its mode doesn't come
+(`skill_forms`).
 
 ### Taken in a switch
 
@@ -341,3 +415,5 @@ generated blocks removes deleted material instead of appending old copies.
 session import: `tools`, `thinking`, `images`, `audio`, `resources` or
 `other`. Left out, session support promises text only. Link names actual
 content outside that list before a switch, retaining the source snapshot.
+A harness that doesn't say `tools` can't limit a conversation to some of
+the agent's tools, so a switch to it names that too and asks.

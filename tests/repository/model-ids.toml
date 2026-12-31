@@ -1,0 +1,28 @@
+# The tracked files whose subject is a retired, misspelled or misplaced
+# model, with how many lines name one or set one no reader takes
+# (`link_repository_check::model_ids`): tests of the models lint, of
+# retirement and of a refresh. A file here may shrink, never grow, and
+# no file joins it unless such models are what it tests: lower its
+# number as it shrinks, and take it out once it says none.
+
+[lines]
+# Retirement itself: the list, its channel, the lint and a refresh.
+"modules/agents/model/contract/src/models/retired.toml" = 17
+"modules/agents/model/contract/src/models/retiring.rs" = 2
+"modules/agents/model/contract/src/models/lint/tests.rs" = 13
+"modules/agents/model/contract/src/models.rs" = 1
+# Lookup and refresh tests extracted from models.rs, including intentional
+# retired inputs and OpenRouter's native spellings in listing fixtures.
+"modules/agents/model/contract/src/models/tests.rs" = 19
+# Resolver fixtures compare OpenRouter's exact native IDs with direct IDs.
+"modules/agents/model/contract/src/models/resolve/tests.rs" = 5
+# A misspelling refused, said or tested.
+"modules/agents/model/contract/src/models/selection/tests.rs" = 4
+"modules/agents/model/docs/agents/models/ids.md" = 1
+"modules/agents/model/docs/agents/models/providers/anthropic.md" = 1
+"modules/agents/agent/docs/agents/models/agent/README.md" = 1
+"modules/agents/agent/tests/owner_cli.rs" = 2
+# OpenRouter's own spelling in what its API says, with no router's key,
+# table or prefix to know it by.
+"modules/agents/harnesses/link/src/prompt/tests.rs" = 2
+"modules/agents/model/src/bridge/hosted/tools.rs" = 2

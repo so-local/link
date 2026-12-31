@@ -1,0 +1,241 @@
+[
+ {
+  "agent_id": null,
+  "enabled": 1,
+  "job_json": {
+   "id": "f6ce4600-29fc-4438-a61c-2b016e647a87",
+   "declarationKey": "memory-core:memory-dreaming-promotion",
+   "name": "Memory Dreaming Promotion",
+   "description": "[managed-by=memory-core.short-term-promotion] Promote weighted short-term recalls into MEMORY.md (limit=10, minScore=0.750, minRecallCount=3, minUniqueQueries=3, recencyHalfLifeDays=14, maxAgeDays=30).",
+   "enabled": true,
+   "createdAtMs": 1797994343756,
+   "schedule": {
+    "kind": "cron",
+    "expr": "0 3 * * *"
+   },
+   "sessionTarget": "isolated",
+   "wakeMode": "now",
+   "payload": {
+    "kind": "agentTurn",
+    "message": "__openclaw_memory_core_short_term_promotion_dream__",
+    "lightContext": true,
+    "toolsAllow": [
+     "*"
+    ]
+   },
+   "delivery": {
+    "mode": "none"
+   },
+   "scheduledToolPolicy": {
+    "version": 1,
+    "mode": "trusted"
+   },
+   "state": {}
+  },
+  "state_json": {
+   "nextRunAtMs": 1797994800000
+  }
+ },
+ {
+  "agent_id": null,
+  "enabled": 1,
+  "job_json": {
+   "id": "6773affc-8cca-4b28-8efc-d25864ea6a0a",
+   "name": "hourly",
+   "enabled": true,
+   "createdAtMs": 1797994362502,
+   "schedule": {
+    "kind": "every",
+    "everyMs": 7200000,
+    "anchorMs": 1797994362502
+   },
+   "sessionTarget": "main",
+   "systemEventAccount": "session",
+   "wakeMode": "now",
+   "payload": {
+    "kind": "systemEvent",
+    "text": "check in"
+   },
+   "createdActor": {
+    "type": "human",
+    "source": "profile",
+    "id": "gateway-owner"
+   },
+   "ownerProfileId": "gateway-owner",
+   "state": {}
+  },
+  "state_json": {
+   "nextRunAtMs": 1798001562502
+  }
+ },
+ {
+  "agent_id": null,
+  "enabled": 1,
+  "job_json": {
+   "id": "76dde1c4-64fa-4151-b93b-b397e819beac",
+   "name": "morning",
+   "enabled": true,
+   "createdAtMs": 1797994423708,
+   "schedule": {
+    "kind": "cron",
+    "expr": "0 9 * * *",
+    "tz": "Europe/Lisbon",
+    "staggerMs": 0
+   },
+   "sessionTarget": "isolated",
+   "wakeMode": "now",
+   "payload": {
+    "kind": "agentTurn",
+    "message": "Say good morning",
+    "toolsAllow": [
+     "*"
+    ]
+   },
+   "delivery": {
+    "mode": "announce",
+    "channel": "telegram",
+    "to": "12345"
+   },
+   "scheduledToolPolicy": {
+    "version": 1,
+    "mode": "trusted"
+   },
+   "createdActor": {
+    "type": "human",
+    "source": "profile",
+    "id": "gateway-owner"
+   },
+   "ownerProfileId": "gateway-owner",
+   "state": {}
+  },
+  "state_json": {
+   "nextRunAtMs": 1798016400000
+  }
+ },
+ {
+  "agent_id": null,
+  "enabled": 1,
+  "job_json": {
+   "id": "dd484db6-3598-4c6f-938b-d0d6e5372793",
+   "name": "once",
+   "enabled": true,
+   "deleteAfterRun": true,
+   "createdAtMs": 1797994425139,
+   "schedule": {
+    "kind": "at",
+    "at": "2027-03-01T10:00:00.000Z"
+   },
+   "sessionTarget": "isolated",
+   "wakeMode": "now",
+   "payload": {
+    "kind": "agentTurn",
+    "message": "one time",
+    "toolsAllow": [
+     "*"
+    ]
+   },
+   "delivery": {
+    "mode": "none",
+    "channel": "last"
+   },
+   "scheduledToolPolicy": {
+    "version": 1,
+    "mode": "trusted"
+   },
+   "createdActor": {
+    "type": "human",
+    "source": "profile",
+    "id": "gateway-owner"
+   },
+   "ownerProfileId": "gateway-owner",
+   "state": {}
+  },
+  "state_json": {
+   "nextRunAtMs": 1803895200000
+  }
+ },
+ {
+  "agent_id": null,
+  "enabled": 0,
+  "job_json": {
+   "id": "ff7ac67f-eeec-45d3-8954-2da082457e51",
+   "name": "plain",
+   "enabled": false,
+   "createdAtMs": 1797994426863,
+   "schedule": {
+    "kind": "cron",
+    "expr": "30 7 * * 1"
+   },
+   "sessionTarget": "isolated",
+   "wakeMode": "now",
+   "payload": {
+    "kind": "agentTurn",
+    "message": "weekly",
+    "toolsAllow": [
+     "*"
+    ]
+   },
+   "delivery": {
+    "mode": "none",
+    "channel": "last"
+   },
+   "scheduledToolPolicy": {
+    "version": 1,
+    "mode": "trusted"
+   },
+   "createdActor": {
+    "type": "human",
+    "source": "profile",
+    "id": "gateway-owner"
+   },
+   "ownerProfileId": "gateway-owner",
+   "state": {}
+  },
+  "state_json": {}
+ },
+ {
+  "agent_id": null,
+  "enabled": 1,
+  "job_json": {
+   "id": "ff50be72-5f72-4e15-8f69-31facce078a7",
+   "name": "topic",
+   "enabled": true,
+   "createdAtMs": 1797994428646,
+   "schedule": {
+    "kind": "cron",
+    "expr": "15 8 * * *",
+    "tz": "UTC",
+    "staggerMs": 0
+   },
+   "sessionTarget": "isolated",
+   "wakeMode": "now",
+   "payload": {
+    "kind": "agentTurn",
+    "message": "topic post",
+    "toolsAllow": [
+     "*"
+    ]
+   },
+   "delivery": {
+    "mode": "announce",
+    "channel": "telegram",
+    "to": "-100555",
+    "threadId": 7
+   },
+   "scheduledToolPolicy": {
+    "version": 1,
+    "mode": "trusted"
+   },
+   "createdActor": {
+    "type": "human",
+    "source": "profile",
+    "id": "gateway-owner"
+   },
+   "ownerProfileId": "gateway-owner",
+   "state": {}
+  },
+  "state_json": {
+   "nextRunAtMs": 1798013700000
+  }
+ }
+]

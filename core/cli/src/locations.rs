@@ -13,12 +13,29 @@ use link_format::{
 };
 use link_settings::folders::{self, Found};
 
+/// The most paths a move that couldn't reach them all names.
+const LEFT_NAMED: usize = 10;
+
 /// Before a command: the Link folder where this machine's settings say,
 /// or the question of where it went, on a terminal, else the commands
 /// that answer it.
-pub fn check(out: &mut Out) -> Result<(), Report> {
-    let Found::Lost(dir) = folders::inspect().map_err(untrusted)? else {
-        return Ok(());
+///
+/// `upgrading`, a file a newer release wrote passes: this `lnk` can't tell
+/// where the folder is, and upgrading is what every other command's
+/// refusal of that file asks for.
+pub fn check(out: &mut Out, upgrading: bool) -> Result<(), Report> {
+    let dir = match folders::inspect() {
+        Ok(Found::Lost(dir)) => dir,
+        Ok(_) => return Ok(()),
+        Err(err) if upgrading && link_files::schema::is_newer(&err) => {
+            // An upgrade in a run goes on in a copy of itself started
+            // apart, which this record is between: both name one place,
+            // as neither can read the map for it.
+            let hidden = link_files::try_installation_dir()?;
+            link_service::apart::keep_in(link_files::layout::Hidden::Apart.at_default(&hidden))?;
+            return Ok(());
+        }
+        Err(err) => return Err(untrusted(err)),
     };
     let lost = match dir.exists() {
         true => sentence!(
@@ -50,7 +67,14 @@ pub fn check(out: &mut Out) -> Result<(), Report> {
     let made = match answer.as_str() {
         "new" => make_new()?,
         path => {
-            let made = folders::point_at(&expand(path)?).map_err(|err| {
+            let to = real(&expand(path)?);
+            let agents = agents_folders()?;
+            let noted = folders::moving(Entry::Link, &dir, &to, &agents, true);
+            let made = noted.and_then(|()| folders::point_at(&to).map_err(undone));
+            let made = made.map_err(|err| {
+                if err.is::<folders::OutsideHome>() {
+                    return outside_home(&to, true);
+                }
                 if err
                     .chain()
                     .any(|e| e.downcast_ref::<link_files::fs::Untrusted>().is_some())
@@ -63,7 +87,9 @@ pub fn check(out: &mut Out) -> Result<(), Report> {
                 )
                 .exit(Exit::Usage)
             })?;
-            moved(out, &dir, &made)?;
+            if let Some(left) = moved(out, Entry::Link, &made)? {
+                out.block(left);
+            }
             made
         }
     };
@@ -71,11 +97,65 @@ pub fn check(out: &mut Out) -> Result<(), Report> {
     Ok(())
 }
 
-/// A refusal naming the folder that made Link's settings untrusted, its
-/// owner and why, where reading them was refused for one: else the error
-/// as it is.
-fn untrusted(err: anyhow::Error) -> Report {
-    untrusted_in(err, link_files::try_home_dir().ok().as_deref())
+/// The refusal of `err`, of reading Link's settings or map, with what
+/// mends it, else `otherwise`'s: a map that's damaged, or a folder that
+/// made them untrusted, its owner and why.
+pub(super) fn unread_or(
+    err: anyhow::Error,
+    otherwise: impl FnOnce(anyhow::Error) -> Report,
+) -> Report {
+    if err.chain().any(|e| e.is::<link_files::fs::Untrusted>()) {
+        return untrusted_in(err, link_files::try_home_dir().ok().as_deref());
+    }
+    if let Some(map::SetAside(aside)) = err.downcast_ref() {
+        return Report::error(sentence!(
+            "Link's damaged map was moved to {}.",
+            Shown::new(aside)
+        ))
+        .why(prose!(
+            "It said where your folders are, so Link can't tell which of them you moved. Set each one you moved, then delete the damaged copy. Nothing was changed."
+        ))
+        .next(
+            cmd!("lnk location set <location> <path>"),
+            phrase!("point Link at each folder you moved, the Link folder first"),
+        )
+        .next(
+            cmd!("lnk location list"),
+            phrase!("see where Link looks for each"),
+        )
+        .next(
+            cmd!("rm {}", Shown::new(aside)),
+            phrase!("go on, once each is where you have it"),
+        )
+        .exit(Exit::Usage);
+    }
+    match err.downcast_ref::<map::Damaged>() {
+        Some(map::Damaged(path)) => {
+            let aside = map::aside(path);
+            // A parser draws the line below its first.
+            let cause = err.root_cause().to_string();
+            let cause = link_format::clean(cause.lines().next().unwrap_or_default());
+            Report::error(sentence!("Link can't read its map, {}.", Shown::new(path)))
+                .why(link_format::Prose::from(link_format::Sentence::adopt(
+                    &format!(
+                        "{}. Nothing was changed. The map says where your folders are. \
+                         Restore it from a backup. With none, move it away: Link then \
+                         runs nothing until you've set each folder you moved.",
+                        cause.trim_end_matches('.')
+                    ),
+                )))
+                .next(
+                    cmd!("mv {} {}", Shown::new(path), Shown::new(&aside)),
+                    phrase!("set your folders again, if you have no backup"),
+                )
+        }
+        None => otherwise(err),
+    }
+}
+
+/// [`unread_or`], else the error as it is.
+pub(super) fn untrusted(err: anyhow::Error) -> Report {
+    unread_or(err, Report::from)
 }
 
 /// [`untrusted`], with the home folder `home`: a folder written by
@@ -114,44 +194,127 @@ fn untrusted_in(err: anyhow::Error, home: Option<&Path>) -> Report {
     }
 }
 
+/// The refusal of the Link folder at `to`, outside the home folder:
+/// `there` already, moved by hand, it has to come back, else what can go
+/// there in its place.
+fn outside_home(to: &Path, there: bool) -> Report {
+    use link_files::layout::Home;
+    let refused = Report::error(sentence!(
+        "Couldn't set link to {}: the Link folder stays in your home folder.",
+        Shown::new(to)
+    ))
+    .exit(Exit::Usage);
+    if there {
+        return refused
+            .why(prose!("Move it back into your home folder first."))
+            .next(
+                cmd!("lnk location set link <path>"),
+                phrase!("point Link at it there"),
+            );
+    }
+    let beside = to.parent().unwrap_or(to);
+    [
+        (Home::Drive, phrase!("move Link Drive there")),
+        (Home::Agents, phrase!("move your agents' work there")),
+        (Home::Archive, phrase!("move the archive there")),
+    ]
+    .into_iter()
+    .fold(
+        refused.why(prose!(
+            "Nothing was moved. What fills it can go there: for one already made, on another disk, copy its folder there and delete the original first."
+        )),
+        |report, (home, what)| {
+            let key = Entry::Home(home);
+            let place = beside.join(key.default_path()).display().to_string();
+            report.next(
+                crate::lnk_command(["location", "set", &key.name(), &place]),
+                what,
+            )
+        },
+    )
+}
+
 /// A new, empty Link folder at `~/Link`, refused where something is
 /// there already but the empty Safe startup prepares.
 fn make_new() -> Result<PathBuf, Report> {
     let there = link_files::layout::Root::Home.default_in(&link_files::try_home_dir()?);
     folders::make_new().map_err(|err| {
-        failed(sentence!("Couldn't make {}.", Shown::new(&there)), err)
-            .next(
-                cmd!("lnk location set link {}", Shown::new(&there)),
-                phrase!("point Link at it"),
-            )
-            .exit(Exit::Usage)
+        unread_or(err, |err| {
+            failed(sentence!("Couldn't make {}.", Shown::new(&there)), err)
+                .next(
+                    cmd!("lnk location set link {}", Shown::new(&there)),
+                    phrase!("point Link at it"),
+                )
+                .exit(Exit::Usage)
+        })
     })
 }
 
-/// Once the Link folder moved from `was` to `now`: the paths its
-/// harnesses keep in their settings and state, rewritten to where they
-/// are now. What every start writes again (Link's own files in `~/.lnk`)
-/// is written right at the next start.
-fn moved(out: &mut Out, was: &Path, now: &Path) -> Result<(), Report> {
-    if was == now {
-        return Ok(());
-    }
-    let changed = folders::rewrite_tree(&link_files::layout::Home::Agents.at(now), was, now)?
-        + folders::rewrite_tree(&link_files::layout::Home::AgentSettings.at(now), was, now)?
-        + folders::rewrite_tree(&link_files::layout::Hidden::Agents.try_path()?, was, now)?
-        + folders::rewrite_tree(&link_files::layout::Hidden::AgentData.try_path()?, was, now)?;
+/// Where the files of agents and their harnesses are, which name Link's
+/// folders by their paths.
+fn agents_folders() -> anyhow::Result<[PathBuf; 4]> {
+    use link_files::layout::{Hidden, Home};
+    let link = link_settings::try_link_dir()?;
+    Ok([
+        Home::Agents.at(&link),
+        Home::AgentSettings.at(&link),
+        Hidden::Agents.try_path()?,
+        Hidden::AgentData.try_path()?,
+    ])
+}
+
+/// `err`, which undid a move noted before it, with that note taken back.
+fn undone(err: anyhow::Error) -> anyhow::Error {
+    link_format::Reported::reported(folders::unmoved(), "take back the note of the move");
+    err
+}
+
+/// Once the location `key` is at `now`: the paths agents' harnesses keep
+/// in their settings and state, pointed at where they are now, by this
+/// move and each earlier one some file missed ([`folders::follow`]). What
+/// every start writes again (Link's own files in `~/.lnk`) is written
+/// right at the next start. An agent's folder that can't be read or
+/// written keeps none of the others' from it: what was left is a report,
+/// naming the command that finishes it, the same again.
+fn moved(out: &mut Out, key: Entry, now: &Path) -> Result<Option<Report>, Report> {
+    let (changed, left) = folders::follow(&agents_folders()?)?;
     if changed > 0 {
         out.block(Note(sentence!(
-            "Pointed {} of your agents' harnesses at {}.",
-            Count::new(changed as u64, "file", "files"),
-            Shown::new(now)
+            "Pointed {} of your agents' harnesses at where things are now.",
+            Count::new(changed as u64, "file", "files")
         )));
     }
-    Ok(())
+    if left.is_empty() {
+        return Ok(None);
+    }
+    let mut named: Vec<String> = left
+        .iter()
+        .take(LEFT_NAMED)
+        .map(|(path, why)| format!("{}: {why:#}", path.display()))
+        .collect();
+    if left.len() > named.len() {
+        named.push(format!("and {} more", left.len() - named.len()));
+    }
+    Ok(Some(
+        Report::warning(sentence!(
+            "{} is {} now, but {} of your agents may still name an earlier place.",
+            Foreign::new(&key.name()),
+            Shown::new(now),
+            Count::new(left.len() as u64, "file or folder", "files or folders")
+        ))
+        .why(link_format::Prose::from(link_format::Sentence::adopt(
+            &link_format::clean(&named.join("; ")),
+        )))
+        .next(
+            crate::lnk_command(["location", "set", &key.name(), &now.display().to_string()]),
+            phrase!("finish, once each can be read and written"),
+        ),
+    ))
 }
 
 /// `lnk location create`.
 pub fn create() -> Result<Done, Report> {
+    map::placing();
     let made = make_new()?;
     Ok(Done::success(sentence!(
         "Made a new Link folder, {}.",
@@ -161,56 +324,70 @@ pub fn create() -> Result<Done, Report> {
 
 /// `lnk location set <location> <path>`: the location's files and its entry
 /// in the map, with what's inside it; for the Link folder that's gone from
-/// where it was, Link pointed at where it is now.
+/// where it was, Link pointed at where it is now. What agents' files say
+/// of where it was says where it is, once every one was reached: until
+/// then the same command goes on from there.
 pub fn set(out: &mut Out, location: &str, path: &Path) -> Result<Done, Report> {
+    map::placing();
     let key = Entry::parse(location).map_err(|err| {
         failed(sentence!("Couldn't set {}.", Foreign::new(location)), err)
             .next(cmd!("lnk location list"), phrase!("see every location"))
             .exit(Exit::Usage)
     })?;
     let to = expand(&path.display().to_string())?;
+    let to = match key {
+        Entry::Link => real(&to),
+        _ => to,
+    };
     let home = link_files::try_home_dir()?;
     let machine = link_files::try_installation_dir().within("finding this machine's folder")?;
-    let was = map::load(&home, &machine)?.path(
+    let was = map::load(&home, &machine).map_err(untrusted)?.path(
         key,
         &map::Roots {
             user_home: home.clone(),
             hidden: machine.clone(),
         },
     );
+    // One moved by hand is where they say, whatever is at its old place.
+    let by_hand = key == Entry::Link && matches!(folders::inspect(), Ok(Found::Lost(_)));
     let unset = |err: anyhow::Error| {
+        if err.is::<folders::OutsideHome>() {
+            return outside_home(&to, by_hand || was == to);
+        }
         // A folder on the way others may write: that folder, and its
         // chmod, as every command says it.
-        if err
-            .chain()
-            .any(|e| e.downcast_ref::<link_files::fs::Untrusted>().is_some())
-        {
-            return untrusted(err);
-        }
-        failed(
-            sentence!(
-                "Couldn't set {} to {}.",
-                Foreign::new(location),
-                Shown::new(&to)
-            ),
-            err,
-        )
-        .next(
-            cmd!("lnk location list"),
-            phrase!("see where each location is"),
-        )
-        .exit(Exit::Usage)
+        unread_or(err, |err| {
+            failed(
+                sentence!(
+                    "Couldn't set {} to {}.",
+                    Foreign::new(location),
+                    Shown::new(&to)
+                ),
+                err,
+            )
+            .next(
+                cmd!("lnk location list"),
+                phrase!("see where each location is"),
+            )
+            .exit(Exit::Usage)
+        })
     };
     // Setting the Link folder ends pointed at it, marked as the person's,
     // whether its files moved here or were already where they say.
-    if key != Entry::Link || was.exists() {
-        map::set(&home, &machine, key, &to).map_err(unset)?;
+    // The move is noted first, so one cut short is finished too.
+    if was != to {
+        folders::moving(key, &was, &to, &agents_folders()?, by_hand).map_err(unset)?;
     }
     let now = match key {
-        Entry::Link => folders::point_at(&to).map_err(unset)?,
-        _ => to.clone(),
+        Entry::Link if by_hand => folders::point_at(&to),
+        Entry::Link => folders::move_to(&to),
+        _ => map::set(&home, &machine, key, &to).map(|_| to.clone()),
     };
-    moved(out, &was, &now)?;
+    let now = now.map_err(|err| unset(undone(err)))?;
+    if let Some(mut left) = moved(out, key, &now)? {
+        left.kind = link_format::Kind::Error;
+        return Err(left);
+    }
     Ok(Done::success(sentence!(
         "{} is {}.",
         Foreign::new(location),
@@ -220,8 +397,9 @@ pub fn set(out: &mut Out, location: &str, path: &Path) -> Result<Done, Report> {
 
 /// `lnk location list`, and `lnk location`: the map, the Link folder first.
 pub fn list(out: &mut Out) -> Result<Done, Report> {
+    map::placing();
     let mut done = Done::shown();
-    if let Found::Lost(_) = folders::inspect()? {
+    if let Found::Lost(_) = folders::inspect().map_err(untrusted)? {
         out.block(Note(sentence!("The Link folder isn't there anymore.")));
         done = done.next(
             cmd!("lnk location set link <path>"),
@@ -230,7 +408,7 @@ pub fn list(out: &mut Out) -> Result<Done, Report> {
     }
     let home = link_files::try_home_dir()?;
     let machine = link_files::try_installation_dir().within("finding this machine's folder")?;
-    let pinned = map::load(&home, &machine)?;
+    let pinned = map::load(&home, &machine).map_err(untrusted)?;
     let roots = map::Roots {
         user_home: home,
         hidden: machine,
@@ -282,14 +460,27 @@ fn made(path: &Path) -> &'static str {
 }
 
 /// `path` with a leading `~` as the home folder, relative to here
-/// otherwise.
+/// otherwise, and no slash at its end: a path is kept, and looked for in
+/// files, as text.
 fn expand(path: &str) -> anyhow::Result<PathBuf> {
     let home = link_files::try_home_dir()?;
-    Ok(match path.strip_prefix("~/") {
+    let path = match path.strip_prefix("~/") {
         Some(rest) => home.join(rest),
         None if path == "~" => home,
         None => std::env::current_dir()?.join(path),
-    })
+    };
+    Ok(path.components().collect())
+}
+
+/// `path` with the links in what's there of it followed, as the Link
+/// folder's place is kept.
+fn real(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|there| {
+            let rest = path.strip_prefix(there).ok()?;
+            Some(there.canonicalize().ok()?.join(rest).components().collect()) // one not made yet is its folder's to follow
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 #[cfg(test)]

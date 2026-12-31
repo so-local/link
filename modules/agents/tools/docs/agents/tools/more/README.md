@@ -5,11 +5,11 @@
 Tool Details says which harnesses run which tools and how a harness's own
 tools sit beside Link's. Learn who owns each provider, how a team shares
 one tool, and how delegated work is kept in [Decisions](decisions.md), and
-put the tools to work in the [Tools Guide](guide.md).
+put the tools to work in [Tools](../README.md).
 
 ## Which Harness Has Which
 
-Memory, Web, Browser, Desktop, and Link MCP work in any harness.
+Memory, Notepad, Web, Browser, Desktop, and Link MCP work in any harness.
 Scheduler works in any harness that reads who a message is from, as
 every harness that comes with Local Link does. Run, File, and Code work
 in a harness that keeps to the files folder's layout, which today is
@@ -35,12 +35,6 @@ own. Each harness's page says what the harness keeps:
 <!-- docs-tree:start -->
 
 ## Docs
-
-### Pages
-
-- [Tools Guide](guide.md): Combine Link's tools to finish real work, such as a cited report, a tested fix, a daily digest, or an answer about Local Link itself
-
-### More
 
 - [Decisions](decisions.md): Where Link's tools live, why they are named and shared as they are, how a team's tool runs once for the team, and how a coordinator's delegated work is kept
 

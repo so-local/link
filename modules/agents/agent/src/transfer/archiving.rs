@@ -148,7 +148,8 @@ pub(super) fn holding<'a>(
         at = match at.folder(name) {
             Ok(next) => next,
             Err(_) if at.kind(name).is_ok_and(|k| k == Kind::Link) => bail!(
-                "{} is a link, on the way to {}: not following it (remove it to go on)",
+                "{} is a link, on the way to {}: not following it. To go on, copy the folder it leads to \
+                 beside it, check the copy, and only then remove the link and give the copy its name",
                 walked.display(),
                 path.display()
             ),
@@ -187,7 +188,8 @@ pub(super) fn in_home(dir: &Path, paths: &[String]) -> anyhow::Result<Vec<PathBu
     for path in &paths {
         if let Some(link) = crosses_link(dir, path) {
             bail!(
-                "{} is a link, on the way to {}: not following it (remove it to go on)",
+                "{} is a link, on the way to {}: not following it. To go on, copy the folder it leads to \
+                 beside it, check the copy, and only then remove the link and give the copy its name",
                 link.display(),
                 path.display()
             );

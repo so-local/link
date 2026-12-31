@@ -1,6 +1,6 @@
 # Branches and Releases
 
-Public contributions and reviewed source snapshots land on `main` by pull request.
+**Public contributions and source candidates land on `staging` by pull request.** Reviewed candidates are promoted into `main`.
 Signed binary releases use the accepted source after maintainers activate the guarded release workflow.
 
 ## Source workflow
@@ -16,10 +16,11 @@ Forks remain outside that flow.
 
 ### `main`
 
-Where work lands and what's released. Branch from `main`, with one branch
-and one PR per batch of related work, each change its own commit, and the
-PR against `main`. Don't bump the version in these PRs. Say in the
-description how to try the branch.
+Production source lives on `main`. Only a reviewed candidate from `staging` is promoted into this branch. The release workflow requires the candidate's exact file tree and its published staging build before producing a production release.
+
+### `staging`
+
+Branch from `staging` for a batch of related work and open the PR against `staging`. Each change keeps its own commit. Describe how to try the branch and keep the release notes current. Maintainers deliberately merge a candidate when ready to build it for review, as [Staging Releases](staging.md#cut-a-staging-release) says.
 
 ### A PR's Release notes
 
@@ -36,25 +37,17 @@ the version.
 
 ## Cutting a release
 
-A release is a pull request into `main` that bumps the version.
+A release promotes the reviewed staging candidate into `main`. Choose the intended version before the staging build so that production uses the same source files.
 
-1. List what `main` adds: the PRs merged since the last release, and
-   their Release notes.
-2. Pick the version from the largest change, against the current
-   `version` in the workspace's `Cargo.toml`. Before 1.0, **Breaking** or
-   **Added** bumps the minor version (0.1.0 -> 0.2.0) and **Fixed**
-   bumps the patch (0.1.0 -> 0.1.1). From 1.0, Breaking is major, Added
-   minor and Fixed patch. If nothing is user-visible, merge without a
-   bump, and nothing is published.
-3. [Commit the bump](#the-bump) on a branch of its own. That
-   commit is the only change the release makes itself.
-4. Open a PR into `main` titled `Release v<version>`. Its body is the
-   combined Release notes (Breaking, Added, Fixed), each line with its
-   PR number.
-5. Before merging, run [the checks](../../../../docs/more/developing/guide.md#before-you-push) on the
-   branch's head. `checks.yml` runs them again after the merge and
-   publishes nothing if they fail.
-6. Merge. When signing is activated, the guarded workflow checks and builds `v<version>`, then waits for its protected release environment before publishing.
+1. Pick the version from the largest change. Before 1.0, Breaking or Added bumps the minor version and Fixed bumps the patch. From 1.0, Breaking is major, Added is minor, and Fixed is patch.
+2. Commit the version bump with the candidate's source before advancing `staging`.
+3. [Install the published staging candidate](staging.md#go-to-staging) and review it.
+4. Open the promotion PR from `staging` into `main`, with the release notes of the PRs it brings in as its description.
+5. Merge after review. The guarded workflow checks the staged tree and publication, runs the public checks, and builds the production bundle. Protected signing and publication approvals still apply.
+
+### What a Release Says
+
+A staging release lists the PRs merged since the one before it, as GitHub generates them. A production release says how to install it and which commit it was built from.
 
 ### The bump
 
@@ -66,16 +59,16 @@ Every package inherits the workspace version.
 
 ### `set-version.sh`
 
-From the workspace's root, `scripts/release/set-version.sh . <version>`
+From the workspace's root, `scripts/release/set-version.sh . <version> web`
 changes it and updates the one lockfile's workspace entries offline. Fetch
 dependencies first if they are not cached. Each further workspace named
-after the version takes the same version and updates its own lockfile, since
-`lnk` embeds another workspace's component only at its own version.
+after the version, such as `web`, takes the same version and updates its
+own lockfile. `lnk` embeds another workspace's component only at its own
+version. Setting an npm workspace's version needs `jq`.
 
 ### A hotfix
 
-A **hotfix** is an ordinary PR into `main` with a patch bump and a Release
-note under Fixed, so its merge publishes the fix.
+A **hotfix** follows the same staging and promotion path with a patch bump and a release note under Fixed. Review the installed staging candidate before promoting the fix into `main`.
 
 ## What a release publishes
 
@@ -83,7 +76,7 @@ A release publishes `lnk` with its modules, and signs it.
 
 ### `checks.yml`
 
-Runs formatting, Clippy, tests, ShellCheck and binary builds on Linux for PRs into `main`, pushes to `main` and calls from `release.yml`.
+Runs formatting, Clippy, tests, ShellCheck and binary builds on Linux for PRs into `staging` or `main`, pushes to `main`, and calls from `release.yml`.
 Additional jobs check the sandbox on the release's supported Linux architectures and libc.
 `website.yml` independently lints, tests and builds documentation/site changes on PRs.
 `dependencies.yml` reads dependency evidence when requested, and
@@ -110,9 +103,17 @@ and bring in with [`lnk archive import`](../../../../modules/tooling/archive/doc
 the bundle packs each folder of `agents/readymade/` with
 [`lnk archive export --from`](../../../../modules/tooling/archive/docs/tooling/archive/README.md#export), using its own Linux `lnk`
 and modules, before the seal. Each archive is listed in the signed
-`SHA256SUMS` like every program. `publish` attaches the agents, with
-`SHA256SUMS` and its signature, to the agents' release, and everything
-else to Link's.
+`SHA256SUMS` like every program.
+
+#### What the Agents' Release Holds
+
+`publish` attaches the agents, with `SHA256SUMS`, both its signatures,
+and `VERSION`, to the agents' release, and everything else to Link's. The
+agents' release comes first. Running a failed `publish` again finishes
+it: a release that's out with this bundle's `SHA256SUMS` is left alone,
+and a draft, which a cut-off upload leaves, is made again. When either
+release came from another build, `publish` stops before it changes
+anything and names the command that deletes that release.
 
 ### Its modules
 
@@ -135,8 +136,9 @@ without one, and it refuses to build such a program where there is no
 What Link knows of each model (its window, longest answer and prices)
 is `modules/agents/model/contract/src/models/link.toml`, and a release
 ships the file as committed. The by-hand `models.yml` refreshes it with
-OpenRouter's current figures and opens a pull request into `dev` with
-the change, which a maintainer reviews and merges like any other. A pull
+OpenRouter's current figures in a job that can only read, and a second
+job, which builds nothing, opens a pull request into `dev` with the
+change, which a maintainer reviews and merges like any other. A pull
 request opened with a workflow's own token starts no other workflow, so
 its checks run once a maintainer pushes to it or re-runs them.
 
@@ -184,7 +186,8 @@ be built until the line is committed.
 `bundle.yml` builds each target on a runner of its own, as `lnk bundle
 create link --target <target>` does without the signer's secret: every
 program, packed in its archive, its `lnk` compiled to trust Link's
-signer, unsigned. Built for the runner's own machine, its
+signer, unsigned. A target Link doesn't build, or none, ends the run
+before anything is built. Built for the runner's own machine, its
 programs must run, say the bundle's version, and `lnk` say it's the
 build it was made as.
 
@@ -224,102 +227,15 @@ source. `lnk` and source-built programs also trust the ML-DSA-65 line in
 signature alone, since no tool a machine has before Local Link checks
 ML-DSA-65.
 
-## A staging build
-
-A staging build is a release in every way but its signer, so what
-fetches a release (`install.sh`, `lnk upgrade`, `lnk mod add`) is
-checked before the release. It's the [`staging` bundle](../../../../modules/tooling/bundle/docs/tooling/bundle/README.md#staging),
-built from a commit by `lnk bundle` on your machine or a cloud session,
-or by `bundle.yml` with `bundle=staging` and `signer=staging`, and
-published to a bucket of your own laid out as a release.
-
-### Its key
-
-It's signed by the staging signer, whose public line is in
-`scripts/release/staging-signers`. `lnk --version` says on its second line
-when it's a staging build, and its `install.sh` trusts both signers. A
-release's binary holds none of the staging signer's bytes.
-
-### `LNK_BUILD`
-
-A build's stage, `LNK_BUILD` says as it's compiled, read once
-(`link_core::Build`), and `lnk bundle create --build` sets it: [`dev`](#a-dev-build), `staging` or `prod`, or unset for a
-build from source; any other value, `release` among them, doesn't
-compile. A release is the `prod` build compiled with Link's signer.
-
-### What a build from source records
-
-A build from source also records the
-checkout it was built from (`link_core::CHECKOUT`, from
-Cargo's `CARGO_MANIFEST_DIR`), where `lnk mod add` builds its
-modules, and each program the commit it was built from, so programs
-built apart are refused by name. A released build records neither.
-
-### Which keys it trusts
-
-Which signers `lnk` trusts follows from it
-(`release::TRUSTED_SIGNERS`): a staging build trusts Link's signer and
-the staging signer, so it installs staging builds and releases; a
-production build, as every release, exactly the signer it was compiled
-with (`LNK_PROD_SIGNER`), so a release never installs a staging build;
-a build from source, Link's signer alone.
-
-### What `release.rs` checks of it
-
-That no workflow sets a build kind or names the staging signer's file,
-that the staging signer isn't Link's, and that a staging build installs with its own
-`install.sh` and is refused by a release's.
-
-### Its version
-
-Its own: the release's it comes before, then `-staging.` and its
-commit's build ID, the commit's time in UTC to the minute, then `g` and
-the start of its hash (`0.0.1-staging.202610131900.g1a2b3c4d5e6f`).
-So the version names its commit, every machine that builds one commit gives it one version, a later
-commit's is newer than an earlier one's, and the release is newer than
-both, as `lnk upgrade` and a move's upgrade on a box order them.
-
-## Install a staging build
-
-`lnk bundle create staging` keeps the bundle in
-`~/.lnk/data/bundles/staging/<version>/`, and a plain copy puts it in a
-bucket, such as `aws s3 cp --recursive` of that folder to
-`s3://my-builds/staging/<version>`.
-
-### Install From a Private Bucket
-
-On a machine without Link, copy the release's `download/v<version>`
-folder from the bucket into `~/.cache/lnk-staging/<version>/download/`
-first, then run its own `install.sh` from there, with `LNK_RELEASES_URL`
-set to `file://` and that copy's folder, and `LNK_VERSION` to the
-version. Where Link is installed, set `LNK_RELEASES_URL` to
-`s3://my-builds/staging/<version>` and upgrade to the version.
-
-```sh
-lnk upgrade <version>
-```
-
-### On Google Cloud
-
-The copies are `gcloud storage cp --recursive`, the second into
-`~/.cache/lnk-staging/<version>/download/`. The copied `install.sh` checks
-the signature on `SHA256SUMS` with the keys sealed into it, and each
-archive against the signed sums, as from anywhere.
-
-### From a public address
-
-`curl -fsSL <url>/download/v<version>/install.sh |
-LNK_RELEASES_URL=<url> LNK_VERSION=<version> sh`, checked the same way.
-
 ## A dev build
 
-A dev build is a staging build whose second signer is yours, not the
+A dev build is a [staging build](staging.md) whose second signer is yours, not the
 staging signer: for testing your own commit on boxes without Link's
 signers or a staging build.
 
 ### Why boxes need one
 
-[`lnk box create`](../../../../modules/compute/box/docs/services/boxes/guide.md#create-a-box) installs `lnk` on the box from the releases this
+[`lnk box create`](../../../../modules/compute/box/docs/services/boxes/README.md#create-a-box) installs `lnk` on the box from the releases this
 machine's `lnk` reads, so a build from source, which has no published
 release, can't install that source build on a box directly. A dev bundle
 provides the signed programs from a local folder or a bucket of your

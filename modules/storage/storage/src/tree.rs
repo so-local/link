@@ -4,6 +4,8 @@
 
 use std::collections::BTreeMap;
 
+use link_format::clean;
+
 use crate::files::human;
 use crate::ops::{Here, Mark, Row};
 
@@ -181,9 +183,10 @@ pub fn render(
     let mut out = String::new();
     let marks = |marks: &[Mark]| marks.iter().map(|m| m.symbol()).collect::<String>();
     out += &format!(
-        "[{} {:>8}]  {label}{}\n",
+        "[{} {:>8}]  {}{}\n",
         marks(&total.marks),
         human(total.size),
+        clean(label),
         total.note()
     );
     draw(&root, "", 1, depth, dirs_only, &mut out);
@@ -206,7 +209,7 @@ pub fn render(
     if !clouds.is_empty() {
         out += &format!(
             "One mark per cloud ({}): ✓ checked  A checked, archive tier  ? not checked (seen by tree --refresh)  ≠ differs  ✗ missing\n",
-            clouds.join(", ")
+            clean(&clouds.join(", "))
         );
     }
     out
@@ -229,6 +232,7 @@ fn draw(
         .filter(|(_, e)| !dirs_only || matches!(e, Entry::Dir(_)))
         .collect();
     for (i, (name, entry)) in shown.iter().enumerate() {
+        let name = clean(name);
         let last = i + 1 == shown.len();
         let branch = if last { "└── " } else { "├── " };
         let marks =
@@ -311,6 +315,32 @@ mod tests {
 One mark per cloud (aws, gcp): ✓ checked  A checked, archive tier  ? not checked (seen by tree --refresh)  ≠ differs  ✗ missing
 ";
         assert_eq!(text, expected);
+    }
+
+    /// A file is named by anyone with a cloud's keys, or whatever wrote it
+    /// here: no name moves the cursor, turns the line around or draws a
+    /// line of its own.
+    #[test]
+    fn names_are_drawn_cleaned() {
+        let mut rows = rows();
+        for row in &mut rows {
+            row.path = row
+                .path
+                .replace("photos", "pho\x1b]0;x\x07tos")
+                .replace("notes.txt", "no\u{9b}2J\u{202e}tes\n└──.txt");
+        }
+        let clouds = ["a\x1b[2Jws".to_string(), "gcp".to_string()];
+        let text = render(&rows, &clouds, "Dri\u{202e}ve", "", None, false);
+        assert!(
+            !text.contains(['\x1b', '\x07', '\u{9b}', '\u{202e}']),
+            "{text:?}"
+        );
+        assert!(
+            text.contains("pho]0;xtos/") && text.contains("Drive"),
+            "{text}"
+        );
+        assert_eq!(text.matches("no2Jtes").count(), 1);
+        assert_eq!(text.lines().count(), 11, "{text}");
     }
 
     #[test]

@@ -173,6 +173,9 @@ fn a_shared_chat_is_written_into_the_spec_alone_and_taken_out_again() {
     let code = handed["code"].as_str().unwrap();
     assert_eq!(code.len(), 8, "{handed}");
     assert!(stderr.contains(&format!("@link-main {code}")), "{stderr}");
+    // And told, before the code is used, what whoever is there can learn.
+    let told = stderr.split_whitespace().collect::<Vec<_>>().join(" ");
+    assert!(told.contains("learn what it remembers about you"), "{told}");
     assert_eq!(handed["wait_secs"], 600);
     assert_eq!(handed["settings"]["allowed_users"][0], "U0DANA");
     let shared: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
@@ -314,4 +317,74 @@ fn a_linked_spec_is_refused() {
     assert!(!world.lnk(&["share", "add", "slack"]).status.success());
     assert_eq!(std::fs::read_to_string(&elsewhere).unwrap(), SPEC);
     assert!(world.spec_path().is_symlink());
+}
+
+/// The schedules someone made in a shared chat end with the share, and it
+/// says how many: the owner's there stay, and so does every other chat's.
+#[test]
+fn ending_a_share_ends_what_its_members_scheduled() {
+    use link_store_contract::store::{Agent, Job, Place, Store, file::Folder};
+    let world = World::new("scheduled", &adapter(true, ""), SLACK);
+    let scheduler = link_test_kit::programs().join("lnk-scheduler-tool");
+    link_test_kit::programs::require(&scheduler, link_test_kit::programs::BUILD);
+    link_test_kit::copy_program(&scheduler, &world.bin.join("lnk-scheduler-tool")).unwrap();
+    ok(&world.lnk(&["share", "add", "slack"]));
+    let state = world.home.join(".lnk/data/agents/main/schedule");
+    let agent = Agent {
+        id: "scheduler".into(),
+        owner: "scheduler@local".into(),
+    };
+    let store = Folder::at(&state, &state, &agent.id).unwrap();
+    for (id, thread, standing) in [
+        ("aaaaaaaaaaa1", "slack:C0TEAM", "member"),
+        ("aaaaaaaaaaa2", "slack:C0TEAM.1712.5", "member"),
+        ("aaaaaaaaaaa3", "slack:C0TEAM", "owner"),
+        ("aaaaaaaaaaa4", "slack:C0TEAMS", "member"),
+    ] {
+        let spec = serde_json::json!({
+            "retained": false, "id": id, "kind": "schedule", "thread": thread,
+            "text": "Say hello.", "answer": "chat", "due": 4_000_000_000_u64,
+            "cron": "0 9 * * *", "created": 1, "standing": standing,
+        });
+        let job = Job {
+            id: id.into(),
+            spec,
+            due: 4_000_000_000,
+        };
+        store.job_put(&agent, Place::Waiting, &job).unwrap();
+    }
+    let (said, _) = ok(&world.lnk(&["share", "remove", "#team", "--connection", "slack"]));
+    let mut left: Vec<String> = store
+        .job_list(&agent, Place::Waiting)
+        .unwrap()
+        .into_iter()
+        .map(|job| job.id)
+        .collect();
+    left.sort();
+    assert_eq!(left, ["aaaaaaaaaaa3", "aaaaaaaaaaa4"], "{said}");
+    assert!(said.contains("2 jobs"), "{said}");
+
+    // One left by an end that was cut off goes as it's asked again.
+    let spec = serde_json::json!({
+        "retained": false, "id": "aaaaaaaaaaa5", "kind": "task", "thread": "task-aaaaaaaaaaa5",
+        "text": "Look into it.", "answer": {"thread": "slack:C0TEAM"},
+        "origin": "slack:C0TEAM", "due": 4_000_000_000_u64, "created": 1, "standing": "member",
+    });
+    let job = Job {
+        id: "aaaaaaaaaaa5".into(),
+        spec,
+        due: 4_000_000_000,
+    };
+    store.job_put(&agent, Place::Waiting, &job).unwrap();
+    let again = ["share", "remove", "C0TEAM", "--connection", "slack"];
+    let (said, _) = ok(&world.lnk(&again));
+    assert!(said.contains("1 job"), "{said}");
+    assert!(
+        store
+            .job_get(&agent, Place::Waiting, &job.id)
+            .unwrap()
+            .is_none()
+    );
+    let nothing = refused(&world.lnk(&again));
+    assert!(nothing.contains("isn't shared"), "{nothing}");
 }

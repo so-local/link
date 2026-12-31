@@ -8,7 +8,7 @@ lnk agent show
 
 ## `start` offers no local models
 
-[Pick your modules](../../../../../../../docs/more/modules/install.md#pick-your-modules), then [install a model](../../../../../model/docs/agents/models/README.md#install), or start your runtime,
+[Pick your modules](../../../../../../../docs/more/modules/install.md#pick-your-modules), then [install a model](../../../../../model/docs/agents/models/README.md#run-a-model-on-your-computer), or start your runtime,
 so a model runs on this computer for `start` to offer.
 
 ```sh
@@ -30,9 +30,7 @@ if exactly one was added. Otherwise it refuses and names the runtimes.
 
 [`lnk agent model list`](../../../../../model/docs/agents/models/more/api.md#inspect-the-grant) reaches an agent's models through the model it
 thinks with. An agent imported from an archive has none until its first
-start or `lnk agent model set` chooses one. An agent on its machine's
-network as it is (`[network] mode = "host"`) has no proxy of its own, so
-`model list` says so instead.
+start or `lnk agent model set` chooses one.
 
 ```sh
 lnk agent model set <model>
@@ -51,7 +49,7 @@ keys in the harness (`lnk agent secret agent`).
 ## "no model named ... runs on this machine"
 
 A name after `local/` goes only to this computer. Name a model
-[`lnk model list`](../../../../../model/docs/agents/models/README.md#list) shows, or install it with [`lnk model install`](../../../../../model/docs/agents/models/README.md#install). A refused model selection leaves no new agent,
+[`lnk model list`](../../../../../model/docs/agents/models/README.md#list) shows, or install it with [`lnk model install`](../../../../../model/docs/agents/models/README.md#run-a-model-on-your-computer). A refused model selection leaves no new agent,
 including when `start` names a specification or `create` names a new agent.
 Choose a served model and run the command again.
 

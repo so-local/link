@@ -36,7 +36,7 @@ fn the_copy_counts_its_files_as_they_pass() {
 #[test]
 fn the_machine_an_agent_left_is_said_in_plain_words() {
     use link_format::Span;
-    let done = super::left_done("starter");
+    let done = super::leaving::left_done("starter");
     let said = done.success.expect("a success").done;
     let values: Vec<&Span> = said
         .spans()

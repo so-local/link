@@ -473,16 +473,18 @@ mod tests {
     use clap::{ArgAction, value_parser};
 
     fn fixture() -> Vec<Command> {
+        // The short names a person may type for `test`, `run` and `--port`.
+        let (test, run, port) = ("try", "execute", "listen");
         let mut program = Command::new("lnk").subcommand(
-            Command::new("test").alias("try").subcommand(
+            Command::new("test").alias(test).subcommand(
                 Command::new("run")
-                    .alias("execute")
+                    .alias(run)
                     .arg(Arg::new("target").required(true))
                     .arg(
                         Arg::new("port")
                             .long("port")
                             .short('p')
-                            .alias("listen")
+                            .alias(port)
                             .short_alias('P')
                             .value_parser(value_parser!(u16).range(1..)),
                     )

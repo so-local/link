@@ -116,7 +116,6 @@ fn its_agents_md_names_its_team_and_teammates() {
     let text = std::fs::read_to_string(folder.join("AGENTS.md")).unwrap();
     for said in [
         "You're coder on team pair. Your teammates:\n- lead (agent iyb8n7ls34cg)\n",
-        "agent__send",
         "you may change `/home/me/Link/Teams/pair/shared/`",
         "Be brief.",
     ] {
@@ -189,4 +188,56 @@ fn node_is_unpacked_beside_where_it_goes() {
     // A rename across file systems fails (EXDEV), and the programs' folder
     // may be on another than the root.
     assert_eq!(node_aside().parent(), node_dir().parent());
+}
+
+/// Codex waits for a tool as long as Link does. Its settings hold only how
+/// long, for each tool a session is given: a call made without the
+/// session's own address reaches nothing, and none is in the file.
+#[test]
+fn a_tool_s_own_limit_ends_its_call() {
+    let mut settings = openai(None);
+    let address = "http://127.0.0.1:9/_link/mcp/";
+    settings.tools = [("gh".to_string(), format!("{address}gh"))].into();
+    settings.memory = Some(format!("{address}memory-main"));
+    let config = own_config(&settings).unwrap();
+    let servers = config["mcp_servers"].as_table().unwrap();
+    assert_eq!(servers.keys().collect::<Vec<_>>(), ["gh", "memory"]);
+    for server in servers.values() {
+        assert_eq!(server["url"].as_str(), Some("http://link.invalid/"));
+        assert_eq!(server["tool_timeout_sec"].as_integer(), Some(604_800));
+    }
+    assert!(!toml::to_string(&config).unwrap().contains(address));
+    assert!(
+        own_config(&openai(None)).unwrap()["mcp_servers"]
+            .as_table()
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// A login of its own reaches nothing past Link: its one model provider
+/// is Link's address, with a key of its own and no ask for a login.
+#[test]
+fn a_login_of_its_own_reaches_no_provider_past_link() {
+    assert!(contract().logins);
+    assert_eq!(logins(), harness::logins::Logins::default());
+    let settings = Settings {
+        model: harness::Model {
+            provider: "openai".into(),
+            base_url: Some("http://127.0.0.1:9/proxied".into()),
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let config = own_config(&settings).unwrap();
+    assert_eq!(config["model_provider"].as_str(), Some("link"));
+    let providers = config["model_providers"].as_table().unwrap();
+    assert_eq!(providers.len(), 1);
+    let link = &providers["link"];
+    assert_eq!(
+        link["base_url"].as_str(),
+        Some("http://127.0.0.1:9/proxied")
+    );
+    assert!(link["env_key"].is_str());
+    assert!(link.get("requires_openai_auth").is_none());
 }

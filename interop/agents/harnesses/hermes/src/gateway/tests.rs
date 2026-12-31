@@ -81,6 +81,8 @@ fn stopping_during_startup_interrupts_readiness_and_refuses_foreign_readiness() 
                     .and_then(|text| serde_json::from_slice::<serde_json::Value>(&text).ok())
             },
         );
+        // Told at once, though its start is under way.
+        assert!(!gateway.opened());
         gateway.stop().unwrap();
         assert!(
             starting.join().unwrap().is_err(),
@@ -102,5 +104,27 @@ fn native_gateway_startup_failure_stays_a_failure_and_is_reaped() {
     assert!(gateway.ensure().is_err());
     assert!(gateway.stop().is_err(), "native exit code was hidden");
     assert!(!home.join("closed").exists());
+    gateway.stop().unwrap();
+}
+
+#[test]
+fn a_gateway_killed_by_another_is_seen_to_have_ended_and_starts_again() {
+    if !link_test_kit::gate::program("python3", &["--version"]) {
+        return;
+    }
+    let (_home, gateway) = fixture("ready", None);
+    assert!(!gateway.running() && !gateway.opened());
+    gateway.ensure().unwrap();
+    assert!(gateway.opened());
+    assert!(gateway.running());
+    let pid = gateway.child.lock().unwrap().as_mut().unwrap().child().id();
+    // SAFETY: the unreaped fixture this test started holds the identity.
+    assert_eq!(unsafe { libc::kill(pid as i32, libc::SIGKILL) }, 0);
+    link_test_kit::eventually("the killed gateway's end", Duration::from_secs(10), || {
+        (!gateway.running()).then_some(())
+    });
+    assert!(gateway.opened(), "what it ran since may be work");
+    gateway.ensure().unwrap();
+    assert!(gateway.running());
     gateway.stop().unwrap();
 }

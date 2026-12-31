@@ -2,6 +2,8 @@ use super::jobs::{CLAIM_LAPSE, Moving, placed};
 use super::*;
 use crate::files::DirStore;
 
+mod blocks;
+
 /// Now, in seconds since 1970: a claim's time, as the tests set it.
 fn secs() -> u64 {
     std::time::SystemTime::now()
@@ -217,4 +219,141 @@ fn a_shift_that_died_after_placing_its_job_never_brings_it_back() {
     assert!(objects.jobs(Place::Waiting).unwrap().is_empty());
     assert!(objects.jobs(Place::Firing).unwrap().is_empty());
     assert!(objects.store.get(&firing).unwrap().is_none());
+}
+
+/// The numbers of conversation `t`'s events.
+fn seqs<S: Store>(objects: &Objects<S>) -> Vec<u64> {
+    let listing = objects.listing(&objects.store, "t").unwrap();
+    listing.entries.into_keys().collect()
+}
+
+/// A bucket whose removals fail after `left` of them.
+struct Stops {
+    store: DirStore,
+    left: std::sync::atomic::AtomicUsize,
+}
+
+impl Store for Stops {
+    fn get(&self, name: &str) -> anyhow::Result<Option<(Vec<u8>, Version)>> {
+        self.store.get(name)
+    }
+    fn put(&self, name: &str, data: &[u8], expect: &Expect) -> anyhow::Result<Version> {
+        self.store.put(name, data, expect)
+    }
+    fn delete(&self, name: &str, expect: &Expect) -> anyhow::Result<()> {
+        use std::sync::atomic::Ordering::SeqCst;
+        let left = self.left.load(SeqCst);
+        anyhow::ensure!(left > 0, "the network went away");
+        self.left.store(left - 1, SeqCst);
+        self.store.delete(name, expect)
+    }
+    fn list(&self, prefix: &str) -> anyhow::Result<Vec<crate::files::Object>> {
+        self.store.list(prefix)
+    }
+}
+
+/// A removal that stopped partway leaves the first events, never a gap an
+/// append would fill, and removing again finishes it.
+#[test]
+fn a_removal_that_stopped_leaves_no_gap_among_the_numbers() {
+    let dir = link_test_kit::TempDir::new("objects-stopped-removal");
+    let objects = Objects::new(
+        Stops {
+            store: DirStore::new(&dir.join("bucket")).unwrap(),
+            left: 2.into(),
+        },
+        agent(),
+    );
+    let event = |seq: u64| serde_json::json!({"seq": seq, "role": "user", "text": "hi"});
+    for seq in 1..=5 {
+        assert_eq!(objects.append("t", &event(seq)).unwrap(), Reply::Done);
+    }
+    let remove = Request::Remove {
+        agent: agent(),
+        thread: "t".into(),
+    };
+    assert!(objects.answer(&remove).is_err());
+    assert_eq!(seqs(&objects), [1, 2, 3]);
+    objects
+        .store
+        .left
+        .store(9, std::sync::atomic::Ordering::SeqCst);
+    objects.answer(&remove).unwrap();
+    assert!(seqs(&objects).is_empty());
+}
+
+/// Conversation `t` of `events` in a bucket in `dir`.
+fn conversation(dir: &link_test_kit::TempDir, events: &[u64]) -> Objects<DirStore> {
+    let objects = Objects::new(DirStore::new(&dir.join("bucket")).unwrap(), agent());
+    for seq in events {
+        let event = serde_json::json!({"seq": seq, "role": "user", "text": "hi"});
+        objects
+            .store
+            .put(
+                &objects.event("t", *seq),
+                &serde_json::to_vec(&event).unwrap(),
+                &Expect::Any,
+            )
+            .unwrap();
+    }
+    objects
+}
+
+/// Events with one missing among them are never read as if they were all,
+/// nor begun again at the first, and removing them works.
+#[test]
+fn a_gap_is_said_and_can_be_removed() {
+    let dir = link_test_kit::TempDir::new("objects-gap");
+    let objects = conversation(&dir, &[1, 2, 4]);
+    let said = format!("{:#}", objects.read("t", 1).unwrap_err());
+    assert!(said.contains("event 3"), "{said}");
+    assert_eq!(objects.read("t", 4).unwrap().len(), 1);
+    assert_eq!(objects.last("t").unwrap(), 4);
+    objects
+        .store
+        .delete(&objects.event("t", 1), &Expect::Any)
+        .unwrap();
+    let first = serde_json::json!({"seq": 1, "role": "user", "text": "hi"});
+    assert_eq!(
+        objects.append("t", &first).unwrap(),
+        Reply::Taken { last: 4 }
+    );
+    objects.remove("t").unwrap();
+    assert!(objects.threads().unwrap().is_empty());
+    assert_eq!(objects.append("t", &first).unwrap(), Reply::Done);
+}
+
+/// An event's object holding the next one too is refused by an append and
+/// a read, and neither says that the next one's number is free.
+#[test]
+fn an_object_of_two_events_is_refused() {
+    let dir = link_test_kit::TempDir::new("objects-lines");
+    let objects = conversation(&dir, &[1, 2]);
+    let two = b"{\"seq\":2,\"role\":\"user\"}\n{\"seq\":3,\"role\":\"user\"}";
+    objects
+        .store
+        .put(&objects.event("t", 2), two, &Expect::Any)
+        .unwrap();
+    let third = serde_json::json!({"seq": 3, "role": "user", "text": "hi"});
+    for refused in [
+        objects.append("t", &third).unwrap_err(),
+        objects.read("t", 1).unwrap_err(),
+    ] {
+        assert!(format!("{refused:#}").contains("event 2 is kept with others"));
+    }
+}
+
+/// A removal with more to do than its time allows says what's left, the
+/// first events, and the next goes on from there.
+#[test]
+fn a_removal_out_of_time_says_what_is_left() {
+    let dir = link_test_kit::TempDir::new("objects-long-removal");
+    let events: Vec<u64> = (1..=REMOVED_AT_ONCE as u64 + 80).collect();
+    let mut objects = conversation(&dir, &events);
+    objects.remove_within = Duration::ZERO;
+    let said = format!("{:#}", objects.remove("t").unwrap_err());
+    assert!(said.contains("400 of its events are left"), "{said}");
+    objects.remove_within = REMOVED_WITHIN;
+    objects.remove("t").unwrap();
+    assert!(objects.threads().unwrap().is_empty());
 }

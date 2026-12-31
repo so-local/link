@@ -5,8 +5,8 @@
 use crate::Team;
 use crate::harness::TeamFolders;
 
-/// Where a team is kept: its canonical file, its shared folder and the
-/// relay of its conversation. None of them moves with a member.
+/// Where a team is kept: its canonical file, its shared folder and its
+/// conversation. None of them moves with a member.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kept {
     /// On a machine, its folder under `~/Link/Teams/<team>/`.
@@ -38,16 +38,13 @@ pub enum Guarantee {
 }
 
 /// The ways from a destination away from where a team is kept back to
-/// it: the seam an authenticated folder path (the files bridge's route)
-/// and the team relay widen. Where a team is kept keeps every guarantee
-/// without them.
+/// its folder: the seam an authenticated folder path (the files bridge's
+/// route) widens. Where a team is kept keeps every guarantee without
+/// them. No way carries a team's conversation away from where it's kept.
 pub trait Paths {
     /// Whether a member at `to` reaches the folder of team `team` (its
     /// ID), kept at `kept`, through an authenticated folder path.
     fn folder(&self, team: &str, kept: Kept, to: Toward) -> bool;
-    /// Whether the conversation of team `team`, kept at `kept`, reaches a
-    /// member at `to` through its relay.
-    fn conversation(&self, team: &str, kept: Kept, to: Toward) -> bool;
 }
 
 /// Whether a member going `to` keeps every guarantee of any team, whatever
@@ -66,29 +63,21 @@ impl Paths for Direct {
     fn folder(&self, _: &str, _: Kept, _: Toward) -> bool {
         false
     }
-    fn conversation(&self, _: &str, _: Kept, _: Toward) -> bool {
-        false
-    }
 }
 
 /// The ways a host says it reaches its teams from a machine of the
 /// person's, team by team (each by its ID): the teams whose folder its
-/// folder service answers a member there, and those whose conversation
-/// its team relay carries there. A machine runs the files bridge and the
-/// runner that use them; another cloud that hosts agents runs neither,
-/// so neither reaches it.
+/// folder service answers a member there. A machine runs the files
+/// bridge that uses it; another cloud that hosts agents doesn't, so it
+/// never reaches one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ways {
     pub folder: std::collections::BTreeSet<String>,
-    pub conversation: std::collections::BTreeSet<String>,
 }
 
 impl Paths for Ways {
     fn folder(&self, team: &str, _: Kept, to: Toward) -> bool {
         to == Toward::Machine && self.folder.contains(team)
-    }
-    fn conversation(&self, team: &str, _: Kept, to: Toward) -> bool {
-        to == Toward::Machine && self.conversation.contains(team)
     }
 }
 
@@ -207,7 +196,9 @@ pub fn check<S, T>(
     if uses_folder && !home && !paths.folder(&team.id, kept, to) {
         return Ok(refuse(Guarantee::Folder));
     }
-    if !home && !paths.conversation(&team.id, kept, to) {
+    // The conversation stays where the team is kept, wherever it's kept,
+    // so a member goes alone only there.
+    if !home {
         return Ok(refuse(Guarantee::Conversation));
     }
     Ok(Verdict::Keeps(Stays {
@@ -268,17 +259,12 @@ mod tests {
         }
     }
 
-    /// A host's ways to team `r7` from a machine: its folder service, its
-    /// relay, or both.
-    fn ways(folder: bool, conversation: bool) -> Ways {
+    /// A host's ways to team `r7` from a machine: its folder service, or
+    /// none.
+    fn ways(folder: bool) -> Ways {
         let r7 = || std::collections::BTreeSet::from(["r7".to_string()]);
         Ways {
             folder: if folder { r7() } else { Default::default() },
-            conversation: if conversation {
-                r7()
-            } else {
-                Default::default()
-            },
         }
     }
 
@@ -342,7 +328,7 @@ mod tests {
             WRITER,
             None,
             Toward::Machine,
-            &ways(false, true),
+            &ways(false),
         ));
         assert_eq!(hosted.lost, Guarantee::Folder);
         // No folder grant: its conversation is still the team's.
@@ -360,48 +346,33 @@ mod tests {
                 .ends_with("lnk agent team move research@<cloud> --here"),
             "{talk}"
         );
-        // A host without a relay keeps the folder alone; one with a relay
-        // and no folder service, the conversation alone.
-        let no_relay = refused(verdict(
+        // A host's folder service keeps the folder, and its conversation
+        // stays where the team is kept: a machine is refused for it, as
+        // for a team kept on a machine, and so is another cloud.
+        let reached = refused(verdict(
             &team,
             WRITER,
             Some(&drafts()),
             Toward::Machine,
-            &ways(true, false),
+            &ways(true),
         ));
-        assert_eq!(no_relay.lost, Guarantee::Conversation);
+        assert_eq!(reached.lost, Guarantee::Conversation);
         let no_folder = refused(verdict(
             &team,
             WRITER,
             Some(&drafts()),
             Toward::Machine,
-            &ways(false, true),
+            &ways(false),
         ));
         assert_eq!(no_folder.lost, Guarantee::Folder);
-        // Its ways reach a machine, never another cloud's runner, and
-        // only the teams they name.
         let elsewhere = refused(verdict(
             &team,
             WRITER,
-            Some(&none),
+            Some(&drafts()),
             Toward::Hosted,
-            &ways(true, true),
+            &ways(true),
         ));
-        assert_eq!(elsewhere.lost, Guarantee::Conversation);
-        let other = Team {
-            id: "q8".into(),
-            ..team.clone()
-        };
-        assert!(matches!(
-            verdict(
-                &other,
-                WRITER,
-                Some(&none),
-                Toward::Machine,
-                &ways(true, true)
-            ),
-            Verdict::Refuses(_)
-        ));
+        assert_eq!(elsewhere.lost, Guarantee::Folder);
         // Not a member: no verdict at all.
         assert!(
             check(
@@ -457,40 +428,6 @@ mod tests {
         assert!(scout.lead, "the lead stays the lead");
         assert_eq!(scout.folders, drafts());
         assert_eq!(scout.role, team.role().unwrap());
-        // Through a host's folder service and relay, a machine keeps it:
-        // the lead too, with the role of the roster as it is now, and the
-        // grant its sandbox vouches for.
-        let smaller = Team {
-            members: team
-                .members
-                .clone()
-                .into_iter()
-                .filter(|(name, _)| name != "writer")
-                .collect(),
-            ..team.clone()
-        };
-        let away = kept(verdict(
-            &smaller,
-            SCOUT,
-            Some(&drafts()),
-            Toward::Machine,
-            &ways(true, true),
-        ));
-        assert!(away.lead);
-        assert_eq!(away.folders, drafts());
-        let role = toml::to_string(&away.role).unwrap();
-        assert!(!role.contains(WRITER), "{role}");
-        assert!(role.contains(SCOUT) && role.contains(CHECKER), "{role}");
-        // No folder grant: the relay alone keeps it.
-        let none = TeamFolders::default();
-        let talking = kept(verdict(
-            &team,
-            WRITER,
-            Some(&none),
-            Toward::Machine,
-            &ways(false, true),
-        ));
-        assert_eq!(talking.folders, none);
         // An outside member's grant is its roster entry's, never what the
         // asker says of it.
         let whole = TeamFolders {

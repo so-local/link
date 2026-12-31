@@ -109,11 +109,11 @@ pub fn risk_name(args: &impl Risked) -> Result<(), String> {
     }
 }
 
-/// `--have` asks what this machine holds of one agent, named by
+/// `--have` and `--over` ask and say something of one agent, named by
 /// `--agent-id`.
 pub fn receive(args: &AgentReceiveArgs) -> Result<(), String> {
-    match args.have && args.agent_id.is_none() {
-        true => Err("--have needs --agent-id <agent id>".into()),
+    match (args.have || args.over.is_some()) && args.agent_id.is_none() {
+        true => Err("--have and --over need --agent-id <agent id>".into()),
         false => Ok(()),
     }
 }
@@ -126,18 +126,24 @@ pub fn skill_add(args: &SkillAddArgs) -> Result<(), String> {
     }
 }
 
-/// `--reply`, `--draft` and `--submit` answer the question its code names.
+/// `--reply` answers the question its code names.
 pub fn questions(args: &QuestionListArgs) -> Result<(), String> {
-    let answers = args.reply.is_some() || args.draft.is_some() || args.submit.is_some();
-    match answers && args.code.is_none() {
-        true => Err("--reply, --draft and --submit answer a question: give its code".into()),
+    match args.reply.is_some() && args.code.is_none() {
+        true => Err("--reply answers a question: give its code".into()),
         false => Ok(()),
     }
 }
 
-/// A model is named as one: a provider and its model, or an alias.
+/// A model is named as one: an ID, a role, or one word an agent's
+/// `[model.aliases]` may name, which the agent reads its ID through.
 pub fn model_route(args: &crate::cli::ModelSetArgs) -> Result<(), String> {
-    link_model_contract::selection::routed(&args.model).map(|_| ())
+    let word = args.model.trim();
+    let alias = !word.is_empty() && !word.contains(['/', ' ', '\t']);
+    match link_model_contract::selection::routed(word) {
+        Ok(_) => Ok(()),
+        Err(_) if alias => Ok(()),
+        Err(why) => Err(why),
+    }
 }
 
 /// A command on a team another account keeps, which it names.

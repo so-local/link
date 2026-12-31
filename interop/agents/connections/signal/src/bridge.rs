@@ -22,9 +22,10 @@
 //! bridge ([`connection::send_through`]), which sends it through `signal-cli`.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::HashMap,
     path::Path,
     process::{Command, Stdio},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -37,15 +38,31 @@ use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncWriteExt, BufReader},
     process::ChildStdin,
-    sync::{Mutex, mpsc, oneshot},
+    sync::{Mutex, oneshot},
 };
+
+use crate::kept::{Attachments, Kept};
 
 /// How often "typing" is sent while an answer is written: Signal shows
 /// it for 15 seconds.
 const TYPING: Duration = Duration::from_secs(10);
 
+/// The longest an answer waits for `signal-cli` to run again: it's started
+/// at most a minute after it stopped.
+const RESTARTED: Duration = Duration::from_secs(75);
+
 /// The longest wait for `signal-cli` to answer a request.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// The bytes a second a file's upload is waited for at, beyond
+/// [`REPLY_TIMEOUT`]: `signal-cli` answers once it's up, and says nothing
+/// of it before.
+const SLOWEST_UPLOAD: u64 = 64 << 10;
+
+/// What `signal-cli` is told not to download, which the bridge never
+/// reads: whoever sent it. A message's attachments it can't leave to the
+/// bridge: they're deleted instead ([`crate::kept`]).
+const IGNORED: [&str; 3] = ["--ignore-stories", "--ignore-avatars", "--ignore-stickers"];
 
 /// The variable naming a `signal-cli` of the user's own (or a test's)
 /// to run instead of the one Link installs.
@@ -129,21 +146,36 @@ pub async fn send(
 ) -> anyhow::Result<connection::SentMessages> {
     let settings = settings(&bridge)?;
     anyhow::ensure!(
-        may_send(&settings, &bridge, &chat),
+        may_send(&settings, &bridge, &chat)?,
         "Signal chat {chat} isn't an allowed number's own, nor a group they talk to the agent \
          in: not sending there"
     );
-    connection::send_through(&bridge.state, &bridge.binding(), &chat, &text).await?;
+    if text.is_empty() {
+        // Asked only whether it would.
+        return Ok(connection::SentMessages::default());
+    }
+    connection::send_through(&bridge.state, &bridge.binding(), &chat, &text, None).await?;
+    Ok(connection::SentMessages::default())
+}
+
+/// Sends the file at `path` to `chat`, which [`send`] said it would.
+pub async fn send_file(
+    bridge: Bridge,
+    chat: String,
+    path: std::path::PathBuf,
+) -> anyhow::Result<connection::SentMessages> {
+    let file = Some(path.as_path());
+    connection::send_through(&bridge.state, &bridge.binding(), &chat, "", file).await?;
     Ok(connection::SentMessages::default())
 }
 
 /// Whether `send` may send to `chat`: an allowed number's own chat, or a
 /// group they talked to the agent in.
-fn may_send(settings: &Signal, bridge: &Bridge, chat: &str) -> bool {
-    match chat.strip_prefix("g-") {
-        Some(_) => bridge.answers_groups() && connection::knows_group(&bridge.state, chat),
+fn may_send(settings: &Signal, bridge: &Bridge, chat: &str) -> anyhow::Result<bool> {
+    Ok(match chat.strip_prefix("g-") {
+        Some(_) => bridge.answers_groups() && connection::knows_group(&bridge.state, chat)?,
         None => settings.allowed_users.contains(&format!("+{chat}")),
-    }
+    })
 }
 
 /// Whom `signal-cli` sends to for `chat`, as its thread names it: a
@@ -186,32 +218,59 @@ pub async fn carry(bridge: Bridge) -> anyhow::Result<()> {
     let rpc = Rpc::default();
     // signal-cli is read while answers are written: one at a time and in
     // order in each thread, threads side by side.
-    let (queue, messages) = mpsc::unbounded_channel::<Message>();
-    let answering =
-        connection::per_thread_replying(messages, Message::thread, Message::text, |message| {
-            let (rpc, bridge) = (&rpc, &bridge);
-            async move { message.answer(rpc, bridge).await }
-        });
-    // What `send` hands it, sent in its chat.
-    let sends = async {
-        let sent = connection::take_sends(&bridge.state, bridge.sends_keys(), |chat, text| {
+    let attachments = Attachments::new(bridge.state.clone());
+    let (queue, messages) = connection::queue::<Received>(&bridge);
+    let answering = connection::per_thread(
+        messages,
+        |received| {
+            let (rpc, bridge, attachments) = (&rpc, &bridge, &attachments);
+            async move {
+                received
+                    .answer(rpc, bridge, attachments)
+                    .await
+                    .context("Signal")
+            }
+        },
+        |received, text| {
             let rpc = &rpc;
             async move {
-                let to =
-                    recipient(&chat).with_context(|| format!("{chat:?} isn't a Signal chat"))?;
-                if !rpc.say(&to, &text).await {
-                    bail!("signal-cli didn't send it");
-                }
-                Ok(())
+                rpc.answer(&received.message.to(), &text)
+                    .await
+                    .context("Signal")
             }
-        });
+        },
+    );
+    // What `send` hands it, sent in its chat.
+    let sends = async {
+        let sent =
+            connection::take_sends(&bridge.state, bridge.sends_keys(), |chat, text, file| {
+                let rpc = &rpc;
+                async move {
+                    let to = recipient(&chat)
+                        .with_context(|| format!("{chat:?} isn't a Signal chat"))?;
+                    match file {
+                        Some(file) => rpc.send_file(to, &file).await,
+                        None => rpc.say(&to, &text).await,
+                    }
+                }
+            });
         if let Err(err) = sent.await {
             link_connection_contract::warn(&format!("Signal: not taking what's sent: {err:#}"));
         }
         std::future::pending::<()>().await
     };
+    // Before any message is let go of: what's kept for the next bridge
+    // needs its files.
+    let staying = async {
+        if !connection::stopped().await.pausing {
+            attachments.stay();
+        }
+        std::future::pending::<()>().await
+    };
     tokio::select! {
-        () = listen(&bridge.state, &settings, &rpc, queue) => {}
+        biased;
+        () = staying => {}
+        () = listen(&attachments, &bridge.state, &settings, &rpc, queue) => {}
         () = answering => {}
         () = sends => {}
     }
@@ -223,12 +282,19 @@ pub async fn carry(bridge: Bridge) -> anyhow::Result<()> {
     clippy::disallowed_methods,
     reason = "backs off before starting signal-cli's connection again"
 )]
-async fn listen(state: &Path, settings: &Signal, rpc: &Rpc, queue: mpsc::UnboundedSender<Message>) {
-    let mut seen = Seen::default();
+async fn listen(
+    attachments: &Arc<Attachments>,
+    state: &Path,
+    settings: &Signal,
+    rpc: &Rpc,
+    queue: connection::Queue<Received>,
+) {
+    // Read back before `signal-cli` starts, so their files stay.
+    queue.restore(|received| read(attachments, received, settings));
     let mut wait = Duration::from_secs(1);
     loop {
         let started = Instant::now();
-        if let Err(err) = session(state, settings, rpc, &queue, &mut seen).await {
+        if let Err(err) = session(attachments, state, settings, rpc, &queue).await {
             link_connection_contract::warn(&format!(
                 "signal-cli: {err:#}; starting it again in {}s",
                 wait.as_secs()
@@ -245,44 +311,88 @@ async fn listen(state: &Path, settings: &Signal, rpc: &Rpc, queue: mpsc::Unbound
 
 /// One run of `signal-cli jsonRpc`, until it stops.
 async fn session(
+    attachments: &Arc<Attachments>,
     state: &Path,
     settings: &Signal,
     rpc: &Rpc,
-    queue: &mpsc::UnboundedSender<Message>,
-    seen: &mut Seen,
+    queue: &connection::Queue<Received>,
 ) -> anyhow::Result<()> {
     let mut command = tokio::process::Command::from(signal_cli(state, &settings.account)?);
     command
         .args(["-a", &settings.account, "jsonRpc"])
+        .args(IGNORED)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .kill_on_drop(true);
+    link_format::Reported::reported(
+        attachments.clear(),
+        "clear what signal-cli kept of an earlier run",
+    );
     let mut child = command.spawn().context("running signal-cli")?;
     let stdin = child.stdin.take().context("no stdin for signal-cli")?;
     let stdout = child.stdout.take().context("no stdout from signal-cli")?;
     rpc.open(stdin).await;
     let mut lines = BufReader::new(stdout).lines();
+    let mut spoke = false;
     while let Some(line) = lines.next_line().await.context("reading signal-cli")? {
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             continue;
         };
+        spoke = true;
         if value["method"] == "receive" {
-            if let Some(message) = owners(&value["params"]["envelope"], settings)
-                && seen.first((&message.from, message.timestamp))
-            {
-                let _ = queue.send(message);
+            if let Some(received) = read(attachments, &value["params"], settings) {
+                let id = format!("{} {}", received.message.from, received.message.timestamp);
+                queue.take(&id, &value["params"], received);
             }
         } else if value.get("id").is_some() {
             rpc.answered(value).await;
         }
     }
     let status = child.wait().await?;
+    if !spoke && status.code() == Some(1) && std::env::var_os(PROGRAM_ENV).is_some() {
+        bail!(
+            "the one {PROGRAM_ENV} names stopped at once ({status}); if it refused an option above, \
+             it's too old: signal-cli {} takes them all",
+            crate::native::VERSION
+        );
+    }
     bail!("it stopped ({status})")
+}
+
+/// The message `received` (a `receive`'s params) is, with the files kept of
+/// it: whatever comes of it, they go with it.
+fn read(attachments: &Arc<Attachments>, received: &Value, settings: &Signal) -> Option<Received> {
+    let kept = attachments.of(received);
+    let message = owners(&received["envelope"], settings)?;
+    Some(Received {
+        message,
+        kept: std::sync::Mutex::new(Some(kept)),
+    })
+}
+
+/// Whether `error`, `signal-cli`'s, is one that sending again won't end:
+/// what was asked can't be done (code -1: a group gone or left, a number
+/// not on Signal), or everyone's safety number changed and isn't trusted
+/// (-4). It says -1 too where it couldn't reach Signal for one person, and
+/// then says so of each.
+fn refused(error: &Value) -> bool {
+    let lasts = |result: &Value| {
+        matches!(
+            result["type"].as_str(),
+            Some("UNREGISTERED_FAILURE" | "IDENTITY_FAILURE")
+        )
+    };
+    let results = error["data"]["response"]["results"].as_array();
+    match error["code"].as_i64() {
+        Some(-4) => true,
+        Some(-1) => results.is_none_or(|results| results.iter().all(lasts)),
+        _ => false,
+    }
 }
 
 /// Requests to the running `signal-cli`, and the answers it owes.
 #[derive(Default)]
-struct Rpc(Mutex<Calls>);
+struct Rpc(Mutex<Calls>, tokio::sync::watch::Sender<bool>);
 
 #[derive(Default)]
 struct Calls {
@@ -294,13 +404,32 @@ struct Calls {
 impl Rpc {
     async fn open(&self, stdin: ChildStdin) {
         self.0.lock().await.stdin = Some(stdin);
+        self.1.send_replace(true);
     }
 
     /// Forgets the `signal-cli` that stopped: what it owed fails.
     async fn close(&self) {
+        self.1.send_replace(false);
         let mut calls = self.0.lock().await;
         calls.stdin = None;
         calls.waiting.clear();
+    }
+
+    /// Waits until `signal-cli` runs: one that stopped is started again
+    /// within a minute.
+    async fn running(&self) -> anyhow::Result<()> {
+        let mut runs = self.1.subscribe();
+        tokio::time::timeout(RESTARTED, runs.wait_for(|runs| *runs))
+            .await
+            .context("signal-cli isn't running")??;
+        Ok(())
+    }
+
+    /// Says the agent's `answer` to `to` ([`Rpc::say`]), once `signal-cli`
+    /// runs.
+    async fn answer(&self, to: &Value, answer: &str) -> anyhow::Result<()> {
+        self.running().await?;
+        self.say(to, answer).await
     }
 
     /// Hands `reply` to the request it answers.
@@ -308,78 +437,124 @@ impl Rpc {
         let Some(id) = reply["id"].as_u64() else {
             return;
         };
-        if let Some(waiting) = self.0.lock().await.waiting.remove(&id) {
-            let _ = waiting.send(reply);
+        if let Some(waiting) = self.0.lock().await.waiting.remove(&id)
+            && waiting.send(reply).is_err()
+        {
+            link_format::aside_failed("send to a listener", &"nothing is listening");
         }
+    }
+
+    /// Sends the file at `path` to `to`.
+    async fn send_file(&self, mut to: Value, path: &Path) -> anyhow::Result<()> {
+        let bytes = std::fs::metadata(path)
+            .context("reading the file to send")?
+            .len();
+        let within = REPLY_TIMEOUT + Duration::from_secs(bytes / SLOWEST_UPLOAD);
+        to["attachments"] = json!([path]);
+        let reply = self.asked("send", to).await?;
+        Self::result(reply, within)
+            .await
+            .map(drop)
+            .map_err(|err| match err.is::<tokio::time::error::Elapsed>() {
+                true => err.context("the file may still arrive: ask before sending it again"),
+                false => err,
+            })
     }
 
     /// Asks `method` with `params`; its result.
     async fn call(&self, method: &str, params: Value) -> anyhow::Result<Value> {
+        Self::result(self.asked(method, params).await?, REPLY_TIMEOUT).await
+    }
+
+    /// Writes the request for `method` with `params`, in its turn; where
+    /// its reply comes.
+    async fn asked(&self, method: &str, params: Value) -> anyhow::Result<oneshot::Receiver<Value>> {
         let (send, reply) = oneshot::channel();
-        {
-            let mut calls = self.0.lock().await;
-            calls.next += 1;
-            let id = calls.next;
-            let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
-            let stdin = calls.stdin.as_mut().context("signal-cli isn't running")?;
-            stdin
-                .write_all(format!("{request}\n").as_bytes())
-                .await
-                .context("writing to signal-cli")?;
-            stdin.flush().await?;
-            calls.waiting.insert(id, send);
-        }
-        let reply = tokio::time::timeout(REPLY_TIMEOUT, reply)
+        let mut calls = self.0.lock().await;
+        calls.next += 1;
+        let id = calls.next;
+        let request = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+        let stdin = calls.stdin.as_mut().context("signal-cli isn't running")?;
+        stdin
+            .write_all(format!("{request}\n").as_bytes())
+            .await
+            .context("writing to signal-cli")?;
+        stdin.flush().await?;
+        calls.waiting.insert(id, send);
+        Ok(reply)
+    }
+
+    /// The result `reply` holds, once it comes.
+    async fn result(reply: oneshot::Receiver<Value>, within: Duration) -> anyhow::Result<Value> {
+        let reply = tokio::time::timeout(within, reply)
             .await
             .context("signal-cli didn't answer")?
             .context("signal-cli stopped")?;
         if let Some(error) = reply.get("error") {
-            bail!(
-                "{}",
-                link_format::clean(error["message"].as_str().unwrap_or("failed"))
-            );
+            let why = link_format::clean(error["message"].as_str().unwrap_or("failed"));
+            if refused(error) {
+                return Err(anyhow::Error::from(connection::ReplyRefused).context(why));
+            }
+            bail!(why);
         }
         Ok(reply["result"].clone())
     }
 
     /// Says `text`, Markdown, to `to`: each of its messages sent in
-    /// turn, its formatting as Signal's styles; whether all were.
-    async fn say(&self, to: &Value, text: &str) -> bool {
-        for piece in crate::format::pieces(text) {
-            if !self.send(to, &piece).await {
-                return false;
-            }
+    /// turn, its formatting as Signal's styles, but for those that are
+    /// there already ([`connection::parts_sent`]). Ends at the first that
+    /// can't be sent.
+    async fn say(&self, to: &Value, text: &str) -> anyhow::Result<()> {
+        let pieces = crate::format::pieces(text);
+        for (i, piece) in pieces.iter().enumerate().skip(connection::parts_sent()) {
+            self.send(to, piece).await?;
+            connection::part_sent(i + 1, pieces.len());
         }
-        true
+        Ok(())
     }
 
     /// Sends `message` to `to` (`{"recipient": [...]}` or `{"groupId": ...}`),
-    /// trying again a few times; whether it was.
+    /// trying again a few times, unless it's refused
+    /// ([`connection::ReplyRefused`]).
     #[expect(
         clippy::disallowed_methods,
         reason = "backs off before sending again through signal-cli"
     )]
-    async fn send(&self, to: &Value, message: &rich::Styled) -> bool {
+    async fn send(&self, to: &Value, message: &rich::Styled) -> anyhow::Result<()> {
         let params = crate::format::with(to.clone(), message);
-        let mut wait = Duration::from_secs(1);
-        for _ in 0..3 {
-            match self.call("send", params.clone()).await {
-                Ok(_) => return true,
-                Err(err) => link_connection_contract::warn(&format!("signal-cli send: {err:#}")),
-            }
+        let mut sent = Ok(());
+        for wait in [0, 1, 2].map(Duration::from_secs) {
             tokio::time::sleep(wait).await;
-            wait *= 2;
+            match self.call("send", params.clone()).await {
+                Ok(_) => return Ok(()),
+                Err(err) if connection::reply_refused(&err) => return Err(err),
+                Err(err) => {
+                    link_connection_contract::warn(&format!("signal-cli send: {err:#}"));
+                    sent = Err(err);
+                }
+            }
         }
-        false
+        sent.context("signal-cli didn't send it")
     }
 
-    /// Shows `to` "typing", or stops it.
+    /// Shows `to` "typing", or stops it. The request is written before what
+    /// follows it, and only a hint, so its reply is waited for aside: one
+    /// that's slow or fails holds nothing.
     async fn typing(&self, to: &Value, stop: bool) {
         let mut params = to.clone();
         params["stop"] = stop.into();
-        let typing = self.call("sendTyping", params);
-        if let Ok(Err(err)) = tokio::time::timeout(Duration::from_secs(5), typing).await {
+        let failed = |err: anyhow::Error| {
             link_connection_contract::warn(&format!("signal-cli sendTyping: {err:#}"));
+        };
+        match self.asked("sendTyping", params).await {
+            Ok(reply) => {
+                tokio::spawn(async move {
+                    if let Err(err) = Self::result(reply, REPLY_TIMEOUT).await {
+                        failed(err);
+                    }
+                });
+            }
+            Err(err) => failed(err),
         }
     }
 }
@@ -465,22 +640,15 @@ fn owners(envelope: &Value, settings: &Signal) -> Option<Message> {
 }
 
 /// The attachments `data` holds, each by the id signal-cli keeps it
-/// under, in its account's `attachments/`; one whose id would name
-/// another file is left out.
+/// under ([`crate::kept`]); one whose id would name another file is left
+/// out.
 fn files(data: &serde_json::Map<String, Value>) -> Vec<connection::Held<String>> {
-    let id = |id: &str| {
-        !id.is_empty()
-            && !id.starts_with('.')
-            && id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
-    };
     data.get("attachments")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(|file| {
-            let at = file["id"].as_str().filter(|at| id(at))?;
+            let at = file["id"].as_str().filter(|at| crate::kept::is_file(at))?;
             Some(connection::Held {
                 media: file["contentType"].as_str().unwrap_or_default().to_string(),
                 name: file["filename"].as_str().map(str::to_string),
@@ -489,21 +657,6 @@ fn files(data: &serde_json::Map<String, Value>) -> Vec<connection::Held<String>>
             })
         })
         .collect()
-}
-
-/// The bytes of the attachment signal-cli keeps as `id` for the account
-/// in `state`.
-async fn attachment(state: &Path, id: &str) -> anyhow::Result<Vec<u8>> {
-    use tokio::io::AsyncReadExt;
-    let path = crate::native::data_in(state).join("attachments").join(id);
-    let file = tokio::fs::File::open(&path)
-        .await
-        .with_context(|| format!("opening {}", path.display()))?;
-    let mut bytes = Vec::new();
-    file.take(connection::PART_MAX + 1)
-        .read_to_end(&mut bytes)
-        .await?;
-    Ok(bytes)
 }
 
 /// `text` without the spans `mentions` mark (each its `start` and
@@ -539,27 +692,6 @@ fn without_mentions(text: &str, mentions: &[&Value]) -> String {
     String::from_utf16_lossy(&kept).trim().to_string()
 }
 
-/// The messages already carried, the latest 100: a message is carried
-/// once however often it comes.
-#[derive(Default)]
-struct Seen(VecDeque<(String, u64)>);
-
-impl Seen {
-    /// Whether the message `(from, timestamp)` names is new, remembering
-    /// it.
-    fn first(&mut self, (from, timestamp): (&str, u64)) -> bool {
-        let key = (from.to_string(), timestamp);
-        if self.0.contains(&key) {
-            return false;
-        }
-        self.0.push_back(key);
-        if self.0.len() > 100 {
-            self.0.pop_front();
-        }
-        true
-    }
-}
-
 /// The thread of messages with `number`: a thread takes no `+`.
 fn thread(number: &str) -> String {
     format!("signal:{}", number.trim_start_matches('+'))
@@ -588,6 +720,50 @@ fn group_thread(id: &str) -> Option<String> {
     (base64 && thread.len() <= 128).then_some(thread)
 }
 
+/// A message for the agent, and the files signal-cli kept of it, until
+/// they're read.
+struct Received {
+    message: Message,
+    kept: std::sync::Mutex<Option<Kept>>,
+}
+
+impl connection::Carried for Received {
+    fn thread(&self) -> String {
+        match &self.message.group {
+            Some(group) => group_thread(group).unwrap_or_default(),
+            None => thread(&self.message.from),
+        }
+    }
+
+    fn chat(&self) -> String {
+        let thread = connection::Carried::thread(self);
+        thread.trim_start_matches("signal:").to_string()
+    }
+
+    fn in_group(&self) -> bool {
+        self.message.group.is_some()
+    }
+
+    /// Only the owner's are carried.
+    fn member(&self) -> Option<&connection::ChatMember> {
+        None
+    }
+
+    fn text(&self) -> Option<&str> {
+        self.message.text.as_deref()
+    }
+
+    /// A question is answered here by its code alone.
+    fn replies(&self) -> Option<connection::Reply<'_>> {
+        None
+    }
+
+    /// When they sent it, which names it among their messages.
+    fn id(&self) -> Option<String> {
+        Some(self.message.timestamp.to_string())
+    }
+}
+
 impl Message {
     /// Where its answer goes: the group, or the sender.
     fn to(&self) -> Value {
@@ -596,268 +772,90 @@ impl Message {
             None => json!({"recipient": [self.from]}),
         }
     }
+}
 
-    /// Its thread: the group's, or the sender's.
-    /// Its text, if it has any.
-    fn text(&self) -> Option<&str> {
-        self.text.as_deref()
-    }
-
-    fn thread(&self) -> String {
-        match &self.group {
-            Some(group) => group_thread(group).unwrap_or_default(),
-            None => thread(&self.from),
-        }
-    }
-
-    async fn answer(&self, rpc: &Rpc, bridge: &Bridge) {
-        let to = self.to();
-        // Where an answer nobody waits for may go too.
-        if self.group.is_some()
-            && let Some(chat) = self.thread().strip_prefix("signal:")
-            && let Err(err) = connection::remember_group(&bridge.state, chat)
-        {
-            link_connection_contract::warn(&format!("Signal: keeping the group: {err:#}"));
-        }
-        let state = &bridge.state;
-        let held =
-            connection::holding(bridge, self.text.as_deref(), &self.files, |id| async move {
-                attachment(state, &id).await
-            });
-        let (text, parts) = match held.await {
-            connection::Holding::Ask { text, parts } => (text, parts),
+impl Received {
+    /// Answers it where it was said. Its files are gone once it's answered,
+    /// as the next bridge reads them if this one stops before.
+    async fn answer(
+        &self,
+        rpc: &Rpc,
+        bridge: &Bridge,
+        attachments: &Arc<Attachments>,
+    ) -> anyhow::Result<()> {
+        let to = self.message.to();
+        let held = connection::holding(bridge, self, &self.message.files, |id, into| {
+            let attachments = attachments.clone();
+            async move { tokio::task::spawn_blocking(move || attachments.read(&id, into)).await? }
+        })
+        .await;
+        let _files = self.kept.lock().unwrap_or_else(|e| e.into_inner()).take();
+        let (text, parts, left) = match held {
+            connection::Holding::Ask { text, parts, left } => (text, parts, left),
             connection::Holding::Answer(answer) => {
-                rpc.say(&to, &answer).await;
-                return;
+                return rpc.answer(&to, &answer).await;
+            }
+            connection::Holding::Unanswered => return Ok(()),
+        };
+        let told = async {
+            if let Some(left) = left
+                && let Err(err) = connection::aside(rpc.say(&to, left)).await
+            {
+                link_connection_contract::warn(&format!("Signal: {err:#}"));
             }
         };
+        let ((), answered) = tokio::join!(told, self.asked(rpc, bridge, &to, &text, &parts));
+        answered
+    }
+
+    /// Asks the agent `text` with `parts`, and sends `to` its answer.
+    async fn asked(
+        &self,
+        rpc: &Rpc,
+        bridge: &Bridge,
+        to: &Value,
+        text: &str,
+        parts: &[connection::Part],
+    ) -> anyhow::Result<()> {
+        let thread = connection::Carried::thread(self);
         let (progress, _) = tokio::sync::watch::channel(connection::Progress::default());
-        let thread = self.thread();
         // It waits for the harness to answer, which signal-cli, handing
         // over what came while it was off as soon as it starts, is often
         // ahead of.
-        let asking = connection::ask_holding(bridge, &thread, &text, &parts, None, &progress);
+        let asking = connection::ask_holding(bridge, &thread, text, parts, None, &progress);
         tokio::pin!(asking);
         let mut tick = tokio::time::interval(TYPING);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         let result = loop {
             tokio::select! {
                 result = &mut asking => break result,
-                _ = tick.tick() => rpc.typing(&to, false).await,
+                _ = tick.tick() => rpc.typing(to, false).await,
             }
         };
-        rpc.typing(&to, true).await;
-        // Joined a turn already running: its answer answers this too.
+        rpc.typing(to, true).await;
+        // Joined a turn already running, or was read with another message:
+        // the chat is shown one answer to both.
         let result = match result {
             // Nothing to mark it with on this connection.
-            Ok(connection::Asked::Steered) => return,
+            Ok(connection::Asked::Steered | connection::Asked::Along(_)) => return Ok(()),
             Ok(connection::Asked::Answer(answer)) => Ok(answer),
-            Err(err) => Err(err),
+            Err(err) => connection::answered_first(err, |err| {
+                connection::Carried::couldnt_answer(self, bridge, err)
+            }),
         };
         match result {
             Ok(answer) if answer.trim().is_empty() => {
-                rpc.say(&to, "(Your agent answered nothing.)").await;
+                rpc.answer(to, link_connection_contract::constants::ANSWERED_NOTHING)
+                    .await
             }
-            Ok(answer) => {
-                rpc.say(&to, &answer).await;
-            }
+            Ok(answer) => rpc.answer(to, &answer).await,
             Err(err) => {
-                rpc.say(
-                    &to,
-                    &link_connection_contract::couldnt_answer(&bridge.agent, &err),
-                )
-                .await;
+                rpc.answer(to, &connection::Carried::couldnt_answer(self, bridge, &err))
+                    .await
             }
         }
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The owner's direct chat, as `owner` says it for Link to ask on.
-    #[test]
-    fn the_owners_chat_is_said() {
-        let bridge = Bridge {
-            settings:
-                serde_json::json!({"account": "+15554445555", "allowed_users": ["+15556667777"]})
-                    .into(),
-            ..Bridge::default()
-        };
-        assert_eq!(owner(&bridge).unwrap(), ["15556667777"]);
-    }
-
-    const AGENT: &str = "+15557654321";
-    const OWNER: &str = "+15551234567";
-
-    fn settings() -> Signal {
-        Signal {
-            account: AGENT.into(),
-            allowed_users: vec![OWNER.into()],
-            program: None,
-        }
-    }
-
-    fn envelope(from: &str, data: Value) -> Value {
-        json!({"source": from, "sourceNumber": from, "sourceUuid": "a-b", "sourceDevice": 1,
-            "timestamp": 1700000000123u64, "dataMessage": data})
-    }
-
-    #[test]
-    fn only_the_owners_direct_text() {
-        let hello = json!({"timestamp": 1700000000123u64, "message": "Hello"});
-        assert_eq!(
-            owners(&envelope(OWNER, hello.clone()), &settings()),
-            Some(Message {
-                from: OWNER.into(),
-                timestamp: 1700000000123,
-                text: Some("Hello".into()),
-                files: vec![],
-                group: None,
-            })
-        );
-        // A stranger, and the agent's own number.
-        assert!(owners(&envelope("+15550000000", hello.clone()), &settings()).is_none());
-        assert!(owners(&envelope(AGENT, hello.clone()), &settings()).is_none());
-        // In a group.
-        let mut group = hello.clone();
-        group["groupInfo"] = json!({"groupId": "abc=", "type": "DELIVER"});
-        assert!(owners(&envelope(OWNER, group), &settings()).is_none());
-        // What the agent sent from another of its devices.
-        let sync = json!({"sourceNumber": AGENT, "timestamp": 1,
-            "syncMessage": {"sentMessage": {"destinationNumber": OWNER, "message": "Hi"}}});
-        assert!(owners(&sync, &settings()).is_none());
-        // A receipt, "typing", a reaction: no message.
-        let receipt = json!({"sourceNumber": OWNER, "timestamp": 1,
-            "receiptMessage": {"isRead": true}});
-        assert!(owners(&receipt, &settings()).is_none());
-        let reaction = json!({"timestamp": 1, "reaction": {"emoji": "👍"}});
-        assert!(owners(&envelope(OWNER, reaction), &settings()).is_none());
-        // A picture: carried by its id, without text; an id naming
-        // another file is left out.
-        let picture = json!({"timestamp": 1, "message": null,
-            "attachments": [{"contentType": "image/jpeg", "id": "a1b2.jpg", "size": 9},
-                {"contentType": "image/jpeg", "id": "../accounts.json"}]});
-        let Some(picture) = owners(&envelope(OWNER, picture), &settings()) else {
-            panic!("a picture wasn't carried");
-        };
-        assert_eq!(picture.text, None);
-        assert_eq!(
-            picture.files,
-            vec![connection::Held {
-                media: "image/jpeg".into(),
-                name: None,
-                size: Some(9),
-                at: "a1b2.jpg".into(),
-            }]
-        );
-        // A number hidden (only a uuid) is no one allowed.
-        let mut hidden = envelope(OWNER, hello);
-        hidden.as_object_mut().unwrap().remove("sourceNumber");
-        assert!(owners(&hidden, &settings()).is_none());
-        assert!(owners(&json!({}), &settings()).is_none());
-    }
-
-    #[test]
-    fn the_owners_mention_in_a_group_is_carried_without_it() {
-        let mention = |from: &str, mentioned: &str| {
-            let data = json!({"timestamp": 1700000000123u64, "message": "\u{fffc} hi",
-                "groupInfo": {"groupId": "Z3JvdXA=", "groupName": "Friends", "revision": 2,
-                    "type": "DELIVER"},
-                "mentions": [{"name": mentioned, "number": mentioned, "uuid": "c-d",
-                    "start": 0, "length": 1}]});
-            envelope(from, data)
-        };
-        assert_eq!(
-            owners(&mention(OWNER, AGENT), &settings()),
-            Some(Message {
-                from: OWNER.into(),
-                timestamp: 1700000000123,
-                text: Some("hi".into()),
-                files: vec![],
-                group: Some("Z3JvdXA=".into()),
-            })
-        );
-        // Nothing left once the mention is out: skipped.
-        let mut alone = mention(OWNER, AGENT);
-        alone["dataMessage"]["message"] = json!("\u{fffc} ");
-        assert!(owners(&alone, &settings()).is_none());
-        // Someone else mentioned, a stranger's mention, the agent's own.
-        assert!(owners(&mention(OWNER, "+15550000000"), &settings()).is_none());
-        assert!(owners(&mention("+15550000000", AGENT), &settings()).is_none());
-        assert!(owners(&mention(AGENT, AGENT), &settings()).is_none());
-        // A group with no id to answer in.
-        let mut nameless = mention(OWNER, AGENT);
-        nameless["dataMessage"]["groupInfo"]["groupId"] = json!("");
-        assert!(owners(&nameless, &settings()).is_none());
-    }
-
-    #[test]
-    fn only_the_agents_own_mentions_are_taken_out() {
-        let at = |start: u64, length: u64| json!({"start": start, "length": length});
-        let (first, last) = (at(0, 1), at(10, 1));
-        // Another's placeholder stays; an emoji is two units.
-        let text = "\u{fffc} ask \u{fffc} 😀\u{fffc}";
-        assert_eq!(without_mentions(text, &[&first, &last]), "ask \u{fffc} 😀");
-        // A span past the text: left as it is.
-        let past = at(40, 1);
-        assert_eq!(without_mentions(" \u{fffc} hi", &[&past]), "\u{fffc} hi");
-    }
-
-    #[test]
-    fn a_groups_thread_is_its_id_in_base64url() {
-        assert_eq!(
-            group_thread("AbC+d/e=").as_deref(),
-            Some("signal:g-AbC-d_e")
-        );
-        // A group's id is 32 bytes: 44 characters in base64.
-        let id = format!("{}=", "a+/".repeat(14) + "b");
-        let thread = group_thread(&id).unwrap();
-        assert_eq!(thread.len(), "signal:g-".len() + 43);
-        assert!(!thread.contains(['+', '/', '=']));
-        assert_eq!(group_thread(""), None);
-        assert_eq!(group_thread("../x"), None);
-        assert_eq!(group_thread(&"a".repeat(120)), None);
-    }
-
-    /// `send` sends only to an allowed number's chat, or a group an
-    /// allowed number talked to the agent in, as signal-cli names each.
-    #[test]
-    fn send_goes_only_to_the_owner_or_their_groups() {
-        let state = link_test_kit::TempDir::new("signal-send");
-        let bridge = Bridge {
-            state: state.to_path_buf(),
-            ..Default::default()
-        };
-        let group = group_thread("AbC+d/e=").unwrap();
-        let chat = group.strip_prefix("signal:").unwrap();
-        assert!(may_send(&settings(), &bridge, "15551234567"));
-        assert!(!may_send(&settings(), &bridge, "15550000000"));
-        assert!(!may_send(&settings(), &bridge, chat));
-        connection::remember_group(&state, chat).unwrap();
-        assert!(may_send(&settings(), &bridge, chat));
-        assert_eq!(recipient(chat), Some(json!({"groupId": "AbC+d/e="})));
-        assert_eq!(
-            recipient("15551234567"),
-            Some(json!({"recipient": [OWNER]}))
-        );
-        for bad in ["", "g-", "g-../x", "x"] {
-            assert_eq!(recipient(bad), None, "{bad}");
-        }
-    }
-
-    #[test]
-    fn a_message_is_carried_once() {
-        let mut seen = Seen::default();
-        assert!(seen.first((OWNER, 1)));
-        assert!(!seen.first((OWNER, 1)));
-        assert!(seen.first((OWNER, 2)));
-        assert!(seen.first(("+15550000000", 1)));
-    }
-
-    #[test]
-    fn a_thread_is_the_numbers_digits() {
-        assert_eq!(thread(OWNER), "signal:15551234567");
-    }
-}
+mod tests;

@@ -16,4 +16,4 @@
 
 ## Remove the Harness
 
-`lnk agent harness delete` removes the harness's home, including its native conversations and memory, and the traces `show` identifies. Shared grants stay while another agent here uses them. Review [removal behavior](../README.md#remove-a-harness) before you delete the selected harness.
+`lnk agent harness delete` removes the harness's home, including its native conversations and memory. It names the traces `show` identifies outside Link's folders and asks before it takes them, and `--yes` leaves them. Shared grants stay while another agent here uses them. Review [removal behavior](../README.md#remove-a-harness) before you delete the selected harness.

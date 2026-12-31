@@ -2,9 +2,9 @@
 
 > Cloud Machines and Storage in Your Accounts
 
-Connect your own clouds, then create boxes to run programs and buckets to
-keep files. Each task below builds on the one before, from your first
-account to your agent on a box.
+**Cloud holds your boxes and storage in your own cloud accounts.**
+Each task below builds on the one before, from your first account to your
+agent on a box.
 
 <!-- quickstart -->
 
@@ -100,7 +100,8 @@ lnk agent create work --on aws-1
 
 A secret stays on your computer and goes only where you grant it, never
 to a file just because the file names it. Keep a secret, then grant it
-to your agent wherever the agent runs.
+to your agent on the computer the agent runs on. For an agent on a box,
+run both commands there.
 [Secrets](../../modules/security/secret/docs/config/secrets/README.md)
 explains each grant.
 

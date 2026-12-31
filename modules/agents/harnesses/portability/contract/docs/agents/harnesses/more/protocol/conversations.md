@@ -39,25 +39,41 @@ chat export --format`.
 ## Typed Link conversations
 
 A harness's `contract` may additionally advertise `conversation_history`
-and `conversation_fork`, false unless present. The types are generated
+and `conversation_fork`, false unless present. `conversation_history`
+alone is enough for `conversation`, `conversations list`, and
+`conversations create`. `conversations move` needs `conversations`. The
+types are generated
 from [the shared remote schemas](../../../../../../../../../../packages/api/schemas/remote.yaml).
 
 - `lnk-<name> conversations list --json`: `RemoteConversations`, the
-  agent's `link:` threads and whether it can fork them.
-- `lnk-<name> conversation <thread> --json`: `RemoteConversation`, the
-  user and assistant text with original sequence numbers and times.
-- `lnk-<name> conversations fork <thread> --before <seq>`:
-  `RemoteConversation` for a fresh thread, containing the immutable
-  events before that owner's message, with its tool restrictions.
+  agent's chats, each with its title or opening words, the latest
+  first.
+- `lnk-<name> conversations create [--title <title>] --json`:
+  `RemoteConversation`, a new chat, its ID minted, with no messages.
+- `lnk-<name> conversation <chat> --json`: `RemoteConversation`, the
+  user and assistant text, each message by its ID, with its time.
+- `lnk-<name> conversations fork <chat> --before <message>`:
+  `RemoteConversation` for a new chat, containing the immutable
+  events before that owner's message, each message under a new ID,
+  with its tool restrictions.
 
-[`lnk agent chat list --json`](../../../../../../../../agent/docs/agents/harnesses/use/README.md#conversations-that-diverged), `lnk agent chat show <thread>
+[`lnk agent chat list --json`](../../../../../../../../agent/docs/agents/chat/README.md#chats-and-messages), `lnk agent chat show <thread>
 --json` and `lnk agent chat fork <thread> --before <seq>` run
 those commands inside the agent's confinement, with its store drivers.
 A harness lacking the capability is refused explicitly.
 
+### Harnesses that keep a portable archive
+
+The OpenClaw, Hermes, and DeepSeek adapters answer from the
+[hub](../../../../../../hub/README.md)'s portable archive. A conversation
+carried from another harness keeps its own name and is listed by a chat
+ID made from that name. A connection's conversation isn't listed. A saved
+message holds no time, so each message has the time its log was last
+written.
+
 ### A chat as it streams
 
-[`lnk agent chat send --stream-json`](../../../../../../../../agent/docs/agents/chat/README.md#talk-to-it-here) prints each event of its stream as a line
+[`lnk agent chat send --stream-json`](../../../../../../../../agent/docs/agents/chat/README.md#send-one-message-from-a-script) prints each event of its stream as a line
 of JSON, flushing each as it comes: a `text` record for each piece of
 the answer, then one `answered` record holding the whole answer, its
 chat, and what was held. The command's exit status says whether it

@@ -102,25 +102,43 @@ sys.exit(1)
 
 /// `lnk`: boxes are folders, images are copies, and remote commands run
 /// the real environment/job programs with a box's own home and identity.
-pub(super) fn controller(root: &str, lnk_env: &str) -> String {
+pub(super) fn controller(root: &str, lnk_env: &str, lnk_sandbox: &str) -> String {
     format!(
         r#"root={root}
 echo "lnk $*" >> $root/lnk.log
+# What a test has happen while what a file opens is being described.
+case "$*" in *"sandbox describe") if [ -f "$root/on-describe" ]; then sh "$root/on-describe"; fi ;; esac
 case "$1 $2" in
   "box list")
     if [ -f "$root/fail-inventory-after-create" ] && [ -f "$root/create-attempted" ]; then echo 'local inventory unavailable' >&2; exit 1; fi
-    printf '['; sep=''; for b in $(cat $root/boxes 2>/dev/null); do printf '%s{{"name":"%s","account":"aws","kind":"aws","size":"fake-size","price":{{"machine":0.12}},"place":"here","id":"fake"}}' "$sep" "$b"; sep=','; done; echo ']' ;;
+    printf '['; sep=''; for b in $(cat $root/boxes 2>/dev/null); do id=fake; if [ -f "$root/id-$b" ]; then id=$(cat "$root/id-$b"); fi; printf '%s{{"name":"%s","account":"aws","kind":"aws","size":"fake-size","price":{{"machine":0.12}},"place":"here","id":"%s","tags":{{%s}}}}' "$sep" "$b" "$id" "$(cat "$root/tags-$b" 2>/dev/null)"; sep=','; done; echo ']' ;;
   "box image")
     case "$3" in
       list) hash=''; prev=''; for a; do [ "$prev" = --hash ] && hash=$a; prev=$a; done
-        if [ -d "$root/images.d/$hash" ]; then echo '[{{"name":"app"}}]'; else echo '[]'; fi ;;
-      create) mkdir -p $root/images.d; cp -R "$root/boxes.d/$4/home" "$root/images.d/$7" ;;
+        # `image-left` is the state of an image a stopped build left.
+        if [ -f "$root/image-left" ]; then echo "[{{\"name\":\"app-$(echo "$hash" | cut -c1-8)\",\"state\":\"$(cat "$root/image-left")\"}}]"
+        elif [ -d "$root/images.d/$hash" ]; then echo '[{{"name":"app","state":"ready"}}]'; else echo '[]'; fi ;;
+      delete) echo "$4" >> "$root/images-deleted"; rm -f "$root/image-left" ;;
+      create)
+        # What a test has happen as an image is saved.
+        if [ -f "$root/on-save" ]; then sh "$root/on-save"; fi
+        # A taken name is refused, as the real one does.
+        if [ -f "$root/image-left" ] || [ -d "$root/images.d/$7" ]; then echo "Couldn't save the image $5, since one is in aws already." >&2; exit 2; fi
+        mkdir -p $root/images.d; cp -R "$root/boxes.d/$4/home" "$root/images.d/$7" ;;
     esac ;;
   "box create")
     touch "$root/create-attempted"
+    # What a test has happen once a box is asked for.
+    if [ -f "$root/on-create" ]; then sh "$root/on-create"; fi
+    # The box file it's given, as it is by then.
+    prev=''; for a; do if [ "$prev" = --spec ]; then cat "$a" >> "$root/box-files"; fi; prev=$a; done
     if [ -f "$root/fail-create" ]; then echo 'launch refused' >&2; exit 1; fi
     name=''; prev=''; for a; do [ "$prev" = --name ] && name=$a; prev=$a; done
+    # Link's own tags on it, which only a box made here is listed with.
+    prev=''; for a; do [ "$prev" = --link_tags ] && printf '"%s":"%s"' "${{a%%=*}}" "${{a#*=}}" > "$root/tags-$name"; prev=$a; done
     echo "$name" >> $root/boxes; mkdir -p "$root/boxes.d/$name"
+    # What a test has happen once a box is made, before its setup is done.
+    if [ -f "$root/on-made" ]; then sh "$root/on-made"; fi
     if [ -f "$root/fail-after-create" ] || [ -f "$root/fail-inventory-after-create" ]; then echo 'SSH setup refused' >&2; exit 1; fi
     # A box's background services are systemd's, which no test runs:
     # with services-up, its db is up already, as its service would have it.
@@ -130,7 +148,7 @@ case "$1 $2" in
     if [ -f "$root/deadline-accelerated" ]; then
       python3 "$root/deadline.py" "$root" "$name" "$@" </dev/null >/dev/null 2>&1 &
     fi ;;
-  "box delete") grep -vx "$3" $root/boxes > $root/boxes.new; mv $root/boxes.new $root/boxes; echo "$3" >> $root/removed ;;
+  "box delete") grep -vx "$3" $root/boxes > $root/boxes.new; mv $root/boxes.new $root/boxes; rm -f "$root/tags-$3"; echo "$3" >> $root/removed ;;
   "box stop") echo "$3" >> $root/stopped ;;
   "box copy")
     name=$3; shift 3; for a; do last=$a; done
@@ -139,6 +157,8 @@ case "$1 $2" in
   "box run")
     name=$3; shift 4
     case "$1 $2" in
+      "sandbox describe") cd "$root/boxes.d/$name/home" || exit 1
+        HOME="$root/boxes.d/$name/home" exec {lnk_sandbox} describe ;;
       "env here") cd "$root/boxes.d/$name/home" || exit 1
         # Every byte the box is sent, recorded on its way in.
         fifo="$root/fifo-$$"; mkfifo "$fifo"
@@ -154,6 +174,7 @@ case "$1 $2" in
       *) echo "$name: lnk $*" >> $root/box-lnk.log ;;
     esac ;;
   "box ssh") name=$3; cd "$root/boxes.d/$name/home" && HOME="$root/boxes.d/$name/home" exec sh -c "$5" ;;
+  "sandbox describe") exec {lnk_sandbox} describe ;;
   "env here") cd "$HOME" && LNK_EXE=$root/bin/boxlnk exec {lnk_env} here ;;
   "box check") printf '{{"kind":"plan","want":%s}}' "$(cat "$root/want.json")" ;;
   "cloud list") printf '['; sep=''; for f in "$root"/clouds.d/*.json; do printf '%s' "$sep"; cat "$f"; sep=','; done; echo ']' ;;
@@ -183,6 +204,7 @@ for s in w.get("secrets", []):
     env[s["url"]] = "http://127.0.0.1:40781/_link/secret/" + s["secret"]["name"]
     env[s["placeholder"]] = "link-wire-placeholder"
 os.execvpe(sys.argv[2], sys.argv[2:], env)' "$HOME/../with/$n.json" "$@" ;;
+  "sandbox describe") exec lnk-sandbox describe ;;
   "box end-here") exec "$(dirname "$0")/sudo" -n -- /sbin/poweroff ;;
   "env here") exec "$LNK_TEST_ENV_BIN" here ;;
   "job handoff") exec "$LNK_TEST_JOB_BIN" handoff ;;
@@ -190,9 +212,11 @@ os.execvpe(sys.argv[2], sys.argv[2:], env)' "$HOME/../with/$n.json" "$@" ;;
   *) echo "box lnk: no $*" >&2; exit 1 ;;
 esac"#;
 
-/// `sudo`: records root commands, fakes poweroff and cancels fake systemd jobs.
+/// `sudo`: records root commands, and the folder of the environment's
+/// inputs each was given, fakes poweroff and cancels fake systemd jobs.
 pub(super) const SUDO: &str = r#"while [ "$1" != -- ]; do shift; done; shift
 echo "$*" >> "$HOME/../as-root"
+echo "${LNK_ENV_INPUTS-}" >> "$HOME/../root-inputs"
 case "$1" in
   /sbin/poweroff)
     root=$(dirname "$0")/..; name=$(basename "$(dirname "$HOME")")

@@ -93,3 +93,12 @@ workspace = true
 
 [build-dependencies.anyhow]
 workspace = true
+
+[dependencies.link-version]
+workspace = true
+
+[dependencies.regex]
+workspace = true
+
+[dependencies.link-model-stand-in]
+workspace = true

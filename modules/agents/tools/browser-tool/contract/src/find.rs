@@ -8,13 +8,17 @@
 //! What a person or an agent types to start it, a launcher on PATH, and
 //! each script it runs on the way, is kept beside the engine
 //! ([`Launch`]), for a sandbox that lets them start it.
+//!
+//! None is taken from a folder the agent writes ([`Written`]), a script's
+//! program and the script alike: each is passed over and said.
 
 use std::ffi::OsStr;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+use crate::written::Written;
 use crate::{constants, program};
-use anyhow::{Result, bail};
+use anyhow::Result;
 
 /// The spec's setting naming the browser's program, as a refusal names it.
 const SETTING: &str = "[tool.browser] program";
@@ -26,29 +30,107 @@ const SETTING: &str = "[tool.browser] program";
 pub struct Launch {
     pub engine: PathBuf,
     pub scripts: Vec<PathBuf>,
+    /// What was passed over before it, being in a folder the agent writes.
+    pub passed: Vec<PathBuf>,
 }
 
-/// Chromium on this machine: on PATH, or where a Mac keeps it, never a
-/// launcher script. None here, or only scripts starting none, is refused
+/// No browser found: why, and what was passed over looking, being in a
+/// folder the agent writes.
+#[derive(Debug)]
+pub struct NoLaunch {
+    said: String,
+    pub passed: Vec<PathBuf>,
+}
+
+impl std::fmt::Display for NoLaunch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.said)
+    }
+}
+
+impl std::error::Error for NoLaunch {}
+
+/// `passed`, programs a search passed over, said with why and what to do.
+/// None for none.
+pub fn passed_over(passed: &[PathBuf]) -> Option<String> {
+    if passed.is_empty() {
+        return None;
+    }
+    let shown: Vec<_> = passed.iter().map(|p| p.display().to_string()).collect();
+    Some(format!(
+        "passed over in a folder the agent writes, where it could change what starts: {}",
+        shown.join(", ")
+    ))
+}
+
+/// Chromium on this machine: on PATH, where a Mac keeps it, or in
+/// Playwright's folder, never a launcher script. None here, or only scripts starting none, is refused
 /// naming `[tool.browser] program`.
 pub fn find_chromium() -> Result<PathBuf> {
-    find_launch().map(|launch| launch.engine)
+    find_launch(&Written::default()).map(|launch| launch.engine)
 }
 
-/// [`find_chromium`], with the launcher scripts that start it.
-pub fn find_launch() -> Result<Launch> {
-    find_launch_on(std::env::var_os("PATH").as_deref())
+/// [`find_chromium`], with the launcher scripts that start it, none of
+/// them in a folder of `written`, the agent's.
+pub fn find_launch(written: &Written) -> Result<Launch> {
+    let playwright = std::env::var_os("PLAYWRIGHT_BROWSERS_PATH")
+        .map(|folder| playwrights(Path::new(&folder)))
+        .unwrap_or_default();
+    let places: Vec<&str> = constants::MAC_CHROMIUMS
+        .iter()
+        .copied()
+        .chain(playwright.iter().map(String::as_str))
+        .collect();
+    find_on(
+        std::env::var_os("PATH").as_deref(),
+        constants::CHROMIUMS,
+        &places,
+        written,
+    )
+}
+
+/// The Chromiums Playwright keeps in `folder`, its newest build first.
+fn playwrights(folder: &Path) -> Vec<String> {
+    let mut builds: Vec<(u64, PathBuf)> = std::fs::read_dir(folder)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().into_string().ok()?;
+            let build = name.strip_prefix(constants::PLAYWRIGHT_BUILD)?;
+            Some((build.parse().ok()?, entry.path()))
+        })
+        .collect();
+    builds.sort();
+    let programs = builds.iter().rev().flat_map(|(_, build)| {
+        let programs = constants::PLAYWRIGHT_PROGRAMS.iter();
+        programs.map(|program| build.join(program))
+    });
+    programs
+        .filter_map(|program| program.to_str().map(str::to_string))
+        .collect()
 }
 
 /// [`find_launch`] on `path`, a PATH such as the one an agent's programs
-/// run with.
-pub fn find_launch_on(path: Option<&OsStr>) -> Result<Launch> {
-    find_on(path, constants::CHROMIUMS, constants::MAC_CHROMIUMS)
+/// run with. An error is a [`NoLaunch`].
+pub fn find_launch_on(path: Option<&OsStr>, written: &Written) -> Result<Launch> {
+    find_on(
+        path,
+        constants::CHROMIUMS,
+        constants::MAC_CHROMIUMS,
+        written,
+    )
 }
 
 /// [`find_launch`] on `path`, by `names`, then in `places`.
-pub(crate) fn find_on(path: Option<&OsStr>, names: &[&str], places: &[&str]) -> Result<Launch> {
+pub(crate) fn find_on(
+    path: Option<&OsStr>,
+    names: &[&str],
+    places: &[&str],
+    written: &Written,
+) -> Result<Launch> {
     let mut scripts = Vec::new();
+    let mut passed_by = Vec::new();
     let found = path.into_iter().flat_map(|path| {
         names.iter().flat_map(move |name| {
             std::env::split_paths(path)
@@ -59,27 +141,36 @@ pub(crate) fn find_on(path: Option<&OsStr>, names: &[&str], places: &[&str]) -> 
     let places = places.iter().map(PathBuf::from);
     for candidate in found.chain(places).filter(|p| p.is_file()) {
         let passed = scripts.len();
-        if let Some(engine) = engine(candidate, &mut scripts) {
+        if let Some(engine) = engine(candidate, &mut scripts, written, &mut passed_by) {
             return Ok(Launch {
                 engine,
                 scripts: scripts.split_off(passed),
+                passed: passed_by,
             });
         }
     }
-    if !scripts.is_empty() {
-        let shown: Vec<_> = scripts.iter().map(|s| s.display().to_string()).collect();
-        bail!(
+    let after = passed_over(&passed_by)
+        .map(|said| format!("; {said}"))
+        .unwrap_or_default();
+    let shown: Vec<_> = scripts.iter().map(|s| s.display().to_string()).collect();
+    let said = match shown.is_empty() {
+        false => format!(
             "only launcher scripts here ({}): a script runs inside the browser's sandbox and is \
-             refused the programs it calls. Name the Chromium program it starts in the agent's \
-             spec ({SETTING})",
+             refused the programs it calls. Name the Chromium program it starts ({SETTING}) with \
+             lnk agent start --tool.browser.program <path>{after}",
             shown.join(", ")
-        );
+        ),
+        true => format!(
+            "no Chromium here: {}, or name its program ({SETTING}) with lnk agent start \
+             --tool.browser.program <path>{after}",
+            install()
+        ),
+    };
+    Err(NoLaunch {
+        said,
+        passed: passed_by,
     }
-    bail!(
-        "no Chromium here: {}, or name its program in the agent's spec ({SETTING}) or with \
-         lnk-browser-tool serve --chromium",
-        install()
-    )
+    .into())
 }
 
 /// How to install a browser the search finds, on this system. On Linux
@@ -103,9 +194,26 @@ fn install() -> String {
 /// launcher's engine, or the program a launcher script starts, followed
 /// through at most [`constants::LAUNCHER_DEPTH`] scripts. None for a
 /// script starting no program; each script passed is kept in `scripts`.
-fn engine(candidate: PathBuf, scripts: &mut Vec<PathBuf>) -> Option<PathBuf> {
+/// None too once one of them, or the engine, is in a folder of `written`:
+/// it's kept in `passed`.
+fn engine(
+    candidate: PathBuf,
+    scripts: &mut Vec<PathBuf>,
+    written: &Written,
+    passed: &mut Vec<PathBuf>,
+) -> Option<PathBuf> {
+    if written.holds(&candidate) {
+        passed.push(candidate);
+        return None;
+    }
     let mut program = chromium_program(candidate);
+    // What the last launcher's `exec` line hands the program it starts.
+    let mut handed = Vec::new().into_iter();
     for _ in 0..=constants::LAUNCHER_DEPTH {
+        if written.holds(&program) {
+            passed.push(program);
+            return None;
+        }
         if program::check(&program, SETTING).is_ok() {
             return Some(program);
         }
@@ -113,46 +221,58 @@ fn engine(candidate: PathBuf, scripts: &mut Vec<PathBuf>) -> Option<PathBuf> {
             return None;
         }
         scripts.push(program.clone());
-        program = chromium_program(started(&program)?);
+        // A wrapper that names no program starts the one it was handed.
+        let next = match started(&program) {
+            Some(line) => {
+                handed = line.into_iter();
+                handed.next()?
+            }
+            None => handed.next()?,
+        };
+        program = chromium_program(next);
     }
     None
 }
 
-/// The program the script `script` starts: the last `exec` line naming
-/// one by its absolute path, as a launcher ends
-/// (`exec /opt/chromium/chrome "$@"`). None where it names none so.
-pub(crate) fn started(script: &Path) -> Option<PathBuf> {
+/// The program the script `script` starts, and each it hands that one
+/// first: the last `exec` line naming one by its absolute path, as a
+/// launcher ends (`exec /opt/chromium/chrome "$@"`, or through a wrapper,
+/// `exec /opt/keep-on /opt/chromium/chrome "$@"`). None where it names
+/// none so.
+pub(crate) fn started(script: &Path) -> Option<Vec<PathBuf>> {
     let mut text = String::new();
     std::fs::File::open(script)
         .ok()?
         .take(constants::LAUNCHER_BYTES)
         .read_to_string(&mut text)
         .ok()?;
-    text.lines().rev().find_map(exec_target)
+    text.lines().rev().find_map(exec_targets)
 }
 
-/// The program a shell's `exec` line starts, when it's named by an
-/// absolute path with nothing left to expand.
-fn exec_target(line: &str) -> Option<PathBuf> {
+/// The programs a shell's `exec` line names by an absolute path with
+/// nothing left to expand: the one it starts, then each handed to it.
+fn exec_targets(line: &str) -> Option<Vec<PathBuf>> {
     let mut words = line.split_whitespace();
     // `exec` may follow a `;`, `&&` or `||`: its own word, wherever it is.
     words.by_ref().find(|word| *word == "exec")?;
-    let mut target = None;
+    let mut targets = Vec::new();
     while let Some(word) = words.next() {
         match word {
             // `exec -a <name>`: the name the program is given.
-            "-a" => {
+            "-a" if targets.is_empty() => {
                 words.next();
             }
-            option if option.starts_with('-') => {}
+            option if option.starts_with('-') && targets.is_empty() => {}
             word => {
-                target = Some(word.trim_matches(['"', '\'']));
-                break;
+                let word = word.trim_matches(['"', '\'']);
+                if !word.starts_with('/') || word.contains('$') {
+                    break;
+                }
+                targets.push(PathBuf::from(word));
             }
         }
     }
-    let target = target?;
-    (target.starts_with('/') && !target.contains('$')).then(|| PathBuf::from(target))
+    (!targets.is_empty()).then_some(targets)
 }
 
 /// Resolve a distribution launcher to its engine, preserving other programs.
@@ -182,7 +302,45 @@ mod tests {
 
     /// The search on `dir` alone, by the one name `google-chrome`.
     fn search(dir: &Path) -> Result<PathBuf> {
-        find_on(Some(dir.as_os_str()), &["google-chrome"], &[]).map(|launch| launch.engine)
+        find_on(
+            Some(dir.as_os_str()),
+            &["google-chrome"],
+            &[],
+            &Written::default(),
+        )
+        .map(|launch| launch.engine)
+    }
+
+    /// A launcher that starts a wrapper and hands it the program, as
+    /// games met it: `exec <wrapper> <chrome> "$@"`, the wrapper a script
+    /// naming no program itself. The search takes the program handed on,
+    /// and keeps the wrapper with the launchers.
+    #[test]
+    fn a_wrapper_handed_the_program_is_followed_to_it() {
+        let dir = TempDir::new("browser-find-wrapper");
+        let engine = program(&dir, "chrome", b"\x7fELF\x02\x01\x01");
+        let wrapper = program(
+            &dir,
+            "keep-on",
+            b"#!/usr/bin/perl\nmy ($program, @given) = @ARGV;\nexec {$program} $program, @given;\n",
+        );
+        let bin = dir.join("bin");
+        std::fs::create_dir(&bin).unwrap();
+        let launcher = format!(
+            "#!/bin/sh\nexec \"{}\" \"{}\" \"$@\"\n",
+            wrapper.display(),
+            engine.display()
+        );
+        let script = program(&bin, "google-chrome", launcher.as_bytes());
+        let launch = find_on(
+            Some(bin.as_os_str()),
+            &["google-chrome"],
+            &[],
+            &Written::default(),
+        )
+        .unwrap();
+        assert_eq!(launch.engine, engine);
+        assert_eq!(launch.scripts, vec![script, wrapper]);
     }
 
     /// A container's launcher, as games met it: a script named
@@ -201,7 +359,13 @@ mod tests {
         let script = program(&bin, "google-chrome", launcher.as_bytes());
         assert_eq!(search(&bin).unwrap(), engine);
         // The launcher is kept beside it, what an agent types to start it.
-        let launch = find_on(Some(bin.as_os_str()), &["google-chrome"], &[]).unwrap();
+        let launch = find_on(
+            Some(bin.as_os_str()),
+            &["google-chrome"],
+            &[],
+            &Written::default(),
+        )
+        .unwrap();
         assert_eq!(launch.scripts, vec![script]);
     }
 
@@ -229,10 +393,86 @@ mod tests {
         );
         let engine = program(&second, "google-chrome", b"\x7fELF\x02\x01\x01");
         let path = std::env::join_paths([&first, &second]).unwrap();
-        let found = find_on(Some(&path), &["google-chrome"], &[]).unwrap();
+        let found = find_on(Some(&path), &["google-chrome"], &[], &Written::default()).unwrap();
         assert_eq!(found.engine, engine);
         // A script passed over on the way isn't one that starts it.
         assert!(found.scripts.is_empty(), "{found:?}");
+    }
+
+    /// A `chromium` in a folder the agent writes is passed over for the
+    /// browser in a folder it doesn't, and said; so is one a link there
+    /// leads to, one a link elsewhere leads there to, a script there, and
+    /// a program there that a script elsewhere starts.
+    #[test]
+    fn nothing_in_a_folder_the_agent_writes_is_taken() {
+        let dir = TempDir::new("browser-find-written");
+        let [safe, theirs, linked] = ["safe", "theirs", "linked"].map(|name| {
+            let folder = dir.join(name);
+            std::fs::create_dir(&folder).unwrap();
+            folder
+        });
+        const ELF: &[u8] = b"\x7fELF\x02\x01\x01";
+        let real = program(&safe, "google-chrome", ELF);
+        let planted = program(&theirs, "chromium", ELF);
+        // Reached as another folder by a link, it's still that folder.
+        std::os::unix::fs::symlink(&theirs, dir.join("other-name")).unwrap();
+        let written = Written::new(&[dir.join("other-name"), dir.join("missing")]).unwrap();
+        let names = ["chromium", "google-chrome"];
+        let on = |folders: &[&PathBuf]| {
+            let path = std::env::join_paths(folders).unwrap();
+            find_on(Some(&path), &names, &[], &written)
+        };
+        let found = on(&[&safe, &theirs]).unwrap();
+        assert_eq!((found.engine, found.passed), (real.clone(), vec![planted]));
+
+        let at = linked.join("chromium");
+        let passed = |what: &str| {
+            let found = on(&[&linked, &safe]).unwrap();
+            assert_eq!(found.engine, real, "{what}");
+            assert_eq!(found.passed.len(), 1, "{what}: {found:?}");
+            assert!(found.scripts.is_empty(), "{what}: {found:?}");
+            std::fs::remove_file(&at).unwrap();
+        };
+        std::os::unix::fs::symlink(theirs.join("chromium"), &at).unwrap();
+        passed("a link into it");
+        // Out again: the link in between is still the agent's to change.
+        std::os::unix::fs::symlink(&real, theirs.join("out")).unwrap();
+        std::os::unix::fs::symlink("../theirs/out", &at).unwrap();
+        passed("a link through it");
+        let script = format!("#!/bin/sh\nexec {}\n", theirs.join("chromium").display());
+        program(&linked, "chromium", script.as_bytes());
+        let found = on(&[&linked, &safe]).unwrap();
+        assert_eq!(found.engine, real);
+        assert_eq!(found.passed, vec![theirs.join("chromium")]);
+
+        let script = format!("#!/bin/sh\nexec {}\n", real.display());
+        let planted = program(&theirs, "chromium", script.as_bytes());
+        let refused = format!("{:#}", on(&[&theirs]).unwrap_err());
+        assert!(
+            refused.contains("no Chromium here")
+                && refused.contains("a folder the agent writes")
+                && refused.contains(&planted.display().to_string()),
+            "{refused}"
+        );
+    }
+
+    /// Playwright's newest build is found in its folder, by its number and
+    /// not its name's order.
+    #[test]
+    fn playwrights_newest_build_is_found() {
+        let dir = TempDir::new("browser-find-playwright");
+        for at in ["chromium-999/chrome-linux", "chromium-1243/chrome-linux64"] {
+            std::fs::create_dir_all(dir.join(at)).unwrap();
+            program(&dir.join(at), "chrome", b"\x7fELF\x02\x01\x01");
+        }
+        std::fs::create_dir(dir.join("ffmpeg-1011")).unwrap();
+        let places = playwrights(dir.path());
+        let places: Vec<&str> = places.iter().map(String::as_str).collect();
+        let found = find_on(None, &[], &places, &Written::default()).unwrap();
+        assert_eq!(
+            found.engine,
+            dir.join("chromium-1243/chrome-linux64/chrome")
+        );
     }
 
     /// No Chromium at all names the setting too.
@@ -282,7 +522,8 @@ mod tests {
             ("echo /opt/c/chrome", None),
         ];
         for (line, want) in cases {
-            assert_eq!(exec_target(line), want.map(PathBuf::from), "{line}");
+            let started = exec_targets(line).map(|targets| targets[0].clone());
+            assert_eq!(started, want.map(PathBuf::from), "{line}");
         }
     }
 }

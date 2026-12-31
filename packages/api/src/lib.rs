@@ -10,11 +10,11 @@
 //!   taking the route's request type and answering its answer type.
 //!   [`ROUTES`] lists them, and a test holds them to the spec's paths.
 //! - **No credential of its own.** A call that needs one is handed it,
-//!   a `&Secret`, by its caller. [`Api::sign_for`] uses a caller-supplied
-//!   installation signer; this client chooses no local credential store.
+//!   a `&Secret`, by its caller; this client chooses no local credential
+//!   store.
 //! - **Access tokens, made and checked in one place** ([`jwt`]): the
-//!   assertion an installation signs, and the check a relay or a service makes
-//!   of a token, with the account service's public keys alone.
+//!   check a relay or a service makes of a token, with the account
+//!   service's public keys alone.
 //! - **link-fetch's rules:** `https://` only (or `http://` on this
 //!   installation), no redirects, an answer's size capped, and errors mapped
 //!   once: a 401 is [`Error::SignedOut`], a 429 [`Error::Later`]. What a
@@ -43,9 +43,8 @@ pub mod jwt;
 pub mod stopped;
 
 use types::{
-    AccessToken, Account, AuditLog, DeviceLogin, ErrorCode, GrantInstallation, InstallationId,
-    Installations, PollDevice, RelayAccounts, Report, SigningKeys, StartDevice, Stopped,
-    StoppedAccounts, TokenRequest, User, Username,
+    Account, DeviceLogin, ErrorCode, GrantInstallation, InstallationId, Installations, PollDevice,
+    RelayAccounts, Report, SigningKeys, StartDevice, StoppedAccounts, User, Username,
 };
 
 /// The account API's protocol, as `protocol.toml` declares it: the
@@ -66,17 +65,13 @@ pub const ROUTES: &[(&str, &str, &str)] = &[
     ("POST", "/device", "start_device"),
     ("POST", "/device/token", "poll_device"),
     ("GET", "/account", "account"),
-    ("DELETE", "/account", "delete_account"),
     ("POST", "/logout", "logout"),
     ("GET", "/installations", "list_installations"),
     ("POST", "/installations", "grant_installation"),
     ("DELETE", "/installations/{id}", "sign_out_installation"),
-    ("POST", "/token", "token"),
     ("GET", "/keys", "keys"),
     ("POST", "/agents", "report_agents"),
     ("GET", "/users/{username}", "user"),
-    ("GET", "/iam/log", "iam_log"),
-    ("POST", "/iam/stop", "stop"),
     ("GET", "/stopped", "stopped_accounts"),
 ];
 
@@ -154,17 +149,6 @@ impl Api {
             .await
     }
 
-    /// `DELETE /account`: `token`'s account deleted for good, its plan
-    /// ended and what the services hold of it erased first; asked again
-    /// after a failure, it goes on from where it stopped.
-    pub async fn delete_account(&self, token: &Secret) -> Result<(), Error> {
-        self.http
-            .delete(&self.at("/account"))
-            .bearer(token)
-            .answer()
-            .await
-    }
-
     /// `POST /logout`: the installation `token` is for, signed out for good.
     pub async fn logout(&self, token: &Secret) -> Result<(), Error> {
         self.http
@@ -174,28 +158,14 @@ impl Api {
             .await
     }
 
-    /// `GET /iam/log`: `token`'s account's audit log, newest first.
-    pub async fn iam_log(&self, token: &Secret) -> Result<AuditLog, Error> {
+    /// `GET /stopped`: every stopped account, with when it stopped, for
+    /// a service whose access token `token` is.
+    pub async fn stopped_accounts(&self, token: &Secret) -> Result<StoppedAccounts, Error> {
         self.http
-            .get(&self.at("/iam/log"))
+            .get(&self.at("/stopped"))
             .bearer(token)
             .answer()
             .await
-    }
-
-    /// `POST /iam/stop`: every installation of `token`'s account but its own
-    /// signed out, and the account stopped from now.
-    pub async fn stop(&self, token: &Secret) -> Result<Stopped, Error> {
-        self.http
-            .post(&self.at("/iam/stop"))
-            .bearer(token)
-            .answer()
-            .await
-    }
-
-    /// `GET /stopped`: every stopped account, with when it stopped.
-    pub async fn stopped_accounts(&self) -> Result<StoppedAccounts, Error> {
-        self.http.get(&self.at("/stopped")).answer().await
     }
 
     /// `GET /installations`: every installation signed in to `token`'s account.
@@ -248,51 +218,9 @@ impl Api {
             .await
     }
 
-    /// `POST /token`: an access token, for an assertion an installation
-    /// signed ([`Api::sign_for`] makes one and asks). A 400
-    /// [`Error::Refused`], [`refused`] saying [`ErrorCode::InvalidGrant`],
-    /// when the service doesn't take it: the installation signed out among
-    /// its reasons.
-    pub async fn token(&self, request: &TokenRequest) -> Result<AccessToken, Error> {
-        self.http
-            .post(&self.at("/token"))
-            .json(request)
-            .answer()
-            .await
-    }
-
     /// `GET /keys`: the public keys access tokens are checked with.
     pub async fn keys(&self) -> Result<SigningKeys, Error> {
         self.http.get(&self.at("/keys")).answer().await
-    }
-
-    /// An access token of `scope` for `resource`, signed for by
-    /// `installation` with its key: a [`jwt::assertion`] for this service,
-    /// traded at [`Api::token`].
-    pub async fn sign_for(
-        &self,
-        installation: &jwt::Installation<'_>,
-        resource: &str,
-        scope: types::Scope,
-    ) -> Result<AccessToken, Error> {
-        let assertion = jwt::assertion(installation, &self.url, resource, scope, jwt::now());
-        let request = TokenRequest { assertion };
-        self.token(&request).await
-    }
-
-    /// An access token for `installation`'s agent `agent`, as itself, granted
-    /// `grants` at `resource` ([`jwt::agent_assertion`]).
-    pub async fn sign_for_agent(
-        &self,
-        installation: &jwt::Installation<'_>,
-        resource: &str,
-        agent: &types::AgentId,
-        grants: &types::Grants,
-    ) -> Result<AccessToken, Error> {
-        let assertion =
-            jwt::agent_assertion(installation, &self.url, resource, agent, grants, jwt::now());
-        let request = TokenRequest { assertion };
-        self.token(&request).await
     }
 
     /// `POST /agents`: `report` kept as the installation `token` is, in place

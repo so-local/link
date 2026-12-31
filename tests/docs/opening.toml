@@ -1,0 +1,22 @@
+# The opening-sentence rule: which pages of the website's outline it holds,
+# and what each first sentence may be. Read by src/opening.rs.
+
+# The deepest level of the outline the rule reads: the sections, their
+# pages, and those pages' pages.
+depth = 3
+
+# Kinds of page the rule leaves out below the sections (kinds.toml).
+skip-kinds = ["developer", "generated", "decisions", "security", "troubleshooting"]
+
+# A sentence's length, in characters, at every level.
+shortest = 40
+longest = 120
+
+# Names of formats a first sentence leaves to the pages that need them.
+formats = ["TOML", "JSON", "Rust", "Markdown", "YAML"]
+
+# Words that point to another sentence, which a skimmer can't resolve.
+stand-ins = ["it", "it's", "they", "them", "these"]
+
+# Words whose period doesn't end a sentence.
+abbreviations = ["e.g.", "i.e.", "etc.", "vs."]

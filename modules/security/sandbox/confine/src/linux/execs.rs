@@ -4,8 +4,11 @@
 //! that hands it each `execve` and `execveat` ([`crate::linux::seccomp::listen`]),
 //! starts the program as its child, and stays to watch: it reads which
 //! file each call names and lets the call go on as it was
-//! (`SECCOMP_USER_NOTIF_FLAG_CONTINUE`). It decides nothing; Landlock
-//! decides what runs. What it sees it only reports:
+//! (`SECCOMP_USER_NOTIF_FLAG_CONTINUE`). Landlock decides what runs, but
+//! for one thing it can't tell, a script from a compiled program: with
+//! `[commands]` listing programs, Landlock opens the folders the sandbox
+//! writes, and this refuses every file there that isn't a script
+//! ([`Scripts`]). The rest it only reports:
 //!
 //! - with `[commands]` listing programs, each program the list refuses,
 //!   by name, with its fix ([`Watch::Refusals`]);
@@ -22,15 +25,19 @@
 //!
 //! The path is read from the calling program's memory before the call
 //! goes on, so a program can show it one file and run another (it
-//! changes the path in between). That misleads the report, never what
-//! runs. A program that keeps its memory from being read (it set itself
-//! non-dumpable, as `ssh` does) isn't seen.
+//! changes the path or the file in between), and one that keeps its memory
+//! from being read (it set itself non-dumpable, as `ssh-agent` does) isn't
+//! seen. That misleads the report, and lets a program set on it start a
+//! compiled file it wrote, in the same sandbox, so it reaches nothing the
+//! loader (`ld.so ./x`) doesn't; it never runs a file outside the folders
+//! the sandbox writes. Any other file the watch can't tell is refused.
 
 use std::collections::BTreeSet;
-use std::io::{Read, Write};
+use std::io::Write;
 use std::os::fd::{AsRawFd, OwnedFd};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
+use super::caller::{Caller, Found, Kind, read_from, read_path};
 pub use crate::programs::{Learned, allows, interpreter, learned};
 
 /// The variable naming the file descriptor `lnk sandbox learn` reads the
@@ -41,6 +48,31 @@ pub const LEARN_FD: &str = "LNK_SANDBOX_LEARN_FD";
 /// The most refusals said in one run: a program trying many can't flood
 /// its own terminal or an agent's log with them.
 const MOST_SAID: usize = 50;
+
+/// The folders the sandbox writes, open to scripts alone: one runs where
+/// its interpreter may, since the interpreter would run it by its path
+/// anyway, and nothing else there does.
+#[derive(Clone, Debug, Default)]
+pub struct Scripts {
+    /// The folders, resolved.
+    pub folders: Vec<PathBuf>,
+    /// The programs that may run, a file of the folders among them or not.
+    pub programs: Vec<PathBuf>,
+}
+
+impl Scripts {
+    /// Whether `found` is a script of the folders.
+    fn script(&self, found: &Found) -> bool {
+        let of = |folder: &PathBuf| found.started.file.starts_with(folder);
+        matches!(found.kind, Kind::Script(_)) && self.folders.iter().any(of)
+    }
+
+    /// Whether `found` may not run: neither one that's listed, nor a
+    /// script. Landlock refuses it too, but in the folders open to scripts.
+    fn refuses(&self, found: &Found) -> bool {
+        found.kind == Kind::Other && !allows(&self.programs, &found.started.file)
+    }
+}
 
 /// What to do with each program started.
 pub enum Watch {
@@ -72,6 +104,7 @@ const RECEIVERS: usize = 4;
 /// taken and not yet reported.
 struct Reports {
     said: std::sync::Mutex<(Watch, BTreeSet<PathBuf>)>,
+    scripts: Scripts,
     /// One is counted before it's let go on, so before its program can
     /// fail and the child exit: once the child has, [`Reports::settled`]
     /// waits for this to be none, and every refusal it made is said
@@ -81,8 +114,9 @@ struct Reports {
 }
 
 impl Reports {
-    fn new(watch: Watch) -> Self {
+    fn new(watch: Watch, scripts: Scripts) -> Self {
         Reports {
+            scripts,
             said: std::sync::Mutex::new((watch, BTreeSet::new())),
             in_flight: std::sync::Mutex::new(0),
             reported: std::sync::Condvar::new(),
@@ -119,9 +153,10 @@ impl Drop for InFlight<'_> {
 
 /// Watches `child` until it exits, answering every exec its listener
 /// (from [`crate::linux::seccomp::listen`]) hands over, on [`RECEIVERS`] threads;
-/// returns the child's wait status. A stop reaches the child directly,
+/// returns the child's wait status. Of what's in `scripts`' folders it lets
+/// go on only scripts. A stop reaches the child directly,
 /// in this process's group.
-pub fn supervise(listener: OwnedFd, child: libc::pid_t, watch: Watch) -> i32 {
+pub fn supervise(listener: OwnedFd, child: libc::pid_t, watch: Watch, scripts: Scripts) -> i32 {
     // Its descriptors, the listener and `learn`'s pipe, are its own: not
     // dumpable, no program in the sandbox opens them through
     // `/proc/<pid>/fd` or takes them with `pidfd_getfd`. (It still reads
@@ -140,7 +175,7 @@ pub fn supervise(listener: OwnedFd, child: libc::pid_t, watch: Watch) -> i32 {
     // Held until this process exits, with the child: the receivers wait
     // on it for good.
     let listener: &'static OwnedFd = Box::leak(Box::new(listener));
-    let reports: &'static Reports = Box::leak(Box::new(Reports::new(watch)));
+    let reports: &'static Reports = Box::leak(Box::new(Reports::new(watch, scripts)));
     let mut receiving = 0;
     for _ in 0..RECEIVERS {
         let spawned = std::thread::Builder::new()
@@ -246,53 +281,75 @@ fn answer(listener: i32, reports: &Reports) {
         memfd(listener, &call);
         return;
     }
-    // The path is read while the call waits, and the call goes on at
-    // once: Landlock decides what runs, so finding the file, its
-    // interpreters and whether the list allows them only names a refusal,
-    // after. A program starting waits for no more than the read.
-    let given = given(listener, &call);
-    let mut go_on = libc::seccomp_notif_resp {
+    // The file and its interpreters are found while the call waits. Where
+    // folders are open to scripts, it goes on only once every one is known
+    // to be one that may run; what can't be found is answered with why, as
+    // the kernel would. A caller that hides its memory is let on: its file
+    // can't be known. Elsewhere Landlock alone decides, and this only
+    // names a refusal, after.
+    let scripts = &reports.scripts;
+    let chain = starts(&call);
+    let error = match &chain {
+        _ if scripts.folders.is_empty() => None,
+        None => None,
+        Some(Err(err)) => Some(err.raw_os_error().unwrap_or(libc::EACCES)),
+        Some(Ok(chain)) => chain
+            .iter()
+            .any(|found| scripts.refuses(found))
+            .then_some(libc::EACCES),
+    };
+    // SAFETY: the id is the call's; the kernel answers whether it's live.
+    // One whose process is gone could have had another's files read.
+    let live = unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_ID_VALID, &call.id) } == 0;
+    let mut response = libc::seccomp_notif_resp {
         id: call.id,
         val: 0,
-        error: 0,
-        flags: libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
+        error: error.map_or(0, |errno| -errno),
+        flags: match error {
+            Some(_) => 0,
+            None => libc::SECCOMP_USER_NOTIF_FLAG_CONTINUE as u32,
+        },
     };
-    // SAFETY: `go_on` is the struct this ioctl reads. If it fails, the
+    // SAFETY: `response` is the struct this ioctl reads. If it fails, the
     // call is gone.
-    unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_SEND, &mut go_on) };
-    let Some(started) = given.and_then(program) else {
+    unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_SEND, &mut response) };
+    let Some(Ok(chain)) = chain.filter(|_| live) else {
         return;
     };
-    let chain = interpreters(&started.file);
+    let Some(started) = chain.first().map(|found| &found.started) else {
+        return;
+    };
     let Ok(mut reports) = reports.said.lock() else {
         return;
     };
     let (watch, said) = &mut *reports;
     match watch {
         Watch::Refusals { programs, written } => {
-            let refused = std::iter::once(&started)
-                .chain(&chain)
-                .find(|s| !allows(programs, &s.file));
-            if let Some(refused) = refused
+            let refused = chain
+                .iter()
+                .find(|found| !allows(programs, &found.started.file) && !scripts.script(found));
+            if let Some(Found {
+                started: refused, ..
+            }) = refused
                 && said.len() < MOST_SAID
                 && said.insert(refused.file.clone())
             {
                 // One write, so the program's own output never splits it.
                 link_format::aside(link_format::Note(link_format::Sentence::adopt(&refusal(
-                    refused, &started, written,
+                    refused, started, written, programs,
                 ))));
             }
         }
         Watch::Learn(out) => {
-            let mut lines = format!("{}\t{}\n", started.given.display(), started.file.display());
-            for interpreter in &chain {
+            let mut lines = String::new();
+            for Found { started, .. } in &chain {
                 lines.push_str(&format!(
                     "{}\t{}\n",
-                    interpreter.given.display(),
-                    interpreter.file.display()
+                    started.given.display(),
+                    started.file.display()
                 ));
             }
-            let _ = out.write_all(lines.as_bytes());
+            link_format::Reported::reported(out.write_all(lines.as_bytes()), "write to a stream");
         }
     }
 }
@@ -394,140 +451,39 @@ pub fn sealable() -> bool {
 /// folder the sandbox writes (`written`) never runs, listed or not, so
 /// its fix is a folder where programs are built to run, never
 /// `[commands] allow`.
-pub fn refusal(refused: &Started, started: &Started, written: &[PathBuf]) -> String {
+pub fn refusal(
+    refused: &Started,
+    started: &Started,
+    written: &[PathBuf],
+    programs: &[PathBuf],
+) -> String {
     let whose = match refused == started {
         true => String::new(),
         false => format!(" ({}'s interpreter)", started.given.display()),
     };
-    let fix = crate::programs::fix(&refused.file, &refused.given, written);
+    let fix = crate::programs::fix(&refused.file, &refused.given, written, programs);
     format!(
         "lnk sandbox: refused {}{whose}: {fix}",
         refused.given.display()
     )
 }
 
-/// The path the exec `call` names: read from the calling program's
-/// memory, made absolute from its folder, and checked to still be that
-/// call's (its process could have gone and its id been reused).
-fn given(listener: i32, call: &libc::seccomp_notif) -> Option<PathBuf> {
-    let pid = call.pid;
+/// The file `call` starts, and its interpreters after it, or the error it
+/// would get. None where its caller hides its memory.
+fn starts(call: &libc::seccomp_notif) -> Option<std::io::Result<Vec<Found>>> {
     let args = call.data.args;
-    let (dirfd, at) = match i64::from(call.data.nr) {
-        n if n == libc::SYS_execve => (libc::AT_FDCWD, args[0]),
-        n if n == libc::SYS_execveat => (args[0] as i32, args[1]),
-        _ => return None,
+    let (dirfd, at) = match i64::from(call.data.nr) == libc::SYS_execveat {
+        true => (args[0] as i32, args[1]),
+        false => (libc::AT_FDCWD, args[0]),
     };
-    let path = read_string(pid, at)?;
-    let given = match path.is_absolute() {
-        true => path,
-        false => {
-            let base = match dirfd {
-                libc::AT_FDCWD => std::fs::read_link(format!("/proc/{pid}/cwd")).ok()?,
-                fd => std::fs::read_link(format!("/proc/{pid}/fd/{fd}")).ok()?,
-            };
-            base.join(path)
-        }
-    };
-    // SAFETY: the id is the call's; the kernel answers whether it's live.
-    let live = unsafe { libc::ioctl(listener, libc::SECCOMP_IOCTL_NOTIF_ID_VALID, &call.id) } == 0;
-    live.then_some(given)
-}
-
-/// `given` as a program that's there: a regular file, every link
-/// resolved.
-fn program(given: PathBuf) -> Option<Started> {
-    // Links resolved as the kernel resolves them, before each `..`; the
-    // path without them only to show.
-    let file = given.canonicalize().ok()?;
-    let given = crate::lexical(&given);
-    file.is_file().then_some(Started { given, file })
-}
-
-/// A path the program at `pid` holds at `at` in its memory, up to the
-/// longest a path can be.
-fn read_string(pid: u32, at: u64) -> Option<PathBuf> {
-    let text = read_c(pid, at, libc::PATH_MAX as usize)?;
-    // Longer than a path can be.
-    if text.len() >= libc::PATH_MAX as usize {
-        return None;
-    }
-    let text: std::ffi::OsString = std::os::unix::ffi::OsStringExt::from_vec(text);
-    Some(PathBuf::from(text))
-}
-
-/// The text the program at `pid` holds at `at` in its memory, up to its
-/// NUL, or its first `most` bytes when it goes on.
-fn read_c(pid: u32, at: u64, most: usize) -> Option<Vec<u8>> {
-    let memory = std::fs::File::open(format!("/proc/{pid}/mem")).ok()?;
-    read_from(&memory, at, most)
-}
-
-/// The text at `at` in `memory` (a program's `/proc/<pid>/mem`), up to
-/// its NUL, or its first `most` bytes when it goes on.
-fn read_from(memory: &std::fs::File, at: u64, most: usize) -> Option<Vec<u8>> {
-    use std::os::unix::fs::FileExt;
-    let mut text = Vec::new();
-    let mut chunk = [0u8; 256];
-    while text.len() < most {
-        let want = chunk.len().min(most - text.len());
-        let n = memory
-            .read_at(&mut chunk[..want], at + text.len() as u64)
-            .ok()?;
-        if n == 0 {
-            return None;
-        }
-        if let Some(end) = chunk[..n].iter().position(|&b| b == 0) {
-            text.extend_from_slice(&chunk[..end]);
-            return Some(text);
-        }
-        text.extend_from_slice(&chunk[..n]);
-    }
-    Some(text)
-}
-
-/// The interpreters a script starts (its `#!` line, and that one's, as
-/// the kernel follows them, four deep at most), each a program that runs
-/// too.
-pub fn interpreters(file: &Path) -> Vec<Started> {
-    let mut chain = Vec::new();
-    let mut at = file.to_path_buf();
-    for _ in 0..4 {
-        let Some(next) = shebang(&at).and_then(program) else {
-            break;
-        };
-        at = next.file.clone();
-        chain.push(next);
-    }
-    chain
-}
-
-/// The interpreter a `#!` line names, if `file` starts with one.
-fn shebang(file: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::OpenOptionsExt;
-    // Never waiting: a program may have put a FIFO where the file was
-    // (read without blocking, and only a regular file), or a link.
-    let mut opened = std::fs::File::options()
-        .read(true)
-        .custom_flags(libc::O_NONBLOCK | libc::O_NOFOLLOW)
-        .open(file)
-        .ok()?;
-    if !opened.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut head = [0u8; 256];
-    let n = opened.read(&mut head).ok()?;
-    let line = head[..n].strip_prefix(b"#!")?;
-    let line = &line[..line.iter().position(|&b| b == b'\n').unwrap_or(line.len())];
-    let line = String::from_utf8_lossy(line);
-    let interpreter = line.split_whitespace().next()?;
-    interpreter
-        .starts_with('/')
-        .then(|| PathBuf::from(interpreter))
+    let path = read_path(call.pid, at)?;
+    Some(path.and_then(|path| Caller(call.pid).starts(dirfd, &path)))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
 
     #[test]
     fn a_memory_file_made_here_never_runs() {
@@ -633,46 +589,6 @@ mod tests {
     }
 
     #[test]
-    fn a_scripts_interpreters_run_too() {
-        let dir = std::env::temp_dir().join(format!("lnk-execs-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let sh =
-            link_files::find_program("sh", &std::ffi::OsString::from("/usr/bin:/bin")).unwrap();
-        let script = dir.join("run.sh");
-        std::fs::write(&script, format!("#!{} -e\necho hi\n", sh.display())).unwrap();
-        let inner = dir.join("inner");
-        std::fs::write(&inner, format!("#!{}\n", script.display())).unwrap();
-        let chain = interpreters(&inner);
-        let files: Vec<_> = chain.iter().map(|s| s.file.clone()).collect();
-        assert_eq!(
-            files,
-            [script.canonicalize().unwrap(), sh.canonicalize().unwrap()]
-        );
-        assert!(interpreters(&sh.canonicalize().unwrap()).is_empty());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
-    fn a_fifo_or_a_link_in_a_files_place_holds_nothing_up() {
-        let dir = std::env::temp_dir().join(format!("lnk-execs-fifo-{}", std::process::id()));
-        std::fs::create_dir_all(dir.join("real/sub")).unwrap();
-        let fifo = dir.join("fifo");
-        let path = std::ffi::CString::new(fifo.display().to_string()).unwrap();
-        assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
-        // Read at once, nothing found: never a wait for a writer.
-        let started = std::time::Instant::now();
-        assert!(interpreters(&fifo).is_empty());
-        assert!(started.elapsed() < std::time::Duration::from_secs(1));
-        // A link, then `..`: where the kernel goes, through the link.
-        std::fs::write(dir.join("real/tool"), "").unwrap();
-        std::os::unix::fs::symlink(dir.join("real/sub"), dir.join("link")).unwrap();
-        let found = program(dir.join("link/../tool")).unwrap();
-        assert_eq!(found.file, dir.join("real/tool").canonicalize().unwrap());
-        assert!(program(dir.join("link/../nothing")).is_none());
-        let _ = std::fs::remove_dir_all(dir);
-    }
-
-    #[test]
     fn a_link_to_a_listed_program_is_that_program() {
         let dir = std::env::temp_dir().join(format!("lnk-execs-link-{}", std::process::id()));
         std::fs::create_dir_all(dir.join("bin")).unwrap();
@@ -696,10 +612,11 @@ mod tests {
     #[test]
     #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
     fn the_end_waits_for_every_exec_taken_to_be_reported() {
-        let reports = Reports::new(Watch::Refusals {
+        let watch = Watch::Refusals {
             programs: Vec::new(),
             written: Vec::new(),
-        });
+        };
+        let reports = Reports::new(watch, Scripts::default());
         let reported = std::sync::atomic::AtomicBool::new(false);
         let (taken, take) = std::sync::mpsc::channel();
         std::thread::scope(|scope| {
@@ -731,32 +648,39 @@ mod tests {
             file: "/usr/lib/node/node".into(),
         };
         assert_eq!(
-            refusal(&started, &started, &[]),
+            refusal(&started, &started, &[], &[]),
             "lnk sandbox: refused /work/run.sh: add it to [commands] allow"
         );
         assert_eq!(
-            refusal(&node, &started, &[]),
+            refusal(&node, &started, &[], &[]),
             "lnk sandbox: refused /usr/bin/node (/work/run.sh's interpreter): grant its \
              toolchain, node (--commands.toolchains node), or add it to [commands] allow"
         );
     }
 
-    /// A program in a folder the sandbox writes never runs, listed or
-    /// not: its refusal says so and names a toolchain's build folder,
-    /// never `[commands] allow`.
+    /// A program in a folder the sandbox writes runs only by the toolchain
+    /// that compiles it: its refusal says so and names those that do, never
+    /// `[commands] allow`.
     #[test]
-    fn a_refusal_in_a_written_folder_names_a_build_folder() {
+    fn a_refusal_in_a_written_folder_names_the_toolchains_that_compile() {
         let prime = Started {
             given: "/home/a/work/./prime".into(),
             file: "/home/a/work/prime".into(),
         };
-        let said = refusal(&prime, &prime, &["/home/a/work".into()]);
+        let said = refusal(&prime, &prime, &["/home/a/work".into()], &[]);
         assert!(
             said.starts_with("lnk sandbox: refused /home/a/work/./prime: "),
             "{said}"
         );
         assert!(said.contains("a folder the sandbox writes"), "{said}");
-        assert!(said.contains("build folder"), "{said}");
+        let grant = said.split_once("--commands.toolchains ").unwrap().1;
+        for (toolchain, declared) in link_sandbox_contract::toolchains::all() {
+            let named = grant.split_once(')').unwrap().0;
+            let named = named
+                .split([',', ' '])
+                .any(|name| name == format!("{toolchain:?}").to_lowercase());
+            assert_eq!(named, declared.runs_written, "{toolchain:?}: {said}");
+        }
         assert!(!said.contains("[commands] allow"), "{said}");
     }
 }

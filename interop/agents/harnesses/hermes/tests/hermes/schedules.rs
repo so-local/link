@@ -64,14 +64,39 @@ fn native_export_clear_and_retry_preserve_the_original_and_portable_route() {
 }
 
 #[test]
-fn malformed_native_state_refuses_export_and_remains_untouched() {
+fn malformed_native_state_is_named_not_carried_and_remains_untouched() {
     let home = TempDir::new("hermes-bad-schedule");
     std::fs::create_dir_all(home.join("cron")).unwrap();
     std::fs::write(home.join("cron/jobs.json"), b"{broken").unwrap();
-    let refused = output(&home, &["state", "schedules", home.to_str().unwrap()]);
-    assert!(!refused.status.success());
+    // The export no longer fails on a source it can't parse: it names the
+    // file not carried, so a migration or a clean goes on rather than
+    // stopping on it, and the file is left exactly as it was.
+    let named = output(&home, &["state", "schedules", home.to_str().unwrap()]);
+    assert!(named.status.success(), "{named:?}");
+    let named: Value = serde_json::from_slice(&named.stdout).unwrap();
+    assert!(named["carried"].as_array().unwrap().is_empty());
+    assert_eq!(named["notCarried"].as_array().unwrap().len(), 1);
+    assert!(
+        named["notCarried"][0]["job"]
+            .as_str()
+            .unwrap()
+            .contains("jobs.json")
+    );
     assert_eq!(
         std::fs::read(home.join("cron/jobs.json")).unwrap(),
         b"{broken"
+    );
+}
+
+#[test]
+fn two_schedules_of_one_name_are_both_exported() {
+    let mut jobs = native();
+    let mut second = jobs["jobs"][0].clone();
+    second["id"] = "outbox".into();
+    jobs["jobs"].as_array_mut().unwrap().push(second);
+    link_harness_conformance::tells_schedules_of_one_name_apart(
+        std::path::Path::new(PROGRAM),
+        "cron/jobs.json",
+        &jobs.to_string(),
     );
 }

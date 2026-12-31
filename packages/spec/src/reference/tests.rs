@@ -14,14 +14,17 @@ fn sections(shape: &Value, composed: &[Composed<'_>]) -> String {
 fn each_top_level_key_has_its_section_and_each_field_its_entry() {
     let page = sections(&Exported::of::<Agent>().shape, &[]);
     assert!(page.contains("\n## `model`\n"), "{page}");
-    assert!(page.contains("\n### `thinking`\n\n> **Type** one of `off`, `low`, `high` · **Flag** `--model.thinking`\n\nHow much the model reasons before it answers.\n"), "{page}");
+    assert!(page.contains("\n### `thinking`\n\nHow much the model reasons before it answers.\n\nWrite one of `off`, `low`, `high`. The flag is `--model.thinking`.\n"), "{page}");
     assert!(page.contains("\n## `variables`\n"), "{page}");
     // A list's element fields have entries, set in the list's flag.
     assert!(
-        page.contains("\n### `name`\n\n> **Type** text · **Flag** in `--service`, whole elements"),
+        page.contains("Write text. The `--service` flag takes the whole list."),
         "{page}"
     );
-    assert!(page.contains("**Flag** `--service`"), "{page}");
+    assert!(
+        page.contains("Write a `[[service]]` table for each one."),
+        "{page}"
+    );
 }
 
 #[test]
@@ -205,7 +208,7 @@ fn an_unavailable_field_is_marked_and_a_whole_table_example_holds() {
     assert_eq!(every["tool"]["web"]["a"].as_integer(), Some(2), "{every:?}");
     let at = At::top(&schema);
     let vm = at.child("isolation").and_then(|i| i.child("vm")).unwrap();
-    assert!(line(&vm, &["isolation".into(), "vm".into()]).contains("**Unavailable**"));
+    assert!(guide(&vm, &["isolation".into(), "vm".into()]).contains("isn't available"));
 }
 
 /// A closed choice whose declaration says what each word means lists
@@ -239,8 +242,7 @@ fn a_choice_lists_what_each_word_means() {
     let page = sections(&schema, &[]);
     assert!(
         page.contains(
-            "> **Type** a list, each one of `shell`, `git` · **Flag** `--commands.toolchains`\n\n\
-             Toolchains.\n\n- `shell`: A shell\n- `git`: Git and ssh\n"
+            "Toolchains.\n\nWrite a list of one of `shell`, `git`. The flag is `--commands.toolchains`.\n\n- `shell`: A shell\n- `git`: Git and ssh\n"
         ),
         "{page}"
     );

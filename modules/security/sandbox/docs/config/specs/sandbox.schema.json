@@ -32,7 +32,7 @@
       "description": "The programs it may run: a section needs `allow` or\n`toolchains`, and with a specification one left out runs nothing.\n",
       "properties": {
         "allow": {
-          "description": "Programs, folders of them ending `/`, or `[\"*\"]` for any.\n\nA program is a name on `PATH` or a path. `[\"*\"]` stands alone. A name\nfound in a macOS framework, such as Homebrew's `python3`, runs its whole\nversion, as `toolchains` does; a path is that one program.\n",
+          "description": "Programs, folders of them ending `/`, or `[\"*\"]` for any.\n\nA program is a name on `PATH` or a path. `[\"*\"]` stands alone. A name\nfound in a macOS framework, such as Homebrew's `python3`, runs its whole\nversion, as `toolchains` does. A name also runs the files of that name\nfurther along `PATH` that only root can change, since the first may be a\nscript in front of one. A path is that one program.\n",
           "examples": [
             [
               "sh",
@@ -82,7 +82,7 @@
       "description": "Your folders it reads and writes: a section needs `write` or `read`.\n`read = [\"~\"]` is your whole home, never Link's settings, and a\nproject's dot files that run outside (`.git` among them) stay read only\nunless `write_dot_files` names their folder.\n",
       "properties": {
         "hide": {
-          "description": "Folders closed whatever else opens them.\n\nThe folders of `write` and `read` in them stay open, and it adds\nup across the default table, an OS's and the flags.\n",
+          "description": "Folders and files closed whatever else opens them.\n\nOn Linux a program that reads all the while can catch a file in the\nmoment it's saved: hide the folder that holds it.\n\nThe folders of `write` and `read` in them stay open, and it adds\nup across the default table, an OS's and the flags.\n",
           "examples": [
             [
               "~/code/app/secrets"
@@ -93,13 +93,25 @@
           },
           "type": "array"
         },
+        "keep": {
+          "description": "Folders in those of `write` that it only reads.\n\nOne on your `PATH`, such as a project's `.venv/bin`, has to be here for\nthe project to be written, since what's in it runs outside the sandbox.\n\nThe folders of `write` in them are still written, and it adds up\nacross the default table, an OS's and the flags.\n",
+          "examples": [
+            [
+              "~/code/app/.venv/bin"
+            ]
+          ],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "linux": {
           "$ref": "#/$defs/sandbox.files",
-          "description": "Linux's own keys for this section: each one given replaces the section's there, but `hide`, which adds up."
+          "description": "Linux's own keys for this section: each one given replaces the section's there, but `keep` and `hide`, which add up."
         },
         "macos": {
           "$ref": "#/$defs/sandbox.files",
-          "description": "macOS's own keys for this section: each one given replaces the section's there, but `hide`, which adds up."
+          "description": "macOS's own keys for this section: each one given replaces the section's there, but `keep` and `hide`, which add up."
         },
         "read": {
           "description": "Folders it reads; `\"~\"`, your whole home.",
@@ -346,14 +358,14 @@
       ],
       "type": "string",
       "x-link-values": {
-        "c": "C and C++ compilers and binutils, make, CMake and Ninja, Valgrind, and clangd, with the programs a build makes in build/",
+        "c": "C and C++ compilers and binutils, make, CMake and Ninja, Valgrind, and clangd, with what's compiled in the folders the sandbox writes",
         "desktop": "An X server with no screen (Xvfb), and the keymap compiler and shell it runs",
         "git": "Git, with its own programs and ssh, which it runs for a remote, and your git identity (user.name and user.email) for its commits",
-        "go": "Go, its language server and golangci-lint, with the tests and programs go test and go run build in .go-build/",
+        "go": "Go, its language server and golangci-lint, with the tests and programs go test and go run build in .go-build/, and what's compiled in the folders the sandbox writes",
         "jvm": "Java and Kotlin, their builds (Gradle, Maven), and their language servers",
         "node": "Node.js and its package managers (npm, pnpm, Yarn, Bun), with a package's commands",
         "python": "Python and its project tools (pip, uv, Poetry, tox), with a virtual environment's programs",
-        "rust": "Rust: Cargo, rustc and rust-analyzer, with rustup's toolchains, the linker and binutils, proc-macro servers, and a build's scripts and tests",
+        "rust": "Rust: Cargo, rustc and rust-analyzer, with rustup's toolchains, the linker and binutils, proc-macro servers, a build's scripts and tests, and what's compiled in the folders the sandbox writes",
         "shell": "A shell and the everyday programs a script runs"
       }
     },

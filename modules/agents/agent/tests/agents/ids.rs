@@ -111,7 +111,7 @@ fn a_refused_create_leaves_no_live_id() {
         "--harness",
         "fake",
         "--model.default",
-        "nobody/no-such-model",
+        "openrouter/nobody/no-such-model",
     ]));
     assert!(said.contains("Couldn't ask"), "{said}");
     let ledger = link_files::layout::Hidden::AgentIds.in_home(&world.home);

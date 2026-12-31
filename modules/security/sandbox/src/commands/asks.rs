@@ -2,9 +2,8 @@
 
 use std::time::Duration;
 
-use link_format::{
-    Done, Elapsed, Foreign, Name, Out, Report, Table, Text, Value, cmd, prose, sentence,
-};
+use link_format::{Done, Elapsed, Foreign, Name, Out, Report, Text, cmd, prose, sentence};
+use link_interactions::questions::Said;
 use link_sandbox::bridges::asks;
 use link_sandbox::cli::{self};
 use link_sandbox_proxy::wire;
@@ -21,24 +20,19 @@ pub(crate) fn asks(
         }
         return Ok(Done::shown());
     }
-    let mut table = Table::new(
-        ["ID", "QUESTION", "LEFT"],
-        sentence!("No questions are waiting."),
-    );
-    for ask in &waiting {
-        let text = link_interactions::render::delivery(ask);
-        let one_line = text.split("\n\n").collect::<Vec<_>>().join(" ");
-        let left = ask
-            .question
-            .expires_at
-            .saturating_sub(link_interactions::now());
-        table.row([
-            Value::from(Name::new("question", &ask.response_code)),
-            Value::from(Foreign::new(&one_line)),
-            Value::from(Elapsed(Duration::from_secs(left))),
-        ]);
+    if waiting.is_empty() {
+        out.block(Text(prose!("No questions are waiting.")));
     }
-    out.block(table);
+    for ask in &waiting {
+        let left = ask.question.expires_at;
+        let left = Duration::from_secs(left.saturating_sub(link_interactions::now()));
+        out.block(Text(prose!(
+            "Question {}, with {} left:",
+            Name::new("question", &ask.response_code),
+            Elapsed(left)
+        )));
+        out.block(asks::shown(ask));
+    }
     let mut done = Done::shown();
     if waiting.is_empty() {
         return Ok(done.next(cmd!("lnk sandbox log show"), "see the calls on the wire"));
@@ -62,19 +56,35 @@ pub(crate) fn answer(
     cli::SandboxAnswerArgs { id, answer }: cli::SandboxAnswerArgs,
 ) -> Result<Done, Report> {
     let yes = answer == cli::SandboxAnswerArgsAnswer::Yes;
-    let shown = asks::answer(&wire::dir()?, &id, yes).map_err(|err| {
+    if yes && link_sandbox_contract::run_by_an_agents_tool() {
+        return Err(Report::error(sentence!(
+            "Only you say yes: answer in your connected chat or your own terminal."
+        ))
+        .exit(link_format::Exit::Usage)
+        .next(cmd!("lnk sandbox question list"), "see what is waiting"));
+    }
+    let said = asks::answer(&wire::dir()?, &id, yes).map_err(|err| {
         Report::from(err).next(cmd!("lnk sandbox question list"), "see what is waiting")
     })?;
-    match shown {
-        true if yes => Ok(Done::success(sentence!(
-            "Allowed; awaiting source checks and application."
-        ))
-        .next(cmd!("lnk sandbox log show"), "see what it did")),
-        true => Ok(Done::success(sentence!("Refused."))),
-        false => Err(
-            Report::error(sentence!("No question {} is waiting.", Foreign::new(&id)))
-                .why(prose!("It was answered, or it was no in time."))
-                .next(cmd!("lnk sandbox question list"), "see what is waiting"),
+    let done = match said {
+        Some(Said::Counted) if yes => sentence!("Allowed; awaiting source checks and application."),
+        Some(Said::Counted) => return Ok(Done::success(sentence!("Refused."))),
+        Some(Said::Unconfirmed(why)) => sentence!(
+            "Your answer is saved, but Link couldn't read whether it came in time: {}.",
+            Foreign::new(&why)
         ),
-    }
+        over => {
+            let why = match &over {
+                Some(_) => asks::why_not(over.as_ref()),
+                None => "no sandbox has one, or Link no longer keeps it",
+            };
+            return Err(Report::error(sentence!(
+                "No question {} is waiting: {}.",
+                Foreign::new(&id),
+                Foreign::new(why)
+            ))
+            .next(cmd!("lnk sandbox question list"), "see what is waiting"));
+        }
+    };
+    Ok(Done::success(done).next(cmd!("lnk sandbox log show"), "see what it did"))
 }

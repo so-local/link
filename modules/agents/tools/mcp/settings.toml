@@ -6,10 +6,25 @@ calls = 8
 # The most one message from the client may hold, in bytes.
 message_max = 1048576
 # The most of a command's output kept, standard output and error each,
-# in bytes. Past it, the call answers that the output was too long.
+# in bytes. The rest is read and dropped, so the command ends as it would,
+# and the call says how much there was.
 answer_max = 1048576
 # The longest one command runs, in milliseconds: an hour, since moving
 # an agent or making a box takes minutes.
 time_ms = 3600000
+# How long a command told to stop, as Ctrl-C tells it, has to stop what it
+# began elsewhere before it's ended, in milliseconds: more than the twelve
+# seconds `lnk agent chat send` takes to stop the turn it waits on.
+stop_ms = 15000
+# How long the commands at work have to stop once the client is gone, in
+# milliseconds: less than the two seconds of a sandbox's `tool_stop`, past
+# which it ends this server whole.
+leave_ms = 1500
+# The commands that print only Local Link's own words, its manual: never
+# marked as someone else's.
+own_words = ["man", "manual"]
+# The longest Local Link is given to name its commands, in milliseconds,
+# which it does in well under one second: past it, a command's help is
+# marked as someone else's.
+registry_ms = 5000
 protocol_version = "2025-06-18"
-instructions = "Run any Local Link command with the lnk tool. `man` reads Local Link's manual, and `<command> --help` shows a command's flags."

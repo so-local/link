@@ -11,97 +11,82 @@ use std::{
 };
 
 use anyhow::Context;
+pub(crate) use link_types::written_v4;
 
 /// Addresses a sandbox never reaches through its proxy, by their range:
 /// loopback, its networks, and a cloud's metadata service. (This machine's
 /// other addresses are [`this_machine`].) Link's web tool, outside every
 /// sandbox, never fetches them either.
 pub fn forbidden(ip: IpAddr) -> bool {
+    // Under this network's own NAT64 prefixes, refused for any IPv4
+    // address it may reach, or for its own range as any other.
+    let translated = match ip {
+        IpAddr::V6(v6) if written_v4(v6).is_none() => crate::nat64::translated(v6),
+        _ => Vec::new(),
+    };
+    link_types::reserved(ip)
+        || translated
+            .into_iter()
+            .any(|v4| link_types::reserved(IpAddr::V4(v4)))
+}
+
+/// `ip` as the address it is on any network: an IPv6 one with an IPv4
+/// address written inside it ([`written_v4`]) as that one. What this
+/// network alone makes of it is [`reached`]'s.
+pub fn canonical(ip: IpAddr) -> IpAddr {
     match ip {
-        IpAddr::V4(ip) => {
-            let [a, b, ..] = ip.octets();
-            ip.is_loopback()
-                || ip.is_private()
-                || ip.is_link_local()
-                || ip.is_unspecified()
-                || ip.is_broadcast()
-                || ip.is_multicast()
-                || a == 0
-                // Shared address space (carrier-grade NAT, Tailscale).
-                || (a == 100 && (64..128).contains(&b))
-                // IETF protocol assignments, benchmarking, and reserved.
-                || (a == 192 && b == 0 && ip.octets()[2] == 0)
-                || (a == 198 && (18..20).contains(&b))
-                // Documentation (TEST-NET-1, -2 and -3), never a real host.
-                || (a == 192 && b == 0 && ip.octets()[2] == 2)
-                || (a == 198 && b == 51 && ip.octets()[2] == 100)
-                || (a == 203 && b == 0 && ip.octets()[2] == 113)
-                || a >= 240
-                // Azure's host for its machines (their metadata and
-                // agent), at a public address.
-                || ip.octets() == [168, 63, 129, 16]
-        }
-        IpAddr::V6(ip) => {
-            // IPv4 inside IPv6 reaches that IPv4 address: mapped
-            // (`::ffff:a.b.c.d`), compatible (`::a.b.c.d`), NAT64
-            // (`64:ff9b::a.b.c.d`, and the local `64:ff9b:1::/48`) and 6to4
-            // (`2002:<v4>::`).
-            if let Some(v4) = inner_v4(ip) {
-                return forbidden(IpAddr::V4(v4));
-            }
-            let s = ip.segments();
-            if s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1 {
-                return true;
-            }
-            let first = ip.segments()[0];
-            ip.is_loopback()
-                || ip.is_unspecified()
-                || ip.is_multicast()
-                // Unique local (fc00::/7), link-local (fe80::/10) and the
-                // retired site-local (fec0::/10), which some networks route.
-                || (first & 0xfe00) == 0xfc00
-                || (first & 0xffc0) == 0xfe80
-                || (first & 0xffc0) == 0xfec0
-                // Teredo (2001::/32), IPv6 tunnelled over IPv4 to an IPv4
-                // address written inside it, inverted.
-                || (first == 0x2001 && s[1] == 0)
-                // Documentation (2001:db8::/32 and 3fff::/20).
-                || (first == 0x2001 && s[1] == 0x0db8)
-                || (first & 0xfff0) == 0x3ff0
-        }
+        IpAddr::V6(v6) => written_v4(v6).map_or(ip, IpAddr::V4),
+        IpAddr::V4(_) => ip,
     }
 }
 
-/// The IPv4 address an IPv6 one reaches, written inside it: mapped
-/// (`::ffff:a.b.c.d`), compatible (`::a.b.c.d`), NAT64
-/// (`64:ff9b::a.b.c.d`) or 6to4 (`2002:<v4>::`).
-fn inner_v4(ip: std::net::Ipv6Addr) -> Option<std::net::Ipv4Addr> {
-    let s = ip.segments();
-    let v4 = |hi: u16, lo: u16| {
-        std::net::Ipv4Addr::from([(hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8])
+/// Every address `ip` may reach: itself ([`canonical`]) first, then each
+/// IPv4 one under a NAT64 prefix learned ([`crate::nat64`]). A check that
+/// refuses, refuses `ip` for any of them; one that allows asks it of all.
+pub fn reached(ip: IpAddr) -> Vec<IpAddr> {
+    let own = canonical(ip);
+    let translated = match own {
+        IpAddr::V6(v6) => crate::nat64::translated(v6),
+        IpAddr::V4(_) => Vec::new(),
     };
-    if let Some(v4) = ip.to_ipv4_mapped() {
-        return Some(v4);
-    }
-    if s[..6] == [0; 6] && !ip.is_loopback() && !ip.is_unspecified() {
-        return Some(v4(s[6], s[7]));
-    }
-    if s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
-        return Some(v4(s[6], s[7]));
-    }
-    (s[0] == 0x2002).then(|| v4(s[1], s[2]))
+    std::iter::once(own)
+        .chain(translated.into_iter().map(IpAddr::V4))
+        .collect()
 }
 
 /// Whether `ip` is one of this machine's own addresses, whatever its
 /// range: a server's public address on its network interface reaches its
 /// own servers, written plainly or inside IPv6. Binding to an address
-/// works only where it's this machine's; nothing is sent.
+/// works only where it's this machine's; nothing is sent. One the system
+/// can't be asked about, out of descriptors say, is taken as its own.
 pub fn this_machine(ip: IpAddr) -> bool {
-    let ip = match ip {
-        IpAddr::V6(v6) => inner_v4(v6).map(IpAddr::V4).unwrap_or(ip),
-        v4 => v4,
-    };
-    std::net::UdpSocket::bind(SocketAddr::new(ip, 0)).is_ok()
+    let here = |ip| is_ours(std::net::UdpSocket::bind(SocketAddr::new(ip, 0)).map(drop));
+    reached(ip).into_iter().any(here)
+}
+
+/// Whether an address is this machine's, by what binding to it came to:
+/// not one, where the system says it isn't here (`EADDRNOTAVAIL`) or that
+/// it has no addresses of its kind (`EAFNOSUPPORT`, no IPv6). Any other
+/// failure says nothing of the address, so it's said, and taken as one.
+fn is_ours(bound: std::io::Result<()>) -> bool {
+    match bound {
+        Ok(()) => true,
+        Err(err)
+            if matches!(
+                err.raw_os_error(),
+                Some(libc::EADDRNOTAVAIL | libc::EAFNOSUPPORT)
+            ) =>
+        {
+            false
+        }
+        Err(err) => {
+            link_format::aside_failed(
+                "ask whether an address is this machine's, so it's taken as one",
+                &err,
+            );
+            true
+        }
+    }
 }
 
 /// An error unless `pattern` names hosts: a name (`api.anthropic.com`),
@@ -131,6 +116,48 @@ pub fn check_host(pattern: &str) -> anyhow::Result<()> {
         "{pattern:?} isn't a host: a name (example.com), *.example.com, or an IP address"
     );
     Ok(())
+}
+
+/// `text`, one host reached over HTTPS, as it's kept: a name in lower case,
+/// and its port where that isn't HTTPS's own (`models.example:8443`). An
+/// error for anything else: `*`, an IP address, a user or a path.
+pub fn https_host(text: &str) -> anyhow::Result<String> {
+    let (name, port) = match text.split_once(':') {
+        Some((name, port)) => (name, Some(port)),
+        None => (text, None),
+    };
+    check_host(name)?;
+    anyhow::ensure!(
+        !name.contains('*') && name.parse::<std::net::IpAddr>().is_err(),
+        "{name} isn't one host's name"
+    );
+    let port = port
+        .map(|port| {
+            let plain = port.bytes().all(|b| b.is_ascii_digit());
+            let read = port.parse::<u16>().ok().filter(|port| plain && *port != 0);
+            read.ok_or_else(|| anyhow::anyhow!("{port:?} in {text:?} isn't a port: 1 to 65535"))
+        })
+        .transpose()?;
+    let name = name.to_ascii_lowercase();
+    Ok(match port {
+        None | Some(HTTPS) => name,
+        Some(port) => format!("{name}:{port}"),
+    })
+}
+
+/// HTTPS's own port.
+pub const HTTPS: u16 = 443;
+
+/// The name and the port of `host`, as [`https_host`] keeps one.
+pub fn name_and_port(host: &str) -> anyhow::Result<(&str, u16)> {
+    match host.split_once(':') {
+        None => Ok((host, HTTPS)),
+        Some((name, port)) => {
+            let port = port.parse();
+            let port = port.map_err(|err| anyhow::anyhow!("{host:?}'s port: {err}"))?;
+            Ok((name, port))
+        }
+    }
 }
 
 /// An error unless `entry` names machines of a network: `*`, an address,
@@ -226,9 +253,23 @@ pub enum Upstream {
     /// a sandbox asks for is looked up on this machine. A machine whose
     /// traffic leaves only through a filtering proxy of its network.
     Http(SocketAddr),
+    /// The same HTTP proxy on a Unix socket of this machine, one only its
+    /// user reaches: an exit of one sandbox's own, which resolves and
+    /// refuses as [`Upstream::Http`] does.
+    HttpUnix(PathBuf),
 }
 
 impl Upstream {
+    /// Whether it resolves each name itself, so no name a sandbox asks for
+    /// is looked up on this machine: an HTTP proxy, at an address or on a
+    /// socket. Any other is handed addresses resolved here.
+    pub fn resolves_names(&self) -> bool {
+        match self {
+            Self::Http(_) | Self::HttpUnix(_) => true,
+            Self::Direct | Self::Socks5(_) | Self::Socks5Unix(_) => false,
+        }
+    }
+
     /// It as [`Upstream::parse`] reads it.
     pub fn text(&self) -> String {
         match self {
@@ -236,15 +277,21 @@ impl Upstream {
             Self::Socks5(addr) => format!("socks5://{addr}"),
             Self::Socks5Unix(path) => format!("socks5://{}", path.display()),
             Self::Http(addr) => format!("http://{addr}"),
+            Self::HttpUnix(path) => format!("http://{}", path.display()),
         }
     }
 
     /// `direct`, `socks5://127.0.0.1:<port>`, `socks5://<socket>` with
-    /// the socket's absolute path (`socks5:///home/me/...`), or
-    /// `http://<address>:<port>`.
+    /// the socket's absolute path (`socks5:///home/me/...`),
+    /// `http://<address>:<port>`, or `http://<socket>` the same way.
     pub fn parse(text: &str) -> anyhow::Result<Self> {
         if text == "direct" {
             return Ok(Self::Direct);
+        }
+        if let Some(rest) = text.strip_prefix("http://")
+            && rest.starts_with('/')
+        {
+            return Ok(Self::HttpUnix(socket_path(text, rest)?));
         }
         if let Some(rest) = text.strip_prefix("http://") {
             let addr: SocketAddr = rest
@@ -260,19 +307,12 @@ impl Upstream {
         let rest = text.strip_prefix("socks5://").with_context(|| {
             format!(
                 "{text:?}: an upstream is direct, socks5://127.0.0.1:<port>, \
-                 socks5://<a socket's absolute path> or http://<address>:<port>"
+                 socks5://<a socket's absolute path>, http://<address>:<port> or \
+                 http://<a socket's absolute path>"
             )
         })?;
         if rest.starts_with('/') {
-            let path = Path::new(rest);
-            anyhow::ensure!(
-                !rest.contains('\0')
-                    && path
-                        .components()
-                        .all(|c| matches!(c, Component::RootDir | Component::Normal(_))),
-                "{text:?} isn't a socket's absolute path"
-            );
-            return Ok(Self::Socks5Unix(path.to_path_buf()));
+            return Ok(Self::Socks5Unix(socket_path(text, rest)?));
         }
         let addr: SocketAddr = rest
             .parse()
@@ -283,6 +323,20 @@ impl Upstream {
         );
         Ok(Self::Socks5(addr))
     }
+}
+
+/// `rest`, the part of upstream `text` naming a socket, as its absolute
+/// path: no `.` or `..` in it.
+fn socket_path(text: &str, rest: &str) -> anyhow::Result<PathBuf> {
+    let path = Path::new(rest);
+    anyhow::ensure!(
+        !rest.contains('\0')
+            && path
+                .components()
+                .all(|c| matches!(c, Component::RootDir | Component::Normal(_))),
+        "{text:?} isn't a socket's absolute path"
+    );
+    Ok(path.to_path_buf())
 }
 
 /// Where this machine's own network leaves from, which is the proxy its
@@ -375,6 +429,46 @@ mod tests {
     /// Retired, tunnelled and documentation ranges are never reached;
     /// public addresses beside them are.
     #[test]
+    fn an_https_host_keeps_only_a_port_of_its_own() {
+        for (given, kept, reached) in [
+            ("Models.Example", "models.example", ("models.example", 443)),
+            (
+                "models.example:443",
+                "models.example",
+                ("models.example", 443),
+            ),
+            (
+                "Models.Example:8443",
+                "models.example:8443",
+                ("models.example", 8443),
+            ),
+            (
+                "models.example:08443",
+                "models.example:8443",
+                ("models.example", 8443),
+            ),
+        ] {
+            assert_eq!(https_host(given).unwrap(), kept);
+            assert_eq!(name_and_port(kept).unwrap(), reached);
+        }
+        for bad in [
+            "models.example:",
+            "models.example:0",
+            "models.example:+1",
+            "models.example:65536",
+            "models.example:1:2",
+            "192.0.2.1:8443",
+            "[::1]:8443",
+            "*.example:8443",
+            "localhost:8443",
+            "me@models.example:8443",
+            "models.example:8443/v1",
+        ] {
+            assert!(https_host(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
     fn retired_tunnelled_and_documentation_ranges_are_forbidden() {
         for refused in [
             "fec0::1",
@@ -387,6 +481,16 @@ mod tests {
             "192.0.2.1",
             "198.51.100.1",
             "203.0.113.1",
+            // Translated (SIIT), ISATAP under any prefix, 6to4's relays,
+            // discard-only, benchmarking and segment routing.
+            "::ffff:0:127.0.0.1",
+            "::ffff:0:a9fe:a9fe",
+            "2606:4700::5efe:a00:1",
+            "2606:4700::200:5efe:808:808",
+            "192.88.99.1",
+            "100::1",
+            "2001:2::1",
+            "5f00::1",
         ] {
             assert!(forbidden(refused.parse().unwrap()), "{refused}");
         }
@@ -396,8 +500,28 @@ mod tests {
             "4000::1",
             "203.0.114.1",
             "198.51.101.1",
+            "::ffff:0:808:808",
+            "2606:4700:0:5efe::1",
+            "192.88.98.1",
+            "100:0:1::1",
+            "2001:2:1::1",
+            "5f01::1",
         ] {
             assert!(!forbidden(allowed.parse().unwrap()), "{allowed}");
+        }
+    }
+
+    /// Only the system's word that an address isn't here, or that it has no
+    /// such addresses, makes it another machine's: a bind that failed for
+    /// want of a descriptor or a permission told nothing of the address.
+    #[test]
+    fn an_address_that_cant_be_asked_about_is_this_machines() {
+        let failed = |code| is_ours(Err(std::io::Error::from_raw_os_error(code)));
+        for elsewhere in [libc::EADDRNOTAVAIL, libc::EAFNOSUPPORT] {
+            assert!(!failed(elsewhere), "error {elsewhere}");
+        }
+        for untold in [libc::EMFILE, libc::ENFILE, libc::ENOBUFS, libc::EPERM] {
+            assert!(failed(untold), "error {untold}");
         }
     }
 
@@ -493,6 +617,10 @@ mod tests {
         );
         assert!(Upstream::parse("socks5://10.0.0.1:1080").is_err());
         assert!(Upstream::parse("socks5:///home/me/../other/upstream.sock").is_err());
+        let http = Upstream::parse("http:///run/upstream/slot-0.sock").unwrap();
+        assert_eq!(http, Upstream::HttpUnix("/run/upstream/slot-0.sock".into()));
+        assert_eq!(Upstream::parse(&http.text()).unwrap(), http);
+        assert!(Upstream::parse("http:///run/upstream/../egress.sock").is_err());
         assert!(Upstream::parse("socks5://upstream.sock").is_err());
         assert!(Upstream::parse("http://x").is_err());
         assert_eq!(

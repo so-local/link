@@ -1,4 +1,4 @@
-# Hermes 0.23.6, commit a6d60eda2aa6d0bf59189a79647ca8e35600a141.
+# Hermes 1.0.8, commit a6a705983d77be85fa50121eb5f7768f4f6c321d.
 # ACP session creation must not wait for an unrelated public registry.
 
 # Provider labels and credential discovery also read the registry. Scope every
@@ -84,7 +84,8 @@ def _link_hosted_relay(base_url: str) -> bool:
         parsed = urlparse((base_url or "").strip())
         return (parsed.scheme == "http"
                 and parsed.hostname in {"127.0.0.1", "localhost", "::1"}
-                and parsed.path.rstrip("/") in {"/_link/model", "/_link/model/v1"}
+                and parsed.path.rstrip("/").removesuffix("/v1") in {
+                    "/_link/model", "/_link/model-at", "/_link/model-at-fallback"}
                 and parsed.username is None and parsed.password is None
                 and not parsed.query and not parsed.fragment)
     except ValueError:
@@ -129,12 +130,12 @@ def is_local_endpoint(base_url: str) -> bool:
 [[patches]]
 path = "agent/model_metadata.py"
 before = '''
-def detect_local_server_type(base_url: str, api_key: str = "") -> Optional[str]:
+def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[str]:
     """Probe known endpoints: "ollama", "lm-studio", "vllm", "llamacpp", or None (TTL-cached)."""
     import httpx
 '''
 after = '''
-def detect_local_server_type(base_url: str, api_key: str = "") -> Optional[str]:
+def detect_local_server_type(base_url: str, api_key: object = "") -> Optional[str]:
     """Probe known endpoints: "ollama", "lm-studio", "vllm", "llamacpp", or None (TTL-cached)."""
     if _link_hosted_relay(base_url) or _link_local_route(base_url):
         return None
@@ -200,6 +201,36 @@ def _is_anthropic_compatible_host(url: str) -> bool:
         return False
 '''
 
+# Hermes drops a configured Anthropic address it doesn't recognize and asks
+# api.anthropic.com instead, so the main model never reached Link's relay.
+[[patches]]
+path = "hermes_cli/runtime_provider.py"
+before = '''
+def _anthropic_base_url_override_ok(base_url: str) -> bool:
+    """Whether a configured ``model.base_url`` plausibly speaks the Anthropic Messages protocol:
+    official Anthropic/Claude hosts, Azure Foundry, or ``/anthropic`` / Kimi ``/coding`` proxies
+    (the same signal :func:`_detect_api_mode_for_url` uses). Otherwise the caller falls back to
+    ``https://api.anthropic.com`` so a stale non-Anthropic URL cannot hijack native Anthropic."""
+    candidate = (base_url or "").strip()
+    hostname = (base_url_hostname(candidate) or "").lower() if candidate else ""
+    return bool(hostname) and (hostname == "api.anthropic.com" or hostname.endswith((".anthropic.com", ".claude.com", ".azure.com"))
+                               or _detect_api_mode_for_url(candidate) == "anthropic_messages")
+'''
+after = '''
+def _anthropic_base_url_override_ok(base_url: str) -> bool:
+    """Whether a configured ``model.base_url`` plausibly speaks the Anthropic Messages protocol:
+    official Anthropic/Claude hosts, Azure Foundry, or ``/anthropic`` / Kimi ``/coding`` proxies
+    (the same signal :func:`_detect_api_mode_for_url` uses). Otherwise the caller falls back to
+    ``https://api.anthropic.com`` so a stale non-Anthropic URL cannot hijack native Anthropic."""
+    candidate = (base_url or "").strip()
+    from agent.model_metadata import _link_hosted_relay
+    if _link_hosted_relay(candidate):
+        return True
+    hostname = (base_url_hostname(candidate) or "").lower() if candidate else ""
+    return bool(hostname) and (hostname == "api.anthropic.com" or hostname.endswith((".anthropic.com", ".claude.com", ".azure.com"))
+                               or _detect_api_mode_for_url(candidate) == "anthropic_messages")
+'''
+
 # Link owns this profile's foreground gateway. A reconnect after its death
 # must fail instead of silently starting a daemon outside that ownership.
 [[patches]]
@@ -207,11 +238,16 @@ path = "hermes_cli/gateway_client.py"
 before = '''
         # A client's own start: the daemon it may launch ends itself once idle (no client, adapter,
         # cron/kanban work or admission), and the next client starts a fresh one.
-        result = refused or await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True)
+        if sessions_only is None:
+            sessions_only = os.environ.get("HERMES_SINGLE_QUERY_SESSION") == "1"
+        result = refused or await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True,
+                                                    sessions_only=sessions_only)
 '''
 after = '''
         # A client's own start: the daemon it may launch ends itself once idle (no client, adapter,
         # cron/kanban work or admission), and the next client starts a fresh one.
+        if sessions_only is None:
+            sessions_only = os.environ.get("HERMES_SINGLE_QUERY_SESSION") == "1"
         if refused:
             result = refused
         elif os.environ.get("LNK_HERMES_MANAGED_GATEWAY") == "1":
@@ -226,7 +262,8 @@ after = '''
                 result = await asyncio.to_thread(discover_gateway_endpoint, home,
                                                 timeout=min(2.0, max(0.001, deadline - time.monotonic())))
         else:
-            result = await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True)
+            result = await asyncio.to_thread(ensure_gateway_runtime, home, idle_exit=True,
+                                             sessions_only=sessions_only)
 '''
 
 # Link owns this profile's foreground gateway and stops it with its process
@@ -277,13 +314,13 @@ def _probe_models_dev(provider: str, model: str, cfg: Optional[dict[str, Any]]) 
 [[patches]]
 path = "agent/image_routing.py"
 before = '''
-    caps = get_model_capabilities(provider, model, allow_network=True)
+    caps = get_model_capabilities(canonical, model, allow_network=True, **extra)
     return None if caps is None else caps.supports_vision
 '''
 after = '''
     from agent.auxiliary_client import _aux_probe_active
-    caps = get_model_capabilities(provider, model,
-                                  allow_network=not (_link_schema_only.get() or _aux_probe_active()))
+    caps = get_model_capabilities(canonical, model,
+                                  allow_network=not (_link_schema_only.get() or _aux_probe_active()), **extra)
     return None if caps is None else caps.supports_vision
 '''
 
@@ -306,4 +343,38 @@ before = '''
 '''
 after = '''
     return check_video_requirements() or _should_use_native_vision_fast_path()
+'''
+
+# A turn lost when the gateway stopped refuses every later message until its
+# owner sends `/discard <id>`. Link closes it as `/discard` does when the next
+# message comes: it stays recorded, is never run again, and the message goes.
+[[patches]]
+path = "acp_adapter/gateway_server.py"
+before = '''
+        if self._has_unknown(session_id):
+            # Only a text-only /discard passes a lost turn, recognised BEFORE staging: a refused
+'''
+after = '''
+        if self._has_unknown(session_id):
+            await self._link_close_unknown(session_id)
+        if self._has_unknown(session_id):
+            # Only a text-only /discard passes a lost turn, recognised BEFORE staging: a refused
+'''
+
+[[patches]]
+path = "acp_adapter/gateway_server.py"
+before = '''
+    async def _refresh_unknown_for_prompt(self, session_id):
+'''
+after = '''
+    async def _link_close_unknown(self, session_id):
+        client = await self._client()
+        for row in list(self._snapshots[session_id].get("pending", [])):
+            if row.get("status") == "unknown":
+                await client.rpc("prompt.resolve_unknown", session_id=session_id,
+                                 admission_id=row["admission_id"],
+                                 execution_generation=row["execution_generation"])
+        await self._refresh_unknown(session_id)
+
+    async def _refresh_unknown_for_prompt(self, session_id):
 '''

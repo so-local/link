@@ -1,14 +1,21 @@
-//! An idle agent holding nothing: where this machine's one bridge carries
-//! it ([`crate::bridges`]), an agent its spec lets stop when idle (`[run]
-//! idle_after`) holds no process, memory or port of its own between
-//! messages. The bridge listens on the agent's endpoint port for it, its
+//! An idle agent holding nothing but its bridge: an agent its spec lets
+//! stop when idle (`[run] idle_after`) runs no harness, helper or sandbox
+//! between messages. Its bridge, its own ([`crate::bridge::run`]) or this
+//! machine's one for all ([`crate::bridges`]), listens on the agent's
+//! endpoint port for it, its
 //! front door ([`Door`]): each connection is passed into the agent's
 //! sandbox through its proxy's folder (`in.sock`), as its proxy would,
 //! and an agent asleep is started first. With no byte through the door,
 //! no answer still coming through it (however long the answer pauses:
 //! [`exchange`]), no turn running and no background command for
 //! `idle_after`, the agent's job is stopped: its service, or, in a
-//! terminal, the start's child.
+//! terminal, the start's child. A command the harness left running
+//! ([`commands`]) keeps it awake too, and so does a turn its harness says
+//! is open ([`reaching::turns`]), whose caller may be gone.
+//!
+//! What it may reach is its start's to say. So one whose access changed
+//! while it slept ([`access`]) is started anew, never woken with what it
+//! had; and one that's paused is never woken.
 //!
 //! On Linux, for an agent sandboxed behind its proxy, its proxy serves
 //! its endpoint into the sandbox through its folder, so the bridge serves
@@ -33,20 +40,31 @@ use serde::{Deserialize, Serialize};
 
 use crate::bridge::Carrying;
 
+mod access;
+mod anew;
+pub use access::access;
+mod commands;
 mod exchange;
 use exchange::Exchange;
 mod jobs;
 mod listening;
 mod reaching;
 pub use jobs::run_in_terminal;
-use jobs::{start_job, start_shared, stop_job};
-pub use reaching::forget;
-use reaching::{answers, busy, connected, pipe_tcp, proxy_runs, reach_inside, set_mark};
+use jobs::{job_pid, job_runs, start_job, start_shared, stop_job};
+use reaching::{
+    Asked, answers, asked, busy, connected, pipe_tcp, proxy_runs, reach_inside, set_mark, turns,
+};
+pub use reaching::{forget, make_ready, open_turns};
 
 /// How an agent that stops when idle is woken and put to sleep: what its
-/// record with the bridge says ([`crate::bridges::Record`]).
+/// plan says ([`crate::bridge::Plan`]), or its record with this machine's
+/// one bridge ([`crate::bridges::Record`]).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Sleep {
+    /// Whose it is, by name.
+    pub agent: String,
+    /// What its access was made from as it started ([`access`]).
+    pub access: String,
     /// Its endpoint's port, which the bridge serves for it.
     pub port: u16,
     /// Its proxy's folder: `in.sock`, into its sandbox, and `out.sock`,
@@ -104,6 +122,11 @@ pub fn asleep(key: &str) -> bool {
     mark_of(key).exists()
 }
 
+/// Whether the agent of a name may start again by itself now, asked as it
+/// wakes: why not, or what holds it for that while, none where a move
+/// that's still copying it does.
+pub type MayWake = fn(&str) -> anyhow::Result<Option<Box<dyn std::any::Any>>>;
+
 /// An agent's front door while the bridge carries it.
 pub struct Door {
     state: Arc<State>,
@@ -112,6 +135,8 @@ pub struct Door {
 
 struct State {
     key: String,
+    name: String,
+    may_wake: MayWake,
     sleep: Sleep,
     carrying: Arc<Carrying>,
     /// Its background commands' sweep, run as it wakes.
@@ -126,12 +151,21 @@ struct State {
     /// When a byte last went through the door, or it last woke.
     last: Mutex<Instant>,
     stop: AtomicBool,
+    /// The access it was last started anew for, and when, so a start that
+    /// fails is tried again, but not again and again.
+    anew: Mutex<Option<anew::Tried>>,
+    /// The helpers its harness keeps for itself, each seen before anyone
+    /// could ask it anything: no work it left running.
+    helpers: Mutex<commands::Helpers>,
 }
 
 /// A connection open through the door: to end as the agent stops, and
 /// what it carries, whether an answer is still coming on it.
 struct Open {
     client: TcpStream,
+    /// Whether it's past the wake: one that isn't waits for the agent to
+    /// sleep, then wakes it.
+    inside: Arc<AtomicBool>,
     exchange: Arc<Mutex<Exchange>>,
 }
 
@@ -148,38 +182,59 @@ fn answering(open: &std::collections::BTreeMap<usize, Open>) -> bool {
 /// How often an agent is looked at for being idle.
 const LOOK: Duration = Duration::from_secs(1);
 
+/// How often a starting harness's own helpers are looked for.
+const LEARN: Duration = Duration::from_millis(250);
+
+/// How long a harness that listens is looked at while the gateway behind
+/// it hasn't opened: longer than any adapter waits for its own.
+const OPENING: Duration = Duration::from_secs(300);
+
+/// How many times in its `idle_after` the connections to an agent's port
+/// are asked of the system, which on a Mac starts a program.
+const PORT_LOOKS: u32 = 10;
+
 // How long a woken agent may take to answer: the connection contract's,
 // which a bridge's challenge waits as long for.
 use link_connection_contract::constants::WAKING;
 
 impl Door {
-    /// Opens agent `key`'s front door: its port listened on, and a look
-    /// each second whether it's been idle long enough to stop. Whether
-    /// it's asleep now is read from its proxy: none running, it is.
+    /// Opens the front door of `agent`, its key and its name: its port
+    /// listened on, and a look each second whether it's been idle long
+    /// enough to stop. Whether it's asleep now is read from its proxy: none
+    /// running, it is.
     pub fn open(
-        key: &str,
+        agent: (&str, &str),
         sleep: Sleep,
+        may_wake: MayWake,
         carrying: Arc<Carrying>,
         sweeper: Option<Vec<String>>,
     ) -> Self {
-        Self::open_on(key, sleep, None, carrying, sweeper)
+        Self::open_on(agent, sleep, may_wake, None, carrying, sweeper)
     }
 
     /// [`Door::open`], on `bound` when given: its port's listener, bound
     /// already (by a test, to a port none can take in between). An agent
     /// handed its port binds it only while it's asleep, and takes none.
     fn open_on(
-        key: &str,
+        (key, name): (&str, &str),
         sleep: Sleep,
+        may_wake: MayWake,
         bound: Option<TcpListener>,
         carrying: Arc<Carrying>,
         sweeper: Option<Vec<String>>,
     ) -> Self {
-        // One handed its port is taken for awake, and stopped once idle.
-        let awake = sleep.handoff || proxy_runs(&sleep.net);
+        // One whose job runs is awake, or starting, its proxy not up yet.
+        // One handed its port has no proxy to say so: it's asleep where
+        // it was marked so, its bridge started again since.
+        let awake = match sleep.handoff {
+            true => !asleep(key) || job_runs(&sleep.job),
+            false => proxy_runs(&sleep.net) || job_runs(&sleep.job),
+        };
         set_mark(key, !awake);
         let state = Arc::new(State {
             key: key.to_string(),
+            name: name.to_string(),
+            may_wake,
             sleep,
             carrying,
             sweeper,
@@ -188,6 +243,8 @@ impl Door {
             opened: AtomicUsize::new(0),
             last: Mutex::new(Instant::now()),
             stop: AtomicBool::new(false),
+            anew: Mutex::default(),
+            helpers: Mutex::default(),
         });
         let mut threads = Vec::new();
         let listening = state.clone();
@@ -198,6 +255,8 @@ impl Door {
         if awake {
             let asking = state.clone();
             std::thread::spawn(move || asking.recover_soon());
+            let learning = state.clone();
+            std::thread::spawn(move || learning.learn_helpers());
         }
         Self { state, threads }
     }
@@ -206,9 +265,25 @@ impl Door {
     /// and no more looks. A connection already in goes on.
     pub fn close(self) {
         self.state.stop.store(true, Ordering::Relaxed);
-        let _ = TcpStream::connect(("127.0.0.1", self.state.sleep.port));
+        link_format::Reported::reported(
+            TcpStream::connect(("127.0.0.1", self.state.sleep.port)),
+            "wake the idle listener to close it",
+        );
+        self.wait();
+    }
+
+    /// Whether it's closed.
+    pub fn closed(&self) -> bool {
+        let mut threads = self.threads.iter();
+        threads.all(std::thread::JoinHandle::is_finished)
+    }
+
+    /// Waits until it's closed.
+    pub fn wait(self) {
         for thread in self.threads {
-            let _ = thread.join();
+            if thread.join().is_err() {
+                link_format::aside_failed("wait for a front door to close", &"it panicked");
+            }
         }
     }
 }

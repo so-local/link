@@ -11,9 +11,12 @@ impl Out {
     /// [`crate::stopping`] and undoes itself; a second Ctrl-C writes
     /// `again` (what's left undone) and ends `lnk` with 130.
     pub fn on_stop(&self, now: impl Into<Block>, again: impl Into<Block>) -> OnStop {
-        let stop = OnStop(());
-        stop.say(self, now, again);
-        stop
+        let held = self.process && !self.inner;
+        let outer = match held {
+            true => crate::stop::cleanup(self.stop_text(now.into()), self.stop_text(again.into())),
+            false => None,
+        };
+        OnStop { held, outer }
     }
 
     /// The counted flow is over, its steps done: Ctrl-C, a stop or a
@@ -24,32 +27,57 @@ impl Out {
 
     /// What a Ctrl-C says, rendered whole for the watcher to write.
     fn stop_text(&self, block: Block) -> String {
-        let lead = if self.err_tty { "\r\x1b[2K" } else { "" };
-        format!(
-            "{lead}\n{}\n",
-            render::block(&block, &self.err_ctx).trim_end()
-        )
+        stop_text(self.err_tty, &self.err_ctx, &block)
     }
+}
+
+/// `block` as the watcher writes it, over a spinner's row on a terminal.
+fn stop_text(terminal: bool, ctx: &render::Ctx, block: &Block) -> String {
+    let lead = if terminal { "\r\x1b[2K" } else { "" };
+    format!("{lead}\n{}\n", render::block(block, ctx).trim_end())
 }
 
 /// Work that undoes itself when stopped ([`Out::on_stop`]): Ctrl-C is a
 /// step's again once dropped.
 #[must_use = "Ctrl-C undoes the work only while it's held"]
-pub struct OnStop(());
+pub struct OnStop {
+    /// Whether this process's Ctrl-C was given to the work at all.
+    held: bool,
+    /// What Ctrl-C said before: the work this is held inside, given back
+    /// when this is dropped.
+    outer: Option<(String, String)>,
+}
 
 impl OnStop {
+    /// [`crate::on_stop`], what it says rendered for `ctx`.
+    pub(crate) fn holding(terminal: bool, ctx: &render::Ctx, now: &Block, again: &Block) -> OnStop {
+        let outer = crate::stop::cleanup(
+            stop_text(terminal, ctx, now),
+            stop_text(terminal, ctx, again),
+        );
+        OnStop { held: true, outer }
+    }
+
     /// What a Ctrl-C says from now, as the work changes what undoing it
     /// means (a box made, say).
     pub fn say(&self, out: &Out, now: impl Into<Block>, again: impl Into<Block>) {
         if out.process && !out.inner {
-            crate::stop::cleanup(out.stop_text(now.into()), out.stop_text(again.into()));
+            // What Ctrl-C said before this work began stays this work's
+            // outer, given back when it's dropped: what this replaces is
+            // only this work's own earlier words.
+            drop(crate::stop::cleanup(
+                out.stop_text(now.into()),
+                out.stop_text(again.into()),
+            ));
         }
     }
 }
 
 impl Drop for OnStop {
     fn drop(&mut self) {
-        crate::stop::cleaned();
+        if self.held {
+            crate::stop::cleaned(self.outer.take());
+        }
     }
 }
 

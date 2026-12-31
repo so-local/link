@@ -1,3 +1,6 @@
+# The longest question each surface shows whole, in bytes of its text. A
+# longer one is asked only where it fits, never cut. A chat takes a long one in
+# several messages.
 review_bytes = 67108864
 
 [[source]]
@@ -8,9 +11,6 @@ id = "sandbox"
 answer_kinds = ["confirmation"]
 [[source]]
 id = "owner"
-answer_kinds = ["confirmation"]
-[[source]]
-id = "files"
 answer_kinds = ["confirmation"]
 [[source]]
 id = "webhook"
@@ -25,6 +25,7 @@ on = ["linux", "macos"]
 [[surface]]
 id = "link"
 on = ["linux", "macos"]
+review_bytes = 32768
 [[surface]]
 id = "native"
 on = ["linux"]
@@ -37,15 +38,19 @@ sets = false
 [[surface]]
 id = "telegram"
 on = ["linux", "macos"]
+review_bytes = 262144
 reply_messages = true
 [[surface]]
 id = "slack"
 on = ["linux", "macos"]
+review_bytes = 262144
 reply_messages = true
 [[surface]]
 id = "discord"
 on = ["linux", "macos"]
+review_bytes = 262144
 reply_messages = true
 [[surface]]
 id = "signal"
 on = ["linux", "macos"]
+review_bytes = 262144

@@ -1,6 +1,6 @@
 # Agent Files
 
-Find your agent's saved files and Link's private runtime state, grouped by purpose. [Settings](../more/settings/README.md) explains which files control its behavior.
+**Find your agent's saved files and Link's private runtime state, grouped by purpose.** [Settings](../more/settings/README.md) explains which files control its behavior.
 
 ```sh
 lnk agent show
@@ -21,6 +21,13 @@ writes only the folders the agent's sandbox file lets it (`[files]
 write`: `work/` by default). A harness from outside Link writes the whole
 folder.
 
+#### `home/work/.lnk/kept` (700)
+
+On Linux, a repository the agent made at the top of `work`, and an `.envrc`
+or an editor's settings there, [kept from one command to the
+next](../../../../../security/sandbox/confine/docs/tooling/sandbox/wall/dot-files.md#repositories-at-the-top-of-an-agents-folder)
+where no tool of yours runs them. Each folder in `[files] write` has its own.
+
 ### `~/Link/Agents/<name>/agent` (700)
 
 The agent's own folder, holding only what a person reads or edits:
@@ -34,8 +41,8 @@ tool's screenshot).
 Link Harness's sandbox reads its instructions,
 skills and `memory/` (for its notes), writes its conversations' copies
 and `exports/`, and writes its
-instructions or skills only where `[files] write` names them. It never
-writes `memory/`, which its memory, outside it, writes. A harness from
+instructions and skills unless you take them out of `[files] write`. It never
+writes `memory/`, which Notepad, outside it, writes. A harness from
 outside Link never reaches this folder.
 
 #### Each Chat's Copy
@@ -48,17 +55,27 @@ and that `lnk agent chat` goes on with the conversation. A conversation
 kept compact, or by a store driver, has no copy, and `lnk agent chat
 show` prints one.
 
+#### Secrets in Chat History
+
+Ordinary chat text remains in the event history and its copy, including
+a pasted value. Use
+[trusted secret input](../../../../../security/secret/docs/config/secrets/README.md#keep-values-out-of-chat-history)
+and give the agent only the kept secret's name or ID.
+
 ### `~/.lnk/data/agents/<name>` (700)
 
 The agent's machine state: what its programs derive, add to or lease of
-its collections, which no person reads. An archive, a backup and a move
-carry it, but for its [runtime folders](#its-runtime-folders).
+its collections, which no person reads. An archive and a move carry it,
+but for its [runtime folders](#its-runtime-folders). A backup carries
+only its `chats/` and `revisions/`, as `Backups/Data.tar` in its files
+folder.
 
 #### Conversations' Events
 
 `chats/<chat>/` holds each conversation's events (`events.jsonl`, or
 `events.zst` kept compact), the tools it was narrowed to
-(`tools.json`), its turn's lease (`turn.json`), its images and
+(`tools.json`), its turn's lease (`turn.json`, with
+`turn.live.<holder>`, a lock its holder keeps), its images and
 documents (`parts/`) and a store driver's files (`events.sqlite`).
 
 #### Memory, Schedule and Revisions
@@ -160,12 +177,19 @@ name. It holds no secrets and no sandbox reaches it.
 
 ##### Without an Identity
 
-Every command but `lnk agent delete` refuses an agent without an
-identity, and delete removes what's left of it. Deleting `agent.toml`
+Every command but `lnk agent stop` and `lnk agent delete` refuses an agent
+without an identity, and delete removes what's left of it. Both find the
+agent's running services by where those log. Deleting `agent.toml`
 keeps the identity, so the recreated agent has the same one. An agent
 that leaves this machine or is deleted loses its identity last, after
 `agent.toml`. If its settings can't be removed, its identity stays, so
 the agent is still whole and the command can run again.
+
+#### `~/.lnk/safe/agents/<name>/sandbox-before.toml`
+
+Grants that were under the agent's name before the agent was, as they
+were. The agent never has them unless you give them with `lnk agent start
+--sandbox`. Another one is kept as `sandbox-before-2.toml`.
 
 #### `~/.lnk/safe/agents/<name>/here.toml` (600)
 
@@ -173,8 +197,31 @@ What this machine gave the agent: its block of ports (`port`, `block`),
 its webhooks' own port, and the services of an install it
 was brought in from that it keeps off (`stopped_services`), and the folders of
 the `PATH` of whoever last ran `lnk agent start` (`path`), where its run
-and code tools find its programs. Each machine gives its own, so none of
-it travels with the agent.
+and code tools find its programs. While the agent is being deleted, it also
+names the folders and archives that keep its files (`put_aside`,
+`archived`), so a delete cut short says where they are when it runs again.
+Each machine gives its own, so none of it travels with the agent.
+
+#### `~/.lnk/safe/agents/<name>/sandboxed.toml` (600)
+
+Whether the agent ran in its sandbox (`ran`), and each harness whose home
+was [set aside](../more/security.md#set-aside-at-the-switch) since, under
+`set_aside`. `folders` holds each files folder that was, for its harness,
+by its path and an ID of its own, so another in its place isn't taken for
+it.
+`known` holds a digest of what was in its home and its files
+folder [before it ran in one](../more/security.md#what-was-there-before). An
+agent with no such file is taken to have run in one, and so is one that
+was restored, imported, or moved here.
+
+#### `~/.lnk/safe/agents/<name>/set-aside/` (700)
+
+What was set aside as the agent left its sandbox, a folder for each
+harness and day (`claude-2026-12-22`), with a `README.txt` that says
+what each thing is and where it was. While the agent moves out of Local
+Link, `hermes-leaving` holds what stays with it, until the move ends or is
+given up and all of it goes back. Each file keeps the mode it had, and
+nothing here stops another agent's start.
 
 #### `~/.lnk/safe/agents/policy.toml` (600)
 
@@ -218,14 +265,6 @@ Whether each cloud account runs agents, as its adapter answered
 agent list` asks only those that do, and an account connected again as
 another is asked again.
 
-### `~/.lnk/safe/agents/places/cloud-teams.toml` (600)
-
-Where each team a cloud running agents keeps is, by its ID, for a team
-an agent here arrived on: its owner, relay and folder service, as the
-machine running the move read them. A machine with no account to ask,
-such as a box, reaches the team through them. An account here that
-lists the team says it instead.
-
 ### `<runtime>/lnk/agent/running/<name>/ports.json`
 
 The harness's ports while it runs, which `lnk agent show` shows for the
@@ -234,7 +273,8 @@ next start writes them again.
 
 ### `<harness home>/.lnk/data/harnesses/configured` and the rest
 
-A hash of the settings, versions and files the last `configure` left, so
+A hash of what the last `configure` told the harness, the versions and the
+files it left, so
 a start with nothing changed skips it; delete it to configure again.
 What else a harness from outside Link keeps in its home, its
 repository's README says.
@@ -243,7 +283,7 @@ repository's README says.
 
 How the agent's bridge reaches it and proves who calls, and what a shared
 bridge or harness keeps, is on its own page,
-[Keys, Bridges, and Sockets](sockets.md).
+[Bridge Files and Sockets](sockets.md).
 
 ## Storage and context
 
@@ -269,8 +309,7 @@ token. Only `file`, outside the sandbox, reaches it.
 The same storage bridge, for the agent's memory: alone in its folder,
 which memory's sandbox reads and every agent's sandbox hides, its calls
 proved with the agent's key. Besides what the agent's sandbox writes, it
-changes only its `memory` collection and, where its notes are written,
-`memory/notes.md`. Where it can't be made (its path too long for a
+changes only its `memory` collection, never the agent's notes. Where it can't be made (its path too long for a
 socket, say), the bridge says so and serves the agent without it: memory
 then reaches nothing kept off the agent's folder, and the agent's own
 store bridge still answers.
@@ -309,8 +348,8 @@ Regenerated by configure.
 ### `<host-selected protected directory>/session-authority.json` (600)
 
 The explicit host-only session `Ledger`: versioned session mappings and
-active attempt/generation, at most 1 MiB. The interaction engine owns
-questions and approval decisions separately. Its directory is private (700) and outside runtime mounts. No
+active attempt/generation, at most 1 MiB. Questions and answers are kept
+separately, in the approvals folder. Its directory is private (700) and outside runtime mounts. No
 command or adapter [creates it by default](../../../../harnesses/portability/contract/docs/agents/harnesses/more/protocol/continuity.md#keep-host-session-and-approval-metadata).
 
 ### `~/.lnk/data/agents/<name>/harnesses/link/config.json` (600)
@@ -369,7 +408,20 @@ naming its schema (`defined/tool.schema.toml`).
 
 How to take away the calendar entry waking its scheduler, when its specification
 says `driver = "cron"`: `{"schema": 1, "remove": [...]}`, the command
-`lnk agent stop` runs.
+`lnk agent stop` runs. Damaged, the entry is taken away by the agent's
+ID instead.
+
+### `~/.lnk/safe/agents/<name>/losses.toml` (600)
+
+When the agent last lost something (`last`), such as a grant, a tool, a
+connection, or a team's folder, and whether its service hasn't
+started since (`behind`), and whether a command was cut short as it
+saved one (`saving`), naming its schema (`losses.schema.toml`). A
+start that finds a later loss than it read sets the agent up again.
+It counts each `lnk agent stop` too (`stops`): a start that began
+before one ends without starting the agent.
+Where a command was cut short, the same command again finishes it. Two
+commands on one agent wait for each other, up to a minute.
 
 ### Its Runtime Folders
 

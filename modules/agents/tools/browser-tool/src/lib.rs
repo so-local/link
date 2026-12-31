@@ -20,17 +20,27 @@
 //! other in a context of its own, which keeps nothing and sees none of
 //! them. A call that names no conversation is refused. At most
 //! `pages_max` pages stay open (`browser.toml`), the one used least
-//! recently closed past it, and one unused for `idle_ms` is closed.
+//! recently closed past it, and one unused for its time is closed, the
+//! browser with the last ([`resting`]).
 
 pub mod cdp;
 mod challenge;
+mod choosing;
 pub mod cli;
+mod clicking;
+mod clipboard;
+mod describing;
 mod fencing;
 mod guard;
+mod keys;
+mod leaving;
 pub mod mcp;
+mod preferences;
+mod resting;
 mod settings;
 mod startup;
 mod tab;
+mod unheard;
 pub(crate) use fencing::by_page;
 pub use guard::Private;
 pub(crate) use link_browser_tool_contract::find::chromium_program;
@@ -41,7 +51,7 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail, ensure};
 use link_connection_contract::access::Standing;
@@ -50,9 +60,10 @@ use serde_json::{Value, json};
 
 use crate::cdp::Cdp;
 use crate::challenge::Password;
+use crate::startup::{Last, chosen, paused_note, supported, system};
 use crate::tab::{Page, Tab};
-use link_browser_tool_contract::constants;
 pub use link_browser_tool_contract::wall::Wall;
+use link_browser_tool_contract::{constants, find};
 
 /// What the tool is told when it's defined.
 #[derive(Clone, Debug)]
@@ -69,6 +80,8 @@ pub struct Config {
     pub upstream: Option<String>,
     /// The browser's program; found on PATH when not given.
     pub chromium: Option<PathBuf>,
+    /// The folders the agent writes: no browser is taken from one.
+    pub agent_write: Vec<PathBuf>,
     /// The browser's profile: its cookies and sign-ins, kept.
     pub profile: PathBuf,
     /// The internet's hosts it may reach, as the agent's `[internet]
@@ -80,6 +93,12 @@ pub struct Config {
     pub private_hosts: Vec<String>,
     /// The agent's floor: the standing of a call that says none.
     pub floor: Standing,
+    /// How long a page, and the browser with the last, stays unused, each
+    /// alike: none, and one only read is closed sooner (`browser.toml`).
+    pub idle: Option<Duration>,
+    /// How long a question about a call on a page waits, where that's
+    /// longer than `browser.toml` says.
+    pub asked_idle: Option<Duration>,
 }
 
 /// Whose a call is: its conversation, and whether the message it
@@ -107,11 +126,13 @@ impl Who {
         let conversation = meta[link_connection_contract::access::THREAD_META]
             .as_str()
             .filter(|thread| !thread.is_empty())
-            .context(
-                "this call names no conversation (its _meta has no link.local/thread), and \
-                 the browser gives each conversation a page of its own, so it opens none: \
-                 use it through a harness that names the conversation, as Link Harness does",
-            )?;
+            .with_context(|| {
+                format!(
+                    "this call names no conversation (its _meta has no link.local/thread), and \
+                     the browser gives each conversation a page of its own, so it opens none: {}",
+                    link_connection_contract::access::NO_TURN_NEXT
+                )
+            })?;
         let standing = match meta.get(link_connection_contract::access::STANDING_META) {
             None | Some(Value::Null) => floor,
             Some(claim) => serde_json::from_value::<Standing>(claim.clone())
@@ -134,9 +155,19 @@ pub struct Browser {
     /// Each page's answer to its next confirm, prompt, or leave-page
     /// question (`dialog`), by its session: dismissed when it has none.
     answers: tab::Answers,
+    /// What the search for the browser passed over ([`chosen`]), told with
+    /// the next page opened.
+    passed: Option<String>,
     /// The sandbox of the browser that last ran: while its way out is
     /// paused, no other starts in its place.
-    sandbox: Option<String>,
+    last: Option<Last>,
+    /// What each page closed for being unused had, the oldest first.
+    left: Vec<(Who, resting::Left)>,
+    /// The profile's cookies that ended with the browser last closed.
+    jar: Vec<Value>,
+    /// When a call was last answered, and whose the one being answered is.
+    at: Instant,
+    caller: Option<Who>,
 }
 
 /// A browser running: its process, the connection to it, and its
@@ -146,7 +177,10 @@ pub struct Browser {
 struct Engine {
     child: Option<Child>,
     cdp: Cdp,
-    sandbox: String,
+    sandbox: Last,
+    /// The browser's own first page, which no conversation has: kept open,
+    /// so the browser never closes its last.
+    first: String,
 }
 
 impl Drop for Engine {
@@ -155,6 +189,16 @@ impl Drop for Engine {
             stop(&mut child);
         }
     }
+}
+
+/// Waits up to `within` for the browser's last words to be read, where a
+/// reader is reading them (`drained`); at once with none, so no wait is
+/// said to fail for want of one.
+fn drained_within(
+    drained: Option<&std::sync::mpsc::Receiver<()>>,
+    within: Duration,
+) -> Result<(), std::sync::mpsc::RecvTimeoutError> {
+    drained.map_or(Ok(()), |drained| drained.recv_timeout(within))
 }
 
 /// Stops `child` and everything it started (its process group): asked
@@ -181,8 +225,8 @@ fn stop(child: &mut Child) {
         std::thread::sleep(settings.end_poll());
     }
     signal(libc::SIGKILL);
-    let _ = child.kill();
-    let _ = child.wait();
+    link_format::Reported::reported(child.kill(), "stop a child program");
+    link_format::Reported::reported(child.wait(), "wait for a child program");
 }
 
 /// What a page read says: its title, its address and its text, the
@@ -192,6 +236,9 @@ pub struct Reading {
     pub title: String,
     pub url: String,
     pub text: String,
+    /// Whether the page had more text than a read collects
+    /// (`page_chars`), which `text` is the start of.
+    pub cut: bool,
 }
 
 impl Browser {
@@ -219,7 +266,12 @@ impl Browser {
             engine: None,
             tabs: HashMap::new(),
             answers: Arc::new(Mutex::new(HashMap::new())),
-            sandbox: None,
+            passed: None,
+            last: None,
+            left: Vec::new(),
+            jar: Vec::new(),
+            at: Instant::now(),
+            caller: None,
         })
     }
 
@@ -230,40 +282,70 @@ impl Browser {
     }
 
     /// `who`'s page, the browser started if it isn't, or if it ended,
-    /// and the page made if `who` has none.
+    /// and the page made if `who` has none: where it was, if it was closed
+    /// for being unused.
     fn page(&mut self, who: &Who) -> Result<Page<'_>> {
+        self.page_at(who, true)
+    }
+
+    /// [`Self::page`], left blank where it's made unless it `returns` to
+    /// where it was.
+    fn page_at(&mut self, who: &Who, returns: bool) -> Result<Page<'_>> {
         if self.engine.as_ref().is_some_and(|e| e.cdp.ended()) {
             self.engine = None;
             self.tabs.clear();
         }
         let now = Instant::now();
-        let used: Vec<(Who, Instant)> = self
-            .tabs
-            .iter()
-            .map(|(who, tab)| (who.clone(), tab.used))
-            .collect();
-        for gone in evicted(&used, who, now) {
-            self.drop_tab(&gone);
-        }
+        self.caller = Some(who.clone());
+        self.make_room(Some(who), now);
         if self.engine.is_none() {
-            self.engine = Some(self.start()?);
+            let engine = self.start()?;
+            self.fill(&engine);
+            self.engine = Some(engine);
         }
         let engine = self.engine.as_ref().expect("just started");
         self.sweep(engine);
+        let mut was_at = None;
         if !self.tabs.contains_key(who) {
             let tab = Tab::new(&engine.cdp, who.owner)?;
+            was_at = self.taken_up(who, tab.context.as_deref());
             self.tabs.insert(who.clone(), tab);
         }
         let way_out = self.way_out();
+        let engine = self.engine.as_ref().expect("just started");
         let tab = self.tabs.get_mut(who).expect("just made");
         tab.used = now;
-        Ok(Page {
+        tab.asked_now = false;
+        tab.waits = false;
+        let mut page = Page {
             cdp: &engine.cdp,
             tab,
             sandbox: &engine.sandbox,
             internet: &self.config.internet_hosts,
             way_out,
-        })
+        };
+        if let Some((address, reached)) = was_at.filter(|_| returns) {
+            page.come_back(&address, reached)?;
+        }
+        Ok(page)
+    }
+
+    /// Clicks or types in `who`'s page, as `act` does, and keeps what
+    /// that copied as `who`'s own to paste. The browser has one clipboard,
+    /// which any page may write to, so none is ever pasted from it.
+    fn acting(
+        &mut self,
+        who: &Who,
+        act: impl FnOnce(&mut Page<'_>) -> Result<Vec<String>>,
+    ) -> Result<Vec<String>> {
+        let mut page = self.page(who)?;
+        page.tab.touch();
+        page.watch_copying();
+        let done = act(&mut page);
+        let copied = page.copied();
+        let mut notes = done?;
+        notes.extend(copied);
+        Ok(notes)
     }
 
     /// Drops the events of pages no conversation has now.
@@ -284,12 +366,13 @@ impl Browser {
     }
 
     fn start(&mut self) -> Result<Engine> {
-        if let Some(sandbox) = &self.sandbox
-            && let Some(why) = paused(sandbox)
+        if let Some(last) = &self.last
+            && let Some((sandbox, why)) = last.paused()
         {
-            bail!("{}", paused_note(sandbox, &why));
+            bail!("{}", paused_note(&sandbox, &why));
         }
-        let chromium = chosen(self.config.chromium.clone())?;
+        let (chromium, passed) = chosen(self.config.chromium.clone(), &self.config.agent_write)?;
+        self.passed = find::passed_over(&passed);
         let real = std::fs::canonicalize(&chromium)
             .with_context(|| format!("the browser {}", chromium.display()))?;
         let profile = &self.config.profile;
@@ -298,8 +381,17 @@ impl Browser {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(profile, std::fs::Permissions::from_mode(0o700));
+            link_format::Reported::reported(
+                std::fs::set_permissions(profile, std::fs::Permissions::from_mode(0o700)),
+                "set a file's permissions",
+            );
         }
+        let settings = settings::get();
+        // A page a dialog is over still takes clicks ([`unheard`]).
+        link_format::Reported::reported(
+            preferences::keep(profile, &settings.preferences, settings.preferences_bytes),
+            "turn off the browser's own warnings",
+        );
         let (mut command, named, password) = match self.config.wall {
             Wall::Link => {
                 let argv = self.argv(&real);
@@ -322,20 +414,28 @@ impl Browser {
             .stderr(Stdio::piped());
         #[cfg(unix)]
         std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        // Ended with this process however it ends: Chromium ends as its
+        // DevTools closes, but one that hangs wouldn't.
+        link_secretive::process::ends_with_parent(&mut command, libc::SIGTERM);
         let started = Instant::now();
+        let before = startup::pauses();
         let mut child = command
             .spawn()
             .with_context(|| format!("starting {program}"))?;
-        // `lnk sandbox run` names its sandbox by its process, which the
+        // `lnk sandbox run` names its sandbox by its process first, which the
         // child is (each program before it hands over with exec).
         let sandbox = named.unwrap_or_else(|| format!("run-{}", child.id()));
-        self.sandbox = Some(sandbox.clone());
+        let last = Last { sandbox, before };
+        self.last = Some(last.clone());
         let stdin = child.stdin.take().context("the browser's input")?;
         let stdout = child.stdout.take().context("the browser's output")?;
         // Its last words, said should it not start.
         let said = Arc::new(Mutex::new(String::new()));
-        let (done, drained) = std::sync::mpsc::channel();
+        // Told once its last words are all read; none with no reader.
+        let mut drained = None;
         if let Some(mut stderr) = child.stderr.take() {
+            let (done, told) = std::sync::mpsc::channel();
+            drained = Some(told);
             let said = said.clone();
             std::thread::spawn(move || {
                 let mut buf = [0u8; 4096];
@@ -348,10 +448,10 @@ impl Browser {
                         said.drain(..cut);
                     }
                 }
-                let _ = done.send(());
+                if done.send(()).is_err() {
+                    // Its start is long over, and nobody waits for them.
+                }
             });
-        } else {
-            drop(done);
         }
         let keep = cdp::Keep {
             methods: settings::get().events.clone(),
@@ -363,7 +463,8 @@ impl Browser {
         let mut engine = Engine {
             child: Some(child),
             cdp: Cdp::new(stdin, stdout, keep),
-            sandbox,
+            sandbox: last,
+            first: String::new(),
         };
         let version = match engine.cdp.call(
             "Browser.getVersion",
@@ -376,10 +477,14 @@ impl Browser {
                 if let Some(mut child) = engine.child.take() {
                     stop(&mut child);
                 }
-                let _ = drained.recv_timeout(
-                    crate::settings::get()
-                        .start()
-                        .saturating_sub(started.elapsed()),
+                link_format::Reported::reported(
+                    drained_within(
+                        drained.as_ref(),
+                        crate::settings::get()
+                            .start()
+                            .saturating_sub(started.elapsed()),
+                    ),
+                    "read the browser's last words",
                 );
                 let said = said.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 bail!("{}", startup::failure(&err, &said));
@@ -393,12 +498,14 @@ impl Browser {
         // No downloads in the profile's context: refused, and said
         // ([`Page::notes`]). Each other context refuses its own.
         tab::deny_downloads(&engine.cdp, None)?;
+        clipboard::deny(&engine.cdp, None)?;
         engine.cdp.call(
             "Target.setDiscoverTargets",
             json!({"discover": true}),
             None,
             crate::settings::get().call(),
         )?;
+        engine.first = leaving::first(&engine.cdp)?;
         Ok(engine)
     }
 
@@ -630,7 +737,14 @@ impl Browser {
     /// Opens `url` in `who`'s page, waits for it to load, and reads it.
     pub fn go(&mut self, who: &Who, url: &str) -> Result<(Reading, Vec<String>)> {
         let url = guard::allowed(url, &self.private)?;
-        self.page(who)?.go(&url)
+        let (reading, mut notes) = self.page_at(who, false)?.go(&url)?;
+        if let Some(passed) = self.passed.take() {
+            notes.insert(
+                0,
+                format!("The browser's search {}.", link_format::clean(&passed)),
+            );
+        }
+        Ok((reading, notes))
     }
 
     /// `who`'s page's text, its clickable parts numbered.
@@ -641,21 +755,42 @@ impl Browser {
         Ok((page.read()?, notes))
     }
 
-    /// Clicks part `n` of the last read.
-    pub fn click(&mut self, who: &Who, n: u64) -> Result<Vec<String>> {
-        self.page(who)?.click(n)
+    /// What `call` with `arguments` would do on `who`'s page, for whoever
+    /// is asked to allow it.
+    pub fn described(
+        &mut self,
+        who: &Who,
+        call: &str,
+        arguments: &Value,
+    ) -> Result<describing::Described> {
+        let (part, submit) = describing::asked_of(call, arguments)?;
+        self.page(who)?.described(call, part, submit)
+    }
+
+    /// Refuses `call` unless it would still do what was `asked` about.
+    fn still(&mut self, who: &Who, call: &str, arguments: &Value, asked: &str) -> Result<()> {
+        let now = self.described(who, call, arguments)?;
+        now.is_asked(asked)
+    }
+
+    /// Clicks part `n` of the last read, only as what whoever allowed it
+    /// was `asked` about.
+    pub fn click(&mut self, who: &Who, n: u64, asked: Option<&str>) -> Result<Vec<String>> {
+        self.acting(who, |page| page.click(n, asked))
     }
 
     /// Types `text` into part `n`, what it held replaced, and presses
-    /// Enter after with `submit`.
+    /// Enter after with `submit`, only as what whoever allowed it was
+    /// `asked` about.
     pub fn type_into(
         &mut self,
         who: &Who,
         n: u64,
         text: &str,
         submit: bool,
+        asked: Option<&str>,
     ) -> Result<Vec<String>> {
-        self.page(who)?.type_into(n, text, submit)
+        self.acting(who, |page| page.type_into(n, text, submit, asked))
     }
 
     /// Chooses `values` (each an option's text or value) in choice `n`.
@@ -672,7 +807,22 @@ impl Browser {
     /// Presses key `name`, or a combination (`Control+a`), on `who`'s
     /// page.
     pub fn key(&mut self, who: &Who, name: &str) -> Result<Vec<String>> {
-        self.page(who)?.press(name)
+        let key = keys::pressed(name)?;
+        if key.pastes() {
+            return self.page(who)?.paste(name);
+        }
+        let mut notes = self.acting(who, |page| page.press(name))?;
+        if key.copies()
+            && notes
+                .iter()
+                .all(|note| !note.starts_with(clipboard::COPIED))
+        {
+            notes.push(format!(
+                "{} nothing: the page gave no selected text, and another site's frame can't be copied from.",
+                clipboard::COPIED
+            ));
+        }
+        Ok(notes)
     }
 
     /// Goes back a page on `who`'s page.
@@ -693,23 +843,49 @@ impl Browser {
     /// How `who`'s page answers its next confirm, prompt, or leave-page
     /// question: OK (`accept`, with `text` for a prompt), or dismissed.
     pub fn dialog(&mut self, who: &Who, accept: bool, text: Option<&str>) -> Result<Vec<String>> {
-        let session = self.page(who)?.tab.session.clone();
+        let mut page = self.page(who)?;
+        // The question the model was last shown is what it answers; with
+        // none, the first of the page it was last shown.
+        let site = match page.tab.asked.as_ref().or(page.tab.shown.as_ref()) {
+            Some(site) => site.clone(),
+            None => tab::site(&page.address()?),
+        };
+        let session = page.tab.session.clone();
+        // An address that is no site is the page's own to write.
+        let asks = match site.starts_with("http://") || site.starts_with("https://") {
+            true => link_format::clean(&site),
+            false => "this page".to_string(),
+        };
         let answer = tab::Answer {
             accept,
             text: text.map(str::to_string),
+            site,
         };
         self.answers
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(session, answer);
         Ok(vec![match accept {
-            true => "The page's next confirm, prompt, or leave-page question will be answered \
-                     OK: do again what asked it."
-                .into(),
+            true => format!(
+                "The next confirm, prompt, or leave-page question of {asks} will be answered \
+                 OK, and another site's dismissed: do again what asked it."
+            ),
             false => "The page's next confirm, prompt, or leave-page question will be \
                       dismissed, as each is unless 'dialog' says OK."
                 .into(),
         }])
+    }
+
+    /// The address of each page the browser has open, whoever's it is:
+    /// none while it isn't running.
+    pub fn pages_open(&self) -> Result<Vec<String>> {
+        let Some(engine) = &self.engine else {
+            return Ok(Vec::new());
+        };
+        Ok(leaving::pages(&engine.cdp)?
+            .iter()
+            .filter_map(|page| page["url"].as_str().map(str::to_string))
+            .collect())
     }
 
     /// Closes `who`'s page; the profile stays. The browser closes with
@@ -717,9 +893,9 @@ impl Browser {
     pub fn close(&mut self, who: &Who) -> bool {
         let had = self.drop_tab(who);
         if had && self.tabs.is_empty() {
-            self.quit();
+            self.let_go();
         }
-        had
+        self.forget(who) || had
     }
 
     /// Closes `who`'s page, and its context, the browser left running:
@@ -729,7 +905,11 @@ impl Browser {
             return false;
         };
         if let Some(engine) = &self.engine {
-            tab.close(&engine.cdp);
+            let others = self.tabs.values().map(|tab| tab.target.as_str());
+            let kept: Vec<&str> = std::iter::once(engine.first.as_str())
+                .chain(others)
+                .collect();
+            tab.close(&engine.cdp, &kept);
             self.answers
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
@@ -765,83 +945,6 @@ impl Browser {
             std::thread::sleep(settings.end_poll());
         }
     }
-}
-
-/// The pages of `used` (each conversation's, and when it was last used)
-/// to close before `who`'s call at `now`: each unused for `idle_ms`, and
-/// past `pages_max`, with `who`'s counted, the least recently used. Never
-/// `who`'s own.
-fn evicted(used: &[(Who, Instant)], who: &Who, now: Instant) -> Vec<Who> {
-    let settings = settings::get();
-    let mut others: Vec<&(Who, Instant)> = used.iter().filter(|(w, _)| w != who).collect();
-    others.sort_by_key(|(_, at)| *at);
-    let room = settings.pages_max.saturating_sub(1);
-    let over = others.len().saturating_sub(room);
-    others
-        .iter()
-        .enumerate()
-        .filter(|(n, (_, at))| *n < over || now.saturating_duration_since(*at) >= settings.idle())
-        .map(|(_, (w, _))| w.clone())
-        .collect()
-}
-
-/// Why sandbox `sandbox`'s way out is paused, while it is.
-fn paused(sandbox: &str) -> Option<String> {
-    let dir = link_sandbox_client::wire_dir().ok()?;
-    let wires = link_sandbox_client::Wires::read(&dir).ok()?;
-    wires
-        .paused
-        .into_iter()
-        .find(|p| p.sandbox == sandbox)
-        .map(|p| p.why)
-}
-
-/// The browser's way out paused, said with how it opens again.
-fn paused_note(sandbox: &str, why: &str) -> String {
-    format!(
-        "the browser's way out is paused ({why}), so no page opens: its sandbox's proxy \
-         pauses it when a page reaches for what no normal page does. Tell your owner, who \
-         can see why with lnk sandbox list --paused and open it again with lnk sandbox start {sandbox}"
-    )
-}
-
-/// Refuses Chromium `program`, its DevTools' `product`
-/// (`HeadlessChrome/131.0.6778.33`), below the oldest major version
-/// supported.
-fn supported(product: &str, program: &Path) -> Result<()> {
-    let least = settings::get().minimum_major;
-    let major = product
-        .rsplit_once('/')
-        .and_then(|(_, version)| version.split('.').next())
-        .and_then(|major| major.parse::<u32>().ok());
-    match major {
-        Some(major) if major >= least => Ok(()),
-        _ => bail!(
-            "{} is {product:?}, and the browser starts Chromium {least} or newer: it runs \
-             behind one wall, Link's sandbox or Chromium's own, so an older one's known holes \
-             would be open. Update it, or name a newer one ([tool.browser] program in the \
-             agent's spec)",
-            program.display()
-        ),
-    }
-}
-
-/// Whether `folder` is among the system's programs the sandbox reads.
-fn system(folder: &Path) -> bool {
-    constants::SYSTEM_ROOTS
-        .iter()
-        .any(|root| folder.starts_with(root))
-}
-
-/// The browser's program: the one given (`--chromium`, an agent's
-/// `[tool.browser] program`), else the one found here, a distribution
-/// launcher resolved to its engine either way.
-fn chosen(given: Option<PathBuf>) -> Result<PathBuf> {
-    let program = match given {
-        Some(program) => program,
-        None => find_chromium()?,
-    };
-    Ok(chromium_program(program))
 }
 
 /// Of `text`, the part from byte `start`, at most `most` bytes, cut at a

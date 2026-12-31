@@ -8,7 +8,10 @@
 //! first and its SQLite file last, each consistent alone, and the engine
 //! sets right a part that differs from the file it came with.
 
+use std::ffi::OsStr;
+
 use super::*;
+use link_files::nofollow::{Dir, Kind};
 use link_format::WithinExt;
 
 /// The name of memory's index in its engine's folder.
@@ -27,34 +30,56 @@ pub(super) struct Carried {
 
 impl Drop for Carried {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.folder);
+        link_format::aside_unless_missing(&self.folder, std::fs::remove_dir_all(&self.folder));
     }
 }
 
-/// Memory's index, when the agent has one: copied into the spool now,
-/// never the live files, as [`index_from`] copies it.
-pub(super) fn index_of(settings: &Settings) -> anyhow::Result<Option<Carried>> {
+/// How many times a copy carries an index that changes as it's copied,
+/// before it leaves it to the switch, which finds memory stopped.
+const COPY_TRIES: usize = 3;
+
+/// Memory's index for `phase`, when the agent has one: copied into the
+/// spool now, never the live files, as [`index_from`] copies it. None too
+/// for a copy, as the agent answers, whose index memory keeps writing.
+pub(super) fn index_of(settings: &Settings, phase: Phase) -> anyhow::Result<Option<Carried>> {
     let Some(engine) = &settings.memory else {
         return Ok(None);
     };
     check_engine(engine)?;
-    index_from(&settings.memory_state(engine), engine, &spool())
+    let live = settings.memory_state(engine);
+    index_from(&live, engine, &spool(), |live, to| match phase {
+        Phase::Copy => crate::databases::backup_within(live, to, COPY_TRIES),
+        _ => crate::databases::backup(live, to).map(|()| true),
+    })
 }
 
 /// The index of `engine` in its folder `live`, copied into a folder of
 /// `spool`: each of its parts first (`memory/<engine>/index.sqlite.<part>`,
 /// a folder's files each an entry), then its SQLite file
-/// (`memory/<engine>/index.sqlite`) with SQLite's online backup,
-/// consistent while memory writes, never the live file and its `-wal`.
-/// None when there's no index.
+/// (`memory/<engine>/index.sqlite`) as `backup` copies it: consistent while
+/// memory writes, never the live file and its `-wal`. None when there's no
+/// index, or `backup` made no copy.
 pub(super) fn index_from(
     live: &Path,
     engine: &str,
     spool: &Path,
+    backup: impl FnOnce(&Path, &Path) -> anyhow::Result<bool>,
 ) -> anyhow::Result<Option<Carried>> {
     let file = live.join(INDEX);
-    if !file.symlink_metadata().is_ok_and(|m| m.is_file()) {
-        return Ok(None);
+    // The engine writes this folder, and is confined to it: what it holds
+    // is read through its handle, a link there never followed.
+    let held = match Dir::open(live) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        opened => opened.within(format!("opening {}", live.display()))?,
+    };
+    match is_there(&held) {
+        Ok(true) => {}
+        Ok(false) => return Ok(None),
+        // Left out as a part is, and said: what's there isn't the engine's.
+        Err(err) => {
+            link_format::aside_failed(&format!("carry memory's {INDEX}"), &err);
+            return Ok(None);
+        }
     }
     link_files::create_private_dir(spool)?;
     let carried = Carried {
@@ -64,24 +89,23 @@ pub(super) fn index_from(
     link_files::create_private_dir(&carried.folder)?;
     let mut carried = carried;
     let prefix = format!("{INDEX}.");
-    let mut parts: Vec<String> = std::fs::read_dir(live)?
-        .flatten()
-        .filter_map(|entry| entry.file_name().to_str().map(str::to_string))
-        .filter(|name| name.starts_with(&prefix) && name.len() > prefix.len())
-        .collect();
-    parts.sort();
+    let parts = held.names()?.into_iter().filter_map(|name| {
+        let name = name.into_string().ok()?; // an engine names its parts in text
+        (name.starts_with(&prefix) && name.len() > prefix.len()).then_some(name)
+    });
     for part in parts {
-        let from = live.join(&part);
-        let to = carried.folder.join(&part);
-        let Ok(meta) = from.symlink_metadata() else {
-            continue;
-        };
-        let copied = if meta.is_dir() {
-            copy_folder(&from, &to)
-        } else if meta.is_file() {
-            std::fs::copy(&from, &to).map(|_| vec![String::new()])
-        } else {
-            continue;
+        let (from, to) = (OsStr::new(&part), carried.folder.join(&part));
+        let copied = match held.kind(from) {
+            Ok(Kind::Folder) => copy_folder(&held, from, &to),
+            Ok(Kind::File) => Dir::open(&carried.folder)
+                .and_then(|into| copy_file(&held, from, &into))
+                .map(|()| vec![String::new()]),
+            Ok(Kind::Link) => Err(linked()),
+            // A socket or a pipe holds nothing to carry.
+            Ok(Kind::Other) => continue,
+            // Gone since it was listed, as the engine replaces it.
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => Err(err),
         };
         match copied {
             Ok(files) => carried.entries.extend(files.into_iter().map(|name| {
@@ -92,46 +116,65 @@ pub(super) fn index_from(
                 (format!("memory/{engine}/{entry}"), copy)
             })),
             // Left out: the engine makes it again.
-            Err(err) => link_format::aside(link_format::Report::warning(link_format::sentence!(
-                "Memory's {} isn't carried: {}",
-                link_format::Foreign::new(&part),
-                link_format::Foreign::new(&err.to_string())
-            ))),
+            Err(err) => link_format::aside_failed(&format!("carry memory's {part}"), &err),
         }
     }
     let copy = carried.folder.join(INDEX);
-    backup_index(&file, &copy).within(format!("copying {}", file.display()))?;
+    if !backup(&file, &copy).within(format!("copying {}", file.display()))? {
+        return Ok(None);
+    }
     carried
         .entries
         .push((format!("memory/{engine}/{INDEX}"), copy));
     Ok(Some(carried))
 }
 
-/// The files of the folder `from` copied into `to`, by their names: begun
-/// again when one goes as it's copied, as an engine merging its files
-/// replaces them.
-fn copy_folder(from: &Path, to: &Path) -> std::io::Result<Vec<String>> {
+/// Whether an index is in its engine's folder `held`. Anything there but a
+/// file is an error, as one that can't be looked at is.
+fn is_there(held: &Dir) -> std::io::Result<bool> {
+    match held.kind(OsStr::new(INDEX)) {
+        Ok(Kind::File) => Ok(true),
+        Ok(Kind::Link) => Err(linked()),
+        Ok(Kind::Folder | Kind::Other) => Err(std::io::Error::other("it isn't a file")),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(err) => Err(err),
+    }
+}
+
+/// Why what's a link isn't carried.
+fn linked() -> std::io::Error {
+    std::io::Error::other("it's a link, or holds one: not following it")
+}
+
+/// The files of the folder `name` in `held` copied into `to`, by their
+/// names: begun again when one goes as it's copied, as an engine merging
+/// its files replaces them.
+fn copy_folder(held: &Dir, name: &OsStr, to: &Path) -> std::io::Result<Vec<String>> {
     let mut tries = 0;
     loop {
         tries += 1;
-        let _ = std::fs::remove_dir_all(to);
+        link_format::aside_unless_missing(to, std::fs::remove_dir_all(to));
         std::fs::create_dir_all(to)?;
         let copied = (|| -> std::io::Result<Vec<String>> {
+            let (from, into) = (held.folder(name)?, Dir::open(to)?);
             let mut names = Vec::new();
-            for entry in std::fs::read_dir(from)? {
-                let entry = entry?;
-                let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            for name in from.names()? {
+                let Some(text) = name.to_str().map(str::to_string) else {
                     continue;
                 };
                 // Plain files alone: a lock or a list of the engine's own
                 // starts with a dot.
-                if name.starts_with('.') || !entry.file_type()?.is_file() {
+                if text.starts_with('.') {
                     continue;
                 }
-                std::fs::copy(entry.path(), to.join(&name))?;
-                names.push(name);
+                match from.kind(&name)? {
+                    Kind::File => {}
+                    Kind::Link => return Err(linked()),
+                    Kind::Folder | Kind::Other => continue,
+                }
+                copy_file(&from, &name, &into)?;
+                names.push(text);
             }
-            names.sort();
             Ok(names)
         })();
         match copied {
@@ -141,11 +184,11 @@ fn copy_folder(from: &Path, to: &Path) -> std::io::Result<Vec<String>> {
     }
 }
 
-/// `live`, an SQLite file another process may be writing, copied to
-/// `to` with SQLite's online backup; tried again for a while when it's
-/// busy.
-fn backup_index(live: &Path, to: &Path) -> anyhow::Result<()> {
-    crate::databases::backup(live, to)
+/// The file `name` in `from`, never through a link, copied to `into`.
+fn copy_file(from: &Dir, name: &OsStr, into: &Dir) -> std::io::Result<()> {
+    let mut file = from.open_file(name, libc::O_RDONLY, 0)?;
+    std::io::copy(&mut file, &mut into.create_new(name, 0o600)?)?;
+    Ok(())
 }
 
 /// The copy of memory's index at `copy`, as `entry` in the stream.
@@ -222,12 +265,18 @@ pub(super) fn put_index(from: &Path, place: impl Fn(&str) -> PathBuf) -> anyhow:
         let to = place(&name);
         link_files::create_private_dir(&to)?;
         for old in ["", "-wal", "-shm", "-journal"] {
-            let _ = std::fs::remove_file(to.join(format!("{INDEX}{old}")));
+            link_format::aside_unless_missing(
+                AsRef::<std::path::Path>::as_ref(&to.join(format!("{INDEX}{old}"))),
+                std::fs::remove_file(to.join(format!("{INDEX}{old}"))),
+            );
         }
         // None of the parts there goes with the index that came.
         for part in parts_in(&to) {
             let old = to.join(part);
-            let _ = std::fs::remove_dir_all(&old).or_else(|_| std::fs::remove_file(&old));
+            link_format::aside_unless_missing(
+                &old,
+                std::fs::remove_dir_all(&old).or_else(|_| std::fs::remove_file(&old)),
+            );
         }
         for part in parts_in(&engine.path()) {
             let from = engine.path().join(&part);
@@ -243,4 +292,105 @@ pub(super) fn put_index(from: &Path, place: impl Fn(&str) -> PathBuf) -> anyhow:
             .within(format!("putting memory's index in {}", to.display()))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn copied(live: &Path, to: &Path) -> anyhow::Result<bool> {
+        crate::databases::backup(live, to).map(|()| true)
+    }
+    use link_test_kit::TempDir;
+
+    /// No index is nothing to carry, while a link or a folder in its place
+    /// is an error that says so, and what the link names isn't carried.
+    #[test]
+    fn a_link_in_the_index_s_place_is_never_taken_for_none() {
+        let dir = TempDir::new("index-linked");
+        let live = dir.join("live");
+        std::fs::create_dir(&live).unwrap();
+        let held = Dir::open(&live).unwrap();
+        assert!(!is_there(&held).unwrap());
+        std::fs::write(dir.join("outside"), "PRIVATE").unwrap();
+        std::os::unix::fs::symlink(dir.join("outside"), live.join(INDEX)).unwrap();
+        assert!(is_there(&held).unwrap_err().to_string().contains("a link"));
+        let carried = index_from(&live, "link", &dir.join("spool"), copied).unwrap();
+        assert!(carried.is_none());
+        std::fs::remove_file(live.join(INDEX)).unwrap();
+        std::fs::create_dir(live.join(INDEX)).unwrap();
+        assert!(is_there(&held).is_err());
+    }
+
+    /// A part that's a link, or holds one, is an error that says so: the
+    /// index goes without the whole part, and with the others.
+    #[test]
+    fn a_part_that_is_or_holds_a_link_is_left_out_whole() {
+        let dir = TempDir::new("index-part-linked");
+        let live = dir.join("live");
+        std::fs::create_dir_all(live.join("index.sqlite.words")).unwrap();
+        std::fs::write(live.join("index.sqlite.words/a"), "its own").unwrap();
+        std::fs::write(live.join("index.sqlite.vectors"), "its own").unwrap();
+        std::fs::write(dir.join("outside"), "PRIVATE").unwrap();
+        for link in ["index.sqlite.codes", "index.sqlite.words/b"] {
+            std::os::unix::fs::symlink(dir.join("outside"), live.join(link)).unwrap();
+        }
+        rusqlite::Connection::open(live.join(INDEX))
+            .unwrap()
+            .execute_batch("CREATE TABLE t (x TEXT);")
+            .unwrap();
+        let held = Dir::open(&live).unwrap();
+        let words = OsStr::new("index.sqlite.words");
+        let said = copy_folder(&held, words, &dir.join("copy")).unwrap_err();
+        assert!(said.to_string().contains("a link"), "{said}");
+        let carried = index_from(&live, "link", &dir.join("spool"), copied).unwrap();
+        let entries: Vec<_> = carried.iter().flat_map(|c| &c.entries).collect();
+        let names: Vec<_> = entries.iter().map(|(entry, _)| entry.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "memory/link/index.sqlite.vectors",
+                "memory/link/index.sqlite"
+            ]
+        );
+    }
+
+    /// A part of the index, a folder of one or a file in that, swapped for
+    /// a link as the index is copied: what the link names is never carried.
+    #[test]
+    fn a_part_swapped_for_a_link_is_never_carried() {
+        for swapped in [
+            "index.sqlite.codes",
+            "index.sqlite.words",
+            "index.sqlite.words/a",
+        ] {
+            let dir = TempDir::new("index-swapped");
+            let (live, outside) = (dir.join("live"), dir.join("outside"));
+            for (at, text) in [(&live, "its own"), (&outside, "PRIVATE")] {
+                std::fs::create_dir_all(at.join("index.sqlite.words")).unwrap();
+                std::fs::write(at.join("index.sqlite.codes"), text).unwrap();
+                std::fs::write(at.join("index.sqlite.words/a"), text).unwrap();
+            }
+            rusqlite::Connection::open(live.join(INDEX))
+                .unwrap()
+                .execute_batch("CREATE TABLE t (x TEXT);")
+                .unwrap();
+            let link = dir.join("link");
+            std::os::unix::fs::symlink(outside.join(swapped), &link).unwrap();
+            let swapping = link_test_kit::fault::Swapping::start(&live.join(swapped), &link);
+            for _ in 0..200 {
+                let carried = index_from(&live, "link", &dir.join("spool"), copied)
+                    .unwrap()
+                    .unwrap();
+                for (entry, copy) in &carried.entries {
+                    let bytes = std::fs::read(copy).unwrap();
+                    assert!(
+                        !bytes.windows(7).any(|w| w == b"PRIVATE"),
+                        "{swapped}: {entry}"
+                    );
+                }
+            }
+            drop(swapping);
+        }
+    }
 }

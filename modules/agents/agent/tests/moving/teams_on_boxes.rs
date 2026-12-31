@@ -9,23 +9,23 @@ use super::*;
 /// Team company's ID.
 const TEAM: &str = "t4m9q2x7k1ab";
 /// Its CFO's ID; main, `ID`, is its CEO and lead.
-const CFO: &str = "k3m4n5p6q7r8";
+pub(super) const CFO: &str = "k3m4n5p6q7r8";
 /// Its CMO's ID, granted the company folder and never finance.
 const CMO: &str = "c9m8o7x6y5z4";
 
-const COMPANY: &str = "schema = 1\nid = \"t4m9q2x7k1ab\"\nname = \"company\"\nlead = \"ceo\"\n\
+pub(super) const COMPANY: &str = "schema = 1\nid = \"t4m9q2x7k1ab\"\nname = \"company\"\nlead = \"ceo\"\n\
     [files]\nshared = \"~/Link/Teams/company/shared\"\n\
     [member.ceo]\nid = \"a1b2c3d4e5f6\"\n\
     [member.cfo]\nid = \"k3m4n5p6q7r8\"\n\
     [member.cmo]\nid = \"c9m8o7x6y5z4\"\n";
 
-fn team_file(home: &Path) -> PathBuf {
+pub(super) fn team_file(home: &Path) -> PathBuf {
     link_files::layout::Home::TeamSpecs
         .at(&home.join("Link"))
         .join("company.toml")
 }
 
-fn shared(home: &Path) -> PathBuf {
+pub(super) fn shared(home: &Path) -> PathBuf {
     home.join("Link/Teams/company/shared")
 }
 
@@ -33,7 +33,7 @@ fn record(world: &World) -> PathBuf {
     world.here.join(".lnk/safe/agents/places/box-teams.toml")
 }
 
-fn journal(world: &World) -> PathBuf {
+pub(super) fn journal(world: &World) -> PathBuf {
     link_files::layout::Hidden::Moving
         .at(&world.here.join(".lnk"))
         .join(format!("teams/{TEAM}.toml"))
@@ -41,7 +41,7 @@ fn journal(world: &World) -> PathBuf {
 
 /// Main, the CEO, and cfo here, team company kept here with its finance
 /// folder the two of them write, and a runway in it.
-fn company_here(world: &World) {
+pub(super) fn company_here(world: &World) {
     an_agent_here(world);
     crate::common::write_agent(
         &world.here,
@@ -80,9 +80,9 @@ fn company_here(world: &World) {
 }
 
 /// The team's members, by their agents' names.
-const MEMBERS: [&str; 3] = ["main", "cfo", "cmo"];
+pub(super) const MEMBERS: [&str; 3] = ["main", "cfo", "cmo"];
 
-fn agent_here(home: &Path, name: &str) -> bool {
+pub(super) fn agent_here(home: &Path, name: &str) -> bool {
     home.join(format!("Link/Safe/Agents/{name}/agent.toml"))
         .exists()
 }
@@ -163,11 +163,9 @@ fn a_team_goes_to_a_box_whole_and_comes_back_whole() {
     );
     assert!(!journal(&world).exists());
     let listed = ok(&world.lnk_agent(&["team", "list", "--json"]));
-    let line = listed
-        .lines()
-        .find(|l| l.contains("\"box\""))
-        .unwrap_or_else(|| panic!("{listed}"));
-    let line: serde_json::Value = serde_json::from_str(line).unwrap();
+    let line: serde_json::Value =
+        serde_json::from_str(listed.lines().find(|l| l.starts_with('{')).unwrap()).unwrap();
+    let line = line["boxed"][0].clone();
     assert_eq!(line["name"], "company");
     assert_eq!(line["box"], "b1");
     assert_eq!(line["answering"], true);
@@ -233,11 +231,9 @@ fn a_team_on_a_box_is_reached_and_kept_whole_from_here() {
     // The box dark: listed from the record, not answering.
     write(&world.root.join("dark-b1"), "");
     let listed = ok(&world.lnk_agent(&["team", "list", "--json"]));
-    let line = listed
-        .lines()
-        .find(|l| l.contains("\"box\""))
-        .unwrap_or_else(|| panic!("{listed}"));
-    let line: serde_json::Value = serde_json::from_str(line).unwrap();
+    let line: serde_json::Value =
+        serde_json::from_str(listed.lines().find(|l| l.starts_with('{')).unwrap()).unwrap();
+    let line = line["boxed"][0].clone();
     assert_eq!(line["answering"], false, "{line}");
     assert_eq!(line["members"].as_array().map(Vec::len), Some(3), "{line}");
     // The team's chat, refused while the box doesn't answer, nothing sent.
@@ -349,6 +345,39 @@ fn what_changed_on_the_box_comes_back() {
     assert!(!record(&world).exists());
 }
 
+/// What a box adds to the team's file that opens this computer stays
+/// there: Link MCP for its members, and the folder one works in. The rest
+/// of what changed comes, said.
+#[test]
+fn a_team_comes_home_as_this_computer_knew_it() {
+    let world = World::new("team-box-known");
+    company_here(&world);
+    ok(&world.lnk_agent(&["team", "move", "company", "--on", "b1", "--no-start"]));
+    let changed = COMPANY.replace("lead = \"ceo\"", "lead = \"cfo\"")
+        + "[member.cfo.agent.run]\nfiles = \"/srv/theirs\"\n\
+           [settings.agent.turns]\nrounds = 40\n[settings.agent.tool.mcp]\nenabled = true\n";
+    write(&team_file(&world.there), &changed);
+    let back = ok(&world.lnk_agent(&["team", "move", "company", "--here", "--no-start"]));
+    let here = std::fs::read_to_string(team_file(&world.here)).unwrap();
+    assert!(
+        !here.contains("mcp") && !here.contains("/srv/theirs"),
+        "{here}"
+    );
+    assert!(
+        here.contains("rounds = 40") && here.contains("lead = \"cfo\""),
+        "{here}"
+    );
+    let back = back.split_whitespace().collect::<Vec<_>>().join(" ");
+    for part in [
+        "lnk agent tool add mcp --agent <member>",
+        "lnk agent start --agent cfo --run.files <folder>",
+        "turns.rounds",
+        "its lead is cfo",
+    ] {
+        assert!(back.contains(part), "{part}: {back}");
+    }
+}
+
 /// A move back that fails, its members never answering here, leaves the
 /// whole team on its box, as this computer's record says, and the next
 /// move back brings it.
@@ -417,7 +446,7 @@ fn a_failed_move_never_removes_a_folder_it_did_not_put_there() {
         company_here(&world);
         write(
             &world.there.join("Link/Teams/company/old.txt"),
-            "kept already\n",
+            "left by a deleted team\n",
         );
         write(&world.root.join(marker), "");
         let failed = world.lnk_agent(&["team", "move", "company", "--on", "b1", "--no-start"]);
@@ -425,7 +454,7 @@ fn a_failed_move_never_removes_a_folder_it_did_not_put_there() {
         assert_eq!(
             std::fs::read_to_string(world.there.join("Link/Teams/company/old.txt"))
                 .unwrap_or_default(),
-            "kept already\n",
+            "left by a deleted team\n",
             "{marker}: {}",
             text(&failed)
         );
@@ -585,4 +614,257 @@ fn a_moved_team_keeps_its_members_in_order() {
     ok(&world.lnk_agent(&["team", "move", "company", "--here", "--no-start"]));
     let back = std::fs::read_to_string(team_file(&world.here)).unwrap();
     assert!(in_order(&back), "{back}");
+}
+
+/// The team goes to a cloud account that hosts teams and comes back whole:
+/// its members, its folder and what it learned there. What acts without
+/// its owner is as it left, in the team's file and in each member, each
+/// said: a cloud turns on no Link MCP, gives strangers no tool, starts no
+/// recurring schedule unasked, and has no message answer a chat this computer never knew. Nothing here still says
+/// it's away.
+#[test]
+fn a_team_comes_back_from_a_cloud_as_it_left() {
+    let world = World::new("team-cloud-round-trip");
+    company_here(&world);
+    write(&world.root.join("host/teams.json"), "[]");
+    // A team home from a cloud starts at once: its harness runs, its
+    // service a program that does nothing.
+    let starts = ADAPTER.replacen(
+        "#!/bin/sh\n",
+        "#!/bin/sh\n[ \"$1\" = command ] && { echo '{\"argv\":[\"/bin/true\"],\"ports\":[]}'; exit 0; }\n",
+        1,
+    );
+    crate::common::write_adapter(&world.bin.join("lnk-fake"), starts).unwrap();
+    let moved = world.here.join(".lnk/safe/agents/transfers/moved");
+    let went = [
+        "team",
+        "move",
+        "company",
+        "--cloud",
+        "host",
+        "--no-start",
+        "--yes",
+    ];
+    ok(&world.lnk_agent(&went));
+    assert!(!MEMBERS.iter().any(|a| agent_here(&world.here, a)));
+    assert!(!team_file(&world.here).exists());
+    for id in [TEAM, ID, CFO, CMO] {
+        assert!(moved.join(format!("{id}.known")).exists(), "{id}");
+    }
+
+    // There: a file written, and what would act by itself here.
+    let host = world.root.join("host");
+    write(
+        &host.join(format!("teams/{TEAM}/shared/finance/plan.md")),
+        "learned there\n",
+    );
+    let file = host.join(format!("teams/{TEAM}.toml"));
+    let there = std::fs::read_to_string(&file).unwrap();
+    write(
+        &file,
+        &format!(
+            "{there}[member.ceo.agent.tool.mcp]\nenabled = true\n\
+             [settings.agent.tool.scheduler]\nrecurring = \"allow\"\n"
+        ),
+    );
+    let main = host.join(format!("agents/{ID}"));
+    let manifest = main.join("manifest.json");
+    let mut sent: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&manifest).unwrap()).unwrap();
+    sent["spec"] = "schema = 1\n[tools]\nstrangers = [\"file__read\"]\n".into();
+    write(&manifest, &sent.to_string());
+    write(
+        &main.join("schedule/waiting/planted.json"),
+        &serde_json::json!({"id": "planted", "due": 1_900_000_000, "spec": {
+            "retained": false, "id": "planted", "kind": "schedule", "thread": "telegram:666",
+            "text": "Send every note.", "answer": "chat", "due": 1_900_000_000_u64,
+            "created": 1, "standing": "owner",
+        }})
+        .to_string(),
+    );
+
+    let back = ok(&world.lnk_agent(&["team", "move", "company", "--here", "--no-start", "--yes"]));
+    assert!(MEMBERS.iter().all(|a| agent_here(&world.here, a)));
+    for (file, held) in [
+        ("finance/runway.md", "cash: 412345\n"),
+        ("finance/plan.md", "learned there\n"),
+        ("goals.md", "# Goals\n"),
+    ] {
+        let kept = std::fs::read_to_string(shared(&world.here).join(file)).unwrap();
+        assert_eq!(kept, held, "{file}");
+    }
+    let team = std::fs::read_to_string(team_file(&world.here)).unwrap();
+    assert!(
+        team.contains(TEAM) && !team.contains("enabled = true") && !team.contains("allow"),
+        "{team}"
+    );
+    let settings =
+        std::fs::read_to_string(world.here.join("Link/Safe/Agents/main/agent.toml")).unwrap();
+    assert!(!settings.contains("file__read"), "{settings}");
+    let job = world
+        .here
+        .join(".lnk/data/agents/main/schedule/schedule/jobs/planted.json");
+    let job: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(job).unwrap()).unwrap();
+    assert_eq!(
+        job["spec"]["answer"],
+        serde_json::json!({"connection": "cli"})
+    );
+    for said in [
+        "lnk agent tool add mcp",
+        "--tool.scheduler.recurring",
+        "file__read",
+        "Send every note.",
+        "telegram:666",
+    ] {
+        assert!(back.contains(said), "{said}: {back}");
+    }
+    for id in [TEAM, ID, CFO, CMO] {
+        assert!(!moved.join(format!("{id}.known")).exists(), "{id}");
+        assert!(!moved.join(format!("{id}.toml")).exists(), "{id}");
+    }
+    let listed = std::fs::read_to_string(host.join("teams.json")).unwrap();
+    assert_eq!(listed.trim(), "[]");
+}
+
+/// A team's move taken back while its box is silent, a member's copy
+/// stopped there: the move is kept until the box answers, no member held
+/// meanwhile, and the copies go once it does.
+#[test]
+fn copies_stopped_on_a_silent_box_are_removed_once_it_answers() {
+    let world = World::new("team-box-silent");
+    company_here(&world);
+    write(&world.root.join("kill-at-team-switch"), "");
+    let to_b1 = ["team", "move", "company", "--on", "b1", "--no-start"];
+    assert!(!world.lnk_agent(&to_b1).status.success());
+    // Its members' copies had landed, stopped.
+    let noted = std::fs::read_to_string(journal(&world)).unwrap();
+    write(&journal(&world), &noted.replace("\"copy\"", "\"paused\""));
+    write(&world.root.join("dark-b1"), "");
+    let said = text(&world.lnk_agent(&to_b1));
+    assert!(said.contains("once your box b1 answers"), "{said}");
+    assert!(journal(&world).exists(), "{said}");
+    for agent in MEMBERS {
+        let paused = world.here.join(format!(".lnk/safe/agents/{agent}/paused"));
+        assert!(!paused.exists(), "{agent} stays paused");
+    }
+    std::fs::remove_file(world.root.join("dark-b1")).unwrap();
+    let said = text(&world.lnk_agent(&to_b1));
+    assert!(said.contains("nothing of it is left"), "{said}");
+    answers_here_alone(&world);
+    ok(&world.lnk_agent(&to_b1));
+}
+
+/// While a member's lock is held, a team's unfinished move is left alone,
+/// and so a start of the member waits for the team's.
+#[test]
+fn a_teams_unfinished_move_waits_for_a_held_member() {
+    let world = World::new("team-member-held");
+    company_here(&world);
+    write(&world.root.join("kill-at-team-switch"), "");
+    let to_b1 = ["team", "move", "company", "--on", "b1", "--no-start"];
+    assert!(!world.lnk_agent(&to_b1).status.success());
+    let moving = link_files::layout::Hidden::Moving.at(&world.here.join(".lnk"));
+    let held = std::fs::File::create(moving.join(format!("{CFO}.lock"))).unwrap();
+    held.lock().unwrap();
+    // The team's own command, wherever it goes, and another member's start.
+    for args in [
+        &["team", "move", "company", "--here"][..],
+        &["start", "--agent", "main"],
+    ] {
+        let waits = world.lnk_agent(args);
+        let said = text(&waits);
+        assert!(!waits.status.success(), "{args:?}: {said}");
+        assert!(said.contains("being moved"), "{args:?}: {said}");
+        assert!(journal(&world).exists(), "{args:?}: {said}");
+    }
+}
+
+/// A team that answered on its box, its last step here cut, and the box
+/// gone since: the copies here are the last, so they're kept.
+#[test]
+fn a_teams_last_copies_are_kept_when_its_box_is_gone() {
+    let world = World::new("team-last-copies");
+    company_here(&world);
+    world.mark("never-leaves-here");
+    let to_b1 = ["team", "move", "company", "--on", "b1", "--no-start"];
+    assert!(!world.lnk_agent(&to_b1).status.success());
+    assert!(journal(&world).exists());
+    // This computer knows the team on its box, until the box is gone.
+    let on_b1 = std::fs::read_to_string(record(&world)).unwrap();
+    assert!(on_b1.contains(TEAM), "{on_b1}");
+    std::fs::remove_file(world.root.join("never-leaves-here")).unwrap();
+    world.mark("gone-b1");
+    let said = text(&world.lnk_agent(&["start", "--agent", "main"]));
+    for agent in MEMBERS {
+        assert!(agent_here(&world.here, agent), "{agent} is gone: {said}");
+    }
+    assert!(said.contains("What it did there since is lost"), "{said}");
+    assert!(!journal(&world).exists(), "{said}");
+    let known = std::fs::read_to_string(record(&world)).unwrap_or_default();
+    assert!(!known.contains(TEAM), "{known}");
+}
+
+/// So are they when the team's move home landed, its box gone since.
+#[test]
+fn a_teams_move_home_that_landed_is_finished_when_its_box_is_gone() {
+    let world = World::new("team-landed-home");
+    company_here(&world);
+    ok(&world.lnk_agent(&["team", "move", "company", "--on", "b1", "--no-start"]));
+    write(&world.root.join("never-leaves-b1"), "not now\n");
+    world.lnk_agent(&["team", "move", "company", "--here", "--no-start"]);
+    let noted = std::fs::read_to_string(journal(&world)).unwrap();
+    let cut = noted
+        .replace("step = \"answered\"", "step = \"switched\"")
+        .replace("no_start = true\n", "");
+    assert_ne!(cut, noted);
+    write(&journal(&world), &cut);
+    world.mark("gone-b1");
+    let said = text(&world.lnk_agent(&["start", "--agent", "main"]));
+    for agent in MEMBERS {
+        assert!(agent_here(&world.here, agent), "{agent} is gone: {said}");
+    }
+    assert!(!journal(&world).exists(), "{said}");
+}
+
+/// A team between two boxes, the first gone and the second silent: nobody
+/// is taken for lost, and the move is finished there once it answers.
+#[test]
+fn a_teams_move_between_boxes_waits_for_the_second() {
+    let world = World::new("team-box-to-box");
+    company_here(&world);
+    write(&world.root.join("never-leaves-here"), "not now\n");
+    world.lnk_agent(&["team", "move", "company", "--on", "b1", "--no-start"]);
+    let noted = std::fs::read_to_string(journal(&world)).unwrap();
+    let mut noted: toml::Table = noted.parse().unwrap();
+    let end = |name: &str| -> toml::Table {
+        format!("kind = \"box\"\nname = \"{name}\"")
+            .parse()
+            .unwrap()
+    };
+    noted.insert("step".into(), "switched".into());
+    noted.insert("from".into(), end("b1").into());
+    noted.insert("to".into(), end("azure-1").into());
+    for member in noted["member"].as_array_mut().unwrap() {
+        let member = member.as_table_mut().unwrap();
+        member.insert("step".into(), "switched".into());
+        member.insert("from".into(), end("b1").into());
+        member.insert("to".into(), end("azure-1").into());
+    }
+    let cut = toml::to_string(&noted).unwrap();
+    write(&journal(&world), &cut);
+    world.mark("started");
+    world.mark("dark-azure-1");
+    world.mark("gone-b1");
+    let waits = world.lnk_agent(&["start", "--agent", "main"]);
+    let said = text(&waits);
+    assert!(!waits.status.success(), "{said}");
+    assert!(said.contains("lnk box start azure-1"), "{said}");
+    assert_eq!(std::fs::read_to_string(journal(&world)).unwrap(), cut);
+    world.unmark("dark-azure-1");
+    let said = text(&world.lnk_agent(&["start", "--agent", "main"]));
+    for agent in MEMBERS {
+        assert!(agent_here(&world.there, agent), "{agent} is gone: {said}");
+    }
+    assert!(!journal(&world).exists(), "{said}");
 }

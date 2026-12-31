@@ -28,6 +28,10 @@ description = "Output symbols: emoji, plain or none; defaults to emoji."
 type = "string"
 description = "How wide a terminal's output grows: a number of columns, at least 20, or off for the terminal's own width; defaults to 80."
 
+[defines.LNK_PANICS_HELD_MS]
+type = "string"
+description = "Debug builds only: how many milliseconds a panic on a command's own thread is held before it's said, for tests; release builds always hold it two seconds."
+
 [defines.RUST_LOG]
 type = "string"
 description = "What a service Link runs logs, as a Rust tracing filter such as `debug` [default: info]. The HTTP crates it calls through stay at warnings, as they log credentials below that."

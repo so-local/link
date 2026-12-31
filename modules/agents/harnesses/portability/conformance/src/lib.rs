@@ -48,6 +48,10 @@
 //!   it, and a call says the thread's tools in its `_meta`
 //!   (`link.local/tools`); a list that isn't one is refused.
 //!
+//! [`Check::reaches_its_model`] checks the harness its maker ships, where
+//! one is installed for it: a turn reaches the address Link hands it, for
+//! every provider.
+//!
 //! A harness that takes a local model only one way is checked with that
 //! provider ([`Check::provider`]). Its `install` and `configure` get
 //! this machine's proxy settings, as a real harness's downloads need.
@@ -61,11 +65,27 @@ pub mod runtime;
 
 mod agent_state;
 mod endpoint;
+#[cfg(unix)]
+mod guarding;
+#[cfg(unix)]
+mod holding;
+#[cfg(unix)]
+mod hostile;
 mod kit;
+mod reaching;
 mod sandbox;
 mod saying;
 mod serving;
 use agent_client_protocol as acp;
+#[cfg(unix)]
+pub use guarding::{session_meta, started_with};
+#[cfg(unix)]
+pub use holding::lists_keys_past_an_unreadable_home;
+#[cfg(unix)]
+pub use hostile::{
+    configures_only_its_home, ends_past_a_hostile_home, leaves_only,
+    tells_schedules_of_one_name_apart,
+};
 use saying::{Saying, say};
 use serving::{last_text, model, network_env, tool, tool_named};
 
@@ -233,9 +253,10 @@ impl Check {
         kit.stand_in()?;
         kit.run("install", None)?;
         kit.configure()?;
+        kit.leaves_with_its_data(&contract)?;
         let launch: Launch = serde_json::from_str(&kit.run("command", None)?)
             .context("command didn't print a Launch")?;
-        sandbox::proxy_checks(&launch)?;
+        sandbox::launch_checks(&launch, kit.port)?;
         let mut running = kit.launch(&launch)?;
         kit.wait_healthy(&launch)?;
         let connections = kit.run("connections", None)?;
@@ -244,9 +265,24 @@ impl Check {
         let traces = kit.run("traces", None)?;
         serde_json::from_str::<Vec<harness::traces::Trace>>(&traces)
             .with_context(|| format!("traces didn't print a list of traces: {traces}"))?;
+        if contract.logins {
+            // Configured by Link alone, it has no login of its own: what
+            // Link handed it is never taken for one.
+            let said = kit.run_with("logins", &[&kit.home], None)?;
+            let logins = harness::logins::Logins::read(said.as_bytes()).context("logins")?;
+            ensure!(
+                logins == harness::logins::Logins::default(),
+                "logins named {said} in a home only Link configured"
+            );
+        }
         let state = kit.run("state", None)?;
-        serde_json::from_str::<harness::State>(&state)
+        let kept = serde_json::from_str::<harness::State>(&state)
             .with_context(|| format!("state didn't print a State: {state}"))?;
+        ensure!(
+            kept.include.is_empty() || !contract.set_aside.data.is_empty(),
+            "its state is in its home ({:?}), and set_aside names no data there",
+            kept.include
+        );
         // Outside its proxy and behind it (`proxied`), as Link asks.
         for proxied in [false, true] {
             let mut settings: Settings = serde_json::from_str(&kit.settings(false))?;
@@ -371,7 +407,7 @@ impl Running {
 impl Drop for Running {
     fn drop(&mut self) {
         if !self.closed {
-            let _ = self.close();
+            link_format::Reported::reported(self.close(), "close the harness under test");
         }
     }
 }
@@ -399,3 +435,31 @@ pub(crate) fn random() -> u64 {
 
 #[cfg(test)]
 link_test_kit::program!(unit);
+
+#[cfg(test)]
+mod tests {
+    /// The kit's page says of every key a contract has whether the kit
+    /// checks it, so an unchecked promise is never taken for a kept one.
+    #[test]
+    fn the_page_places_every_contract_key() {
+        let page = include_str!("../docs/agents/harnesses/more/protocol/conformance.md");
+        // Each type of the file is a paragraph, a key to a line.
+        let keys: Vec<_> = include_str!("../../contract/types.toml")
+            .split("\n\n")
+            .find(|declared| declared.contains("properties.offline_state "))
+            .expect("the contract's type")
+            .lines()
+            .filter_map(|line| line.strip_prefix("properties.")?.split_once(' '))
+            .map(|(key, _)| key)
+            .collect();
+        assert!(keys.len() > 25, "{keys:?}");
+        let (_, placed) = page
+            .split_once("## Contract Keys")
+            .expect("the page's section on them");
+        let missing: Vec<_> = keys
+            .iter()
+            .filter(|key| !placed.contains(&format!("`{key}`")))
+            .collect();
+        assert!(missing.is_empty(), "conformance.md places no {missing:?}");
+    }
+}

@@ -10,7 +10,11 @@
 //! a component named `<module>.<name>`.
 
 use anyhow::ensure;
-use link_actions::{Action, Catalog, Surface, schema::Node, transport::transport};
+use link_actions::{
+    Action, Catalog, Surface,
+    schema::Node,
+    transport::{Goes, transport},
+};
 use serde_json::{Map, Value, json};
 
 use crate::{
@@ -64,30 +68,19 @@ pub fn document(catalog: &Catalog) -> anyhow::Result<Value> {
 
 /// An action's path: `/_link/env/approval/add`.
 pub fn path(action: &Action) -> String {
-    let id = &action.id;
-    format!(
-        "{}/{}/{}/{}",
-        SETTINGS.openapi.prefix,
-        id.namespace(),
-        id.resource(),
-        id.verb()
-    )
+    transport().path(&action.id)
 }
 
 /// The arguments an action takes in its query: every one for an effect
 /// that takes no body, and otherwise only the one naming what it acts on.
 pub fn query(action: &Action) -> impl Iterator<Item = (&String, &link_actions::Arg)> {
-    let body = transport().method(action.effect).body;
-    crate::rest_args(action)
-        .filter(move |(name, _)| !body || action.resource.as_deref() == Some(name.as_str()))
+    crate::rest_args(action).filter(move |(name, _)| transport().goes(action, name) == Goes::Query)
 }
 
 /// The arguments an action takes in its body, beside its spec: those not
 /// in its query.
 pub fn body(action: &Action) -> impl Iterator<Item = (&String, &link_actions::Arg)> {
-    let body = transport().method(action.effect).body;
-    crate::rest_args(action)
-        .filter(move |(name, _)| body && action.resource.as_deref() != Some(name.as_str()))
+    crate::rest_args(action).filter(move |(name, _)| transport().goes(action, name) == Goes::Body)
 }
 
 /// A stream's tag: the property naming each of its events.

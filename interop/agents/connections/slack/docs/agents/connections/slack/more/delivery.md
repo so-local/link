@@ -1,6 +1,6 @@
 # Delivery Protocol
 
-The Slack adapter’s delivery commands connect a shared hosting process to its native service. These commands are run by Link; the normal connection workflow stays in the [guide](../guide.md).
+The Slack adapter’s delivery commands connect a shared hosting process to its native service. These commands are run by Link; the normal connection workflow stays in the [guide](../README.md).
 
 ## When Slack pushes its messages
 
@@ -11,7 +11,7 @@ address instead, by its Events API (`lnk-slack hook`).
 
 ### Its two secrets come with the push
 
-[`lnk agent connect slack`](../../../../../../../../../modules/agents/agent/docs/agents/connections/connect/README.md#choose-an-app) keeps neither the app's signing secret nor a
+[`lnk agent connect slack`](../../../../../../../../../modules/agents/connections/docs/agents/connections/README.md#connect-an-app) keeps neither the app's signing secret nor a
 configuration token, which can edit your Slack apps. Whatever pushes
 the agent's messages gives them to `hook` in the app's settings
 (`signing_secret`, `config_token`). The configuration token is used for
@@ -59,3 +59,50 @@ conversation gone or archived, or the app no longer in it.
 A signing secret and configuration token stay outside the sandbox, with
 the tokens: a harness that speaks Slack is never handed them. A
 connection made before keeps them, until it's connected again.
+
+## Apps Made for a Host
+
+Where a host holds the app's tokens for the agent, its owner makes the app from a second
+manifest, `src/app.toml`, which `lnk-slack describe --json` gives as its
+`app`. It is pushed from the start, Socket Mode off, with the scopes
+`app_mentions:read`, `chat:write`, `chat:write.customize`,
+`im:history`, `im:read`, `im:write`, `users:read`, and `commands`, for
+the events `app_mention` and `message.im`: mentions and direct messages
+alone.
+
+### What the Host Fills In
+
+The host fills in the agent's name and its address, and the
+owner enters the bot token and the signing secret, which the host
+keeps together in one secret, a JSON object of `bot_token` and
+`signing_secret`.
+
+### Before the Signing Secret
+
+Slack checks the address as the app is made, before the owner has its
+signing secret. Until then, `sift`, handed `{"unconnected": true}`,
+answers that check alone, refuses a body that isn't JSON with 400 and
+says so, and refuses anything else with 401.
+
+### Pairing Its Owner by a Code
+
+An app made for a host answers its owner alone, once paired by a
+single-use code the host gives when the workspace connects. Its
+settings then carry `"pairs": true`, with `allowed_users` empty until
+the owner pairs. `sift` takes direct messages alone, each named by its
+sender's member ID (`U…`):
+
+- **A code:** a direct message from someone not yet allowed that is a
+  code alone, one word of letters and digits 16 to 64 long, plain or in
+  Slack's code or bold styling (`src/pairing-code.toml`),
+  is answered `{"pair": {"chat": "<member ID>", "code"}}`. Whatever
+  pushes the messages checks the code and, where it's the owner's,
+  allows that member ID.
+- **The owner's messages:** a direct message from the member ID allowed
+  is taken, its chat that ID.
+- **Anything else:** another person's message, a mention in a channel,
+  and the app's own are dropped.
+
+`send` posts to a member ID that `allowed_users` names as the app's
+direct message with them, as it posts to the owner's direct message
+channel.

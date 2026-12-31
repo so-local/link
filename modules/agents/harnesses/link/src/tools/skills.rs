@@ -167,7 +167,7 @@ mod tests {
     #[test]
     fn whole_reader_receipt_is_not_whole_model_delivery_after_clipping() {
         let source = result("a complete skill body");
-        let mut answer = answered(&source, 3);
+        let mut answer = answered(source.clone(), 3);
         answer.read_authority = Some(managed());
         let load = loaded(
             &answer,
@@ -181,7 +181,7 @@ mod tests {
         .unwrap();
         assert!(!load.complete);
         assert!(load.supplied.is_none());
-        let mut answer = answered(&source, 4096);
+        let mut answer = answered(source.clone(), 4096);
         answer.read_authority = Some(managed());
         assert!(
             loaded(
@@ -202,7 +202,7 @@ mod tests {
     fn changed_returned_text_and_unregistered_sources_never_get_full_credit() {
         let mut source = result("skill body");
         source["content"][0]["text"] = "changed".into();
-        let mut answer = answered(&source, 4096);
+        let mut answer = answered(source.clone(), 4096);
         answer.read_authority = Some(managed());
         assert!(
             loaded(
@@ -215,7 +215,7 @@ mod tests {
             )
             .is_err()
         );
-        let mut answer = answered(&result("skill body"), 4096);
+        let mut answer = answered(result("skill body"), 4096);
         answer.read_authority = Some(ReadAuthority::ServiceAsserted {
             server: "file".into(),
             operation: "read".into(),
@@ -247,7 +247,7 @@ mod tests {
             proposal: 2,
             ordinal: 0,
         };
-        let mut answer = answered(&file, 4096);
+        let mut answer = answered(file.clone(), 4096);
         answer.read_authority = Some(managed());
         assert_eq!(
             loaded(&answer, call, &answer.text).unwrap().unwrap().route,
@@ -258,7 +258,7 @@ mod tests {
         let shown = json!({"path": "skills/example/SKILL.md", "text": "skill body"});
         memory["content"][0]["text"] = shown.to_string().into();
         memory["structuredContent"] = json!({"path": "skills/example/SKILL.md", "read": receipt});
-        let mut answer = answered(&memory, 4096);
+        let mut answer = answered(memory.clone(), 4096);
         let ReadAuthority::Managed { mut source } = managed() else {
             unreachable!()
         };
@@ -271,7 +271,7 @@ mod tests {
         memory["content"][0]["text"] = json!({"path": "elsewhere.md", "text": "skill body"})
             .to_string()
             .into();
-        let mut answer = answered(&memory, 4096);
+        let mut answer = answered(memory.clone(), 4096);
         answer.read_authority = Some(ReadAuthority::ServiceAsserted {
             server: "memory".into(),
             operation: "read".into(),
@@ -285,7 +285,7 @@ mod tests {
             let path = format!("{root}/example/{}", link_harness_wire::skill::FILE);
             let mut source = result("repository skill body");
             source["structuredContent"]["read"]["path"] = path.clone().into();
-            let mut answer = answered(&source, 4096);
+            let mut answer = answered(source.clone(), 4096);
             answer.read_authority = Some(managed());
             let load = loaded(
                 &answer,

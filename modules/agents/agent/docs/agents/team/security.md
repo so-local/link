@@ -46,16 +46,16 @@ Who may put an agent on a team, and what a teammate's message may do.
   team's, all or nothing, so what stays with the members granted a
   folder is kept by their instructions, as Executive Suite's CFO gives
   its finance figures only to the owner and the CEO.
-- Where the harness is sent others' messages (Link Harness), memory's
+- Where the harness is sent others' messages, Notepad's
   `remember` writes the notes only in a conversation of the owner's, as
   the call names it (`_meta`, the same word the scheduler takes): never
   a teammate's (`agent-<id>`), a team's (`team-<id>`), a stranger's
   (named as its sender) or a subagent's (`task-<id>`), and never in a
   call that names none; it tells the model why.
-- A chat the owner shared (`lnk agent share`) is the owner's
-  conversation, so its members can have the agent remember, as they can
-  make it do all else it can. A subagent can't show that its parent
-  conversation was the owner's, so the owner's own subagents don't
+- In a chat the owner shared (`lnk agent share`), `remember` answers the
+  owner alone: a call that answers a member's message, or a member's and
+  the owner's read together, is refused. A subagent can't show that its
+  parent conversation was the owner's, so the owner's own subagents don't
   remember either: the conversation that started one notes what it
   found.
 - The scheduler sends only to the teammates it's given, through their
@@ -72,10 +72,26 @@ Who may put an agent on a team, and what a teammate's message may do.
   no access.
 - A folder granted there is bound only where it really is: one a member
   that writes the folder replaced with a link is left out, wherever the
-  link points. A team's shared folder is checked as a files folder is:
-  one a hand-written team's file names where writing leads out of the
-  sandbox (`~/.local/bin`, `~/.ssh`, Link's settings), or in agents'
-  folders, grants nothing.
+  link points. The other folders are still granted, the member's start
+  names the one left out, and agents sharing one harness start all the
+  same.
+- A team's shared folder is checked as a files folder is: one a
+  hand-written team's file names where writing leads out of the sandbox
+  (`~/.local/bin`, `~/.ssh`, Link's settings), or in agents' folders,
+  grants nothing.
+- A shared folder that is, holds or lies in a team's own
+  folder in `~/Link/Teams`, where Link keeps the team's IDs and memory,
+  grants nothing, except the `shared` folder Link makes there. `lnk agent
+  team create --spec` refuses it.
+- A member that loses a grant never runs on with it: it's stopped as the
+  change is saved, asleep or between restarts too, its background
+  commands with it, then started without it. Turning off the team's
+  memory or a tool the team shares does the same. One running in a terminal keeps it until you stop
+  it, and the command says so.
+- A grant left under a team's name from an earlier team gives a new
+  member nothing: it's taken away before the member joins.
+- A new team shares nothing left under its name: a folder there with no
+  team's file is put aside first, and the command says where.
 - Every sandbox hides each team's folder kept elsewhere, so no agent
   starts while a team's file can't be read. A team's memory
   (`team-<id>-memory`) can't be granted as a tool, only handed to

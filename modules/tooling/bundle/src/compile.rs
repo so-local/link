@@ -10,6 +10,13 @@ use anyhow::{Context, bail, ensure};
 use crate::cli::Build;
 use crate::discover::Found;
 
+/// Has the cryptography library take its random seeds from the operating
+/// system, never from timing the processor, which costs every program tens
+/// of milliseconds as it starts. A checkout's builds have it from
+/// `.cargo/config.toml`, which Cargo reads from the folder it runs in, so
+/// a bundle's, run from any folder, is given it here.
+const SYSTEM_SEEDS: &str = "AWS_LC_SYS_NO_JITTER_ENTROPY";
+
 /// What a build needs beyond the programs: what its `lnk` is and trusts.
 pub struct How<'a> {
     pub build: Build,
@@ -19,6 +26,8 @@ pub struct How<'a> {
     pub own_signer: Option<&'a str>,
     /// The same signer's ML-DSA-65 line, which its `lnk` trusts beside it.
     pub own_ml_dsa: Option<&'a str>,
+    /// The bundle's download source, embedded beside its build identity.
+    pub releases: Option<&'a str>,
     /// The component folders its `lnk` lists beyond its own workspace's,
     /// the spec's `components`, and no others.
     pub components: &'a [PathBuf],
@@ -53,6 +62,64 @@ pub fn build(
     Ok(built)
 }
 
+/// Refuses, before anything is built, a target the Rust toolchain a
+/// source pins hasn't installed, naming the `rustup target add` that
+/// installs it: Cargo would say so only after building the rest. A
+/// toolchain rustup doesn't manage is left to Cargo.
+pub fn check_targets(
+    programs: &[String],
+    found: &BTreeMap<String, Found>,
+    targets: &[String],
+) -> anyhow::Result<()> {
+    let mut sources: Vec<&Path> = Vec::new();
+    for program in programs {
+        let source = found[program].source.as_path();
+        if !sources.contains(&source) {
+            sources.push(source);
+        }
+    }
+    for source in sources {
+        let listed = link_secretive::process::command("rustup")
+            .args(["target", "list", "--installed"])
+            .current_dir(source)
+            .stdin(Stdio::null())
+            .output();
+        let listed = match listed {
+            Ok(listed) => listed,
+            Err(err) => {
+                link_format::aside_failed("ask rustup which targets are installed", &err);
+                return Ok(());
+            }
+        };
+        if !listed.status.success() {
+            link_format::aside_failed(
+                "ask rustup which targets are installed",
+                &String::from_utf8_lossy(&listed.stderr).trim().to_string(),
+            );
+            continue;
+        }
+        let missing = missing_targets(&String::from_utf8_lossy(&listed.stdout), targets);
+        ensure!(
+            missing.is_empty(),
+            "the Rust toolchain {} builds with has no {}: rustup target add {}, run there, installs it",
+            source.display(),
+            missing.join(" or "),
+            missing.join(" ")
+        );
+    }
+    Ok(())
+}
+
+/// Those of `targets` that `installed`, what `rustup target list
+/// --installed` printed, leaves out.
+fn missing_targets(installed: &str, targets: &[String]) -> Vec<String> {
+    targets
+        .iter()
+        .filter(|target| !installed.lines().any(|line| line.trim() == target.as_str()))
+        .cloned()
+        .collect()
+}
+
 /// `programs` by the workspace and target folder that build them, in the
 /// order each workspace is first named.
 fn groups<'a>(programs: &'a [String], found: &BTreeMap<String, Found>) -> Vec<Vec<&'a String>> {
@@ -66,6 +133,15 @@ fn groups<'a>(programs: &'a [String], found: &BTreeMap<String, Found>) -> Vec<Ve
         }
     }
     groups.into_iter().map(|(_, group)| group).collect()
+}
+
+/// Sets [`SYSTEM_SEEDS`] on `command`, under `target`'s own name for it
+/// too, which the library reads first: whatever the caller's environment
+/// says of either, a bundle's programs are built alike.
+fn seeded(command: &mut std::process::Command, target: &str) {
+    command
+        .env(SYSTEM_SEEDS, "1")
+        .env(format!("{SYSTEM_SEEDS}_{}", target.replace('-', "_")), "1");
 }
 
 /// One `cargo build` (or `zigbuild`) of `group`, programs of one
@@ -111,8 +187,12 @@ fn cargo(
         .env_remove("LNK_PROD_SIGNER")
         .env_remove("LNK_DEV_ML_DSA")
         .env_remove("LNK_PROD_ML_DSA")
+        .env_remove("LNK_BUNDLE_RELEASES")
         .env_remove("LNK_COMPONENTS")
         .stdin(Stdio::null());
+    if let Some(source) = how.releases {
+        command.env("LNK_BUNDLE_RELEASES", source);
+    }
     if !how.components.is_empty() {
         command.env(
             "LNK_COMPONENTS",
@@ -133,6 +213,7 @@ fn cargo(
         };
         command.env(variable, line);
     }
+    seeded(&mut command, target);
     let names = group
         .iter()
         .map(|p| p.as_str())
@@ -286,6 +367,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_target_the_toolchain_lacks_is_named() {
+        let installed = "x86_64-unknown-linux-gnu\naarch64-apple-darwin\n";
+        let targets = [
+            "aarch64-apple-darwin".to_string(),
+            "x86_64-unknown-linux-musl".to_string(),
+        ];
+        assert_eq!(
+            missing_targets(installed, &targets),
+            ["x86_64-unknown-linux-musl"]
+        );
+        assert!(missing_targets(installed, &targets[..1]).is_empty());
+    }
+
+    #[test]
     fn programs_pack_together_in_order() {
         let dir = link_test_kit::temp::TempDir::new("bundle-pack-all");
         let names = ["lnk", "lnk-agent", "lnk-sandbox", "lnk-model", "lnk-mcp"];
@@ -309,6 +404,36 @@ mod tests {
         // One that can't be packed fails the whole set.
         let missing = dir.path().join("lnk-missing");
         assert!(pack_all(&[(missing.as_path(), "lnk-missing")], t, dir.path()).is_err());
+    }
+
+    /// Every target's build is told, whatever its caller's environment
+    /// says.
+    #[test]
+    fn every_targets_build_takes_its_seeds_from_the_system() {
+        for target in ["aarch64-apple-darwin", "x86_64-unknown-linux-musl"] {
+            let mut command = link_secretive::process::command("cargo");
+            let own = format!("{SYSTEM_SEEDS}_{}", target.replace('-', "_"));
+            command.env(SYSTEM_SEEDS, "0").env(&own, "0");
+            seeded(&mut command, target);
+            for name in [SYSTEM_SEEDS, own.as_str()] {
+                let set = command.get_envs().find(|(set, _)| *set == name);
+                assert_eq!(set.unwrap().1.unwrap(), "1", "{name}");
+            }
+        }
+    }
+
+    /// This program, built as every one from a checkout is, holds none of
+    /// the library's code that times the processor for a seed.
+    #[test]
+    fn a_checkouts_programs_take_their_seeds_from_the_system() {
+        aws_lc_rs::rand::fill(&mut [0; 32]).unwrap();
+        let program = std::fs::read(link_secretive::process::program().unwrap()).unwrap();
+        let holds = |name: &str| program.windows(name.len()).any(|at| at == name.as_bytes());
+        // Its names are there to be found.
+        assert!(holds("CRYPTO_sysrand"));
+        // Spelled another way here, or this program would hold it.
+        let timing = "jent-entropy-collector-alloc".replace('-', "_");
+        assert!(!holds(&timing), "built without {SYSTEM_SEEDS}=1");
     }
 
     #[test]

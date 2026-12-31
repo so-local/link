@@ -36,7 +36,7 @@ pub fn take<A: DeserializeOwned>(
     });
     let proven = line_of(&mut read, PROVEN_MAX, "who's calling", late)?;
     let proven: Proven = parsed(&proven, "who's calling")?;
-    let who = checked(&challenge, &proven, keys)?;
+    let (who, _) = checked(&challenge, &proven, keys)?;
     read.get_mut().until = None;
     stream.set_read_timeout(before)?;
     let action = line_of(&mut read, CALL_MAX, "the call's action", || {
@@ -56,7 +56,7 @@ pub async fn take_async<A: DeserializeOwned>(
     let keys: std::sync::Arc<dyn Keys> = std::sync::Arc::new(keys.clone());
     let (read, mut write) = stream.split();
     let mut read = tokio::io::BufReader::new(read);
-    let who = prove(&mut read, &mut write, &keys).await?;
+    let (who, _) = prove(&mut read, &mut write, &keys).await?;
     let action = tokio::time::timeout(
         CALL_WAIT,
         line_async(&mut read, CALL_MAX, "the call's action"),
@@ -67,13 +67,13 @@ pub async fn take_async<A: DeserializeOwned>(
 }
 
 /// Sends a challenge on `write` and checks who's calling, read from
-/// `read`, against `keys`, all within [`PROOF_WAIT`]: who called, or the
-/// call refused.
+/// `read`, against `keys`, all within [`PROOF_WAIT`]: who called and the
+/// key it proved, or the call refused.
 pub(crate) async fn prove<R, W>(
     read: &mut R,
     write: &mut W,
     keys: &std::sync::Arc<dyn Keys>,
-) -> Result<Identity, Failure>
+) -> Result<(Identity, crate::Secret), Failure>
 where
     R: AsyncBufRead + Unpin,
     W: AsyncWrite + Unpin,

@@ -11,6 +11,8 @@ impl Plainish {
             channel: Channel {
                 limit,
                 counted: Counted::Chars,
+                bytes: None,
+                shown: None,
             },
         }
     }
@@ -240,4 +242,48 @@ fn counted_as_the_chat_counts() {
 fn a_fence_inside_code_ends_no_block() {
     assert_eq!(unfenced("a ``` b", "```"), "a ``\u{200b}` b");
     assert_eq!(unfenced("plain", "```"), "plain");
+    for run in 3..12 {
+        assert!(!unfenced(&"`".repeat(run), "```").contains("```"), "{run}");
+    }
+}
+
+#[test]
+fn verbatim_text_is_one_code_block_whatever_it_holds() {
+    for text in ["plain", "```\n# a\n```", "`````", "~~~\n    x", "a\n\nb"] {
+        let [Block::Code { text: shown, .. }] =
+            &Document::parse(&verbatim("question", text)).blocks[..]
+        else {
+            panic!("{text:?} isn't one code block")
+        };
+        assert_eq!(shown, text);
+        let around = format!("Above\n{}Below", verbatim("question", text));
+        // No line of it starts where Link's own do.
+        let shown = unmarked(&around);
+        let lines: Vec<_> = shown.lines().map(|line| line.strip_prefix("  ")).collect();
+        let (first, last) = (lines[0], lines[lines.len() - 1]);
+        assert_eq!((first, last), (None, None), "{shown}");
+        let inside = &lines[1..lines.len() - 1];
+        let inside: Vec<_> = inside.iter().map(|line| line.unwrap_or_default()).collect();
+        assert_eq!(inside.join("\n"), text);
+    }
+    let code = "```rust\nlet a;\n```";
+    assert_eq!(unmarked(code), code);
+}
+
+/// A part whose last line goes on in the next says so, and one cut
+/// between lines doesn't.
+#[test]
+fn a_part_cut_inside_a_line_says_so() {
+    let chat = Plainish::limit(160);
+    let lines = "word word word word\n".repeat(20);
+    let long = "word ".repeat(60);
+    for (text, mid) in [(lines.trim_end(), false), (long.trim_end(), true)] {
+        let shown = pieces(&verbatim("question", text), &chat);
+        assert!(shown.len() > 2);
+        let (last, before) = shown.split_last().unwrap();
+        for part in before {
+            assert_eq!(part.out.contains("continues mid-line"), mid, "{}", part.out);
+        }
+        assert!(!last.out.contains("continues mid-line"), "{}", last.out);
+    }
 }

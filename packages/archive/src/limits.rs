@@ -3,7 +3,7 @@
 use serde::Deserialize;
 
 /// The limits an archive is read within.
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Limits {
     /// The most bytes its files hold together.
@@ -14,6 +14,8 @@ pub struct Limits {
     pub max_path_bytes: usize,
     /// The largest `archive.toml`.
     pub max_manifest_bytes: u64,
+    /// The most files an export's answer names one by one.
+    pub listed_files: usize,
     /// The files it may hold at its root, beside its things' folders.
     pub root_files: Vec<String>,
     /// Its own record, its first entry.

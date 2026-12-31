@@ -17,13 +17,18 @@ use link_format::{
     sentence,
 };
 
-use super::journal::{End, Journal, Step, Undone, hosted_unended, recover, undo_there, went};
-use super::machines::{
-    Dest, MadeBox, bucket_credentials, clouds, destination, reach, ready_box, start_box,
+use super::buckets::has_buckets;
+use super::journal::{
+    End, Ending, Journal, Step, Undone, hosted_undone, recover, stands, stopped_there,
+    switched_unheard, undo_there, went,
 };
-use super::receiving::{Target, settle_and_start_during};
+use super::machines::{
+    Dest, MadeBox, bucket_credentials, clouds, destination, reach, ready_box, start_box, stays,
+};
+use super::receiving::{Target, settle, start_there};
 use super::said::Now;
 use super::sending::{Source, human};
+use super::there::{Whole, refuse_same, refuse_same_early, there};
 use super::{Header, find_moving, hosted_place, lnk_at, place};
 
 pub fn move_to(
@@ -52,12 +57,13 @@ pub fn move_to(
     super::teams::refuse_alone(&found.name, &id)?;
     // A whole team's move it was in that ended without a word, finished
     // or taken back for every member first.
-    super::teams::recover_member(out, &id)?;
+    let with_team = super::teams::recover_member(out, &id, Ending::Move)?;
     // One move of an agent at a time, from this computer.
-    let _moving = moving_lock(&id, &found.name)?;
+    let _moving = super::lock::moving_lock(&id, &found.name)?;
     // One that ended before it finished, finished or taken back first:
     // the agent may be elsewhere by then.
-    let recovered = recover(out, &id, false)?;
+    let recovered = recover(out, &id, Ending::Move)? || with_team;
+    super::buckets::revoke_again(out, &id, &found.name)?;
     if recovered {
         found = find_moving(named, to)?;
         if found.id.as_deref() != Some(id.as_str()) {
@@ -75,6 +81,10 @@ pub fn move_to(
     let name = found.name.clone();
     let agent = Name::new("agent", &name);
     let from = found.at.clone();
+    if from.is_none() && link_agent::settings::Settings::path_of(&name).exists() {
+        super::receiving::rest_of_home(out, &link_agent::settings::Settings::load(&name)?)?;
+        crate::migrate::before_move(out, &name)?;
+    }
     // A box says which agent it has, by ID: never one this computer
     // knows went elsewhere. So a box can't take another agent's place
     // here: its note, its buckets' key on the box it's on.
@@ -95,6 +105,10 @@ pub fn move_to(
             Name::new("box", box_name),
             Foreign::new(&id)
         )));
+    }
+    // Nor one this computer has.
+    if let Some(box_name) = &from {
+        super::refuse_borrowed(box_name, &name, &id)?;
     }
     let to = match image {
         // Always a new box: one from the image, set up already.
@@ -134,8 +148,8 @@ pub fn move_to(
         .map(|settings| sandbox_file::of(&settings.name).spec.teams);
     let refused =
         |err: anyhow::Error| Report::error(Sentence::adopt(&format!("{err:#}"))).exit(Exit::Usage);
-    // Each team a cloud keeps that keeps it where it goes goes with it,
-    // as that cloud says it now: its file and where it's kept.
+    // The teams a cloud keeps, as that cloud says them now, which a copy
+    // of one's file here doesn't make a team kept here.
     let teams =
         hosted::check_member_move(&id, own.as_ref(), |account| to.toward_hosted(&account.name))
             .map_err(refused)?;
@@ -182,6 +196,13 @@ pub fn move_to(
             Err(Report::error(sentence!("{} is on {} already.", &agent, on)).exit(Exit::Usage))
         };
     }
+    // The same place under another name: nothing is asked, readied or
+    // copied, since the copy a move ends by removing would be the only one.
+    let didnt = sentence!("{} didn't move.", &agent);
+    let apart = match (&to, found.runs_agents) {
+        (Dest::Box(on), false) => refuse_same_early(&didnt, &from, on)?,
+        _ => true,
+    };
     // From a cloud account that hosts it: the account says whether it may
     // go now, before anything is made for it.
     let source = match found.runs_agents {
@@ -319,12 +340,15 @@ pub fn move_to(
         }
         // Both ends answer.
         let from_box = from.as_ref().filter(|_| !found.runs_agents);
+        let mut held = Vec::new();
         for box_name in [from_box, to.as_ref()].into_iter().flatten() {
+            held.push(stays(box_name)?);
             reach(box_name)?;
         }
-        Ok(to)
+        Ok((to, held))
     })();
-    let to = readied.inspect_err(|_| {
+    // Held until the move ends, let go before a box made for it is deleted.
+    let (to, _held) = readied.inspect_err(|_| {
         source.abort(out);
         if let Some(target) = &hosted_target {
             target.abort(out);
@@ -333,21 +357,17 @@ pub fn move_to(
     let target = hosted_target.unwrap_or_else(|| Target::Machine(to.clone()));
     let mut steps = Steps::new(1);
 
-    // A box has no account of yours: credentials reaching only its buckets.
-    let bucket_credentials = to.as_ref().and_then(|_| bucket_credentials(&id));
+    let backs_up = to.is_some() && has_buckets(&id);
     // A box starts with lnk alone: the harness, its sandbox, and for
     // backups the storage module, before the agent comes.
     if let Some(box_name) = &to {
-        ready_box(
-            out,
-            box_name,
-            bucket_credentials.is_some(),
-            found.harness.as_deref(),
-            &agent,
-        )
-        .inspect_err(|_| {
+        ready_box(out, box_name, backs_up, found.harness.as_deref(), &agent).inspect_err(|_| {
             source.abort(out);
         })?;
+        // One that couldn't say before it was ready says now.
+        if !apart {
+            refuse_same(&didnt, &from, box_name)?;
+        }
     }
     guard.check().inspect_err(|_| {
         source.abort(out);
@@ -370,15 +390,15 @@ pub fn move_to(
         Some(settings) if from.is_none() => Some(sandbox_file::load(&settings.name)?),
         _ => None,
     };
-    let header = Header {
+    let mut header = Header {
         key,
         sealed: None,
         upstream,
-        bucket_credentials,
+        bucket_credentials: None,
         sandbox,
         grants,
         yes,
-        teams: teams.carried,
+        on: None,
     };
     // The copy, while it answers where it is; then the switch, paused
     // there: put in place there, not started; what its harness needs
@@ -386,8 +406,9 @@ pub fn move_to(
     // failing, the copy there goes again (`left`, as a move away would),
     // and it answers where it was: one copy, never two.
     let (mut switched, mut warned) = (None, Vec::new());
-    let mut machine = None;
+    let mut whole = None;
     let mut hosted_machine = None;
+    let mut attachments_left = 0;
     // How far it got, noted as it goes: a move that ends without a word
     // (killed, the computer off) is finished or taken back by the next
     // `move` or `start` of it here.
@@ -431,6 +452,12 @@ pub fn move_to(
     journal.save().inspect_err(|_| {
         source.abort(out);
     })?;
+    // A box has no account of yours: credentials reaching only its buckets,
+    // made once it's ready and the move is noted, so one that fails or is
+    // cut from here revokes them ([`Journal::key_back`]).
+    if backs_up {
+        header.bucket_credentials = bucket_credentials(&id);
+    }
     let moved = (|| -> anyhow::Result<()> {
         let have = target.have(&id)?;
         let have = source.copy(out, &name, &id, &target, &have)?;
@@ -445,48 +472,75 @@ pub fn move_to(
         {
             link_secret_contract::copied_without(service, destination, journal.without.clone())?;
         }
-        hosted_machine = source.switch(out, &name, &id, &target, &header, &have)?;
         // An account answers as it takes the switch.
+        if let Some(answers) = source.switch(out, &name, &id, &target, &header, &have)? {
+            (whole, hosted_machine) = (Some(answers.whole), answers.machine);
+            attachments_left = answers.attachments_left;
+        }
         journal.at = target.keys_at().filter(|_| target.is_hosted());
         journal.reached(Step::Switched)?;
         guard.check()?;
         if !no_start && !target.is_hosted() {
-            warned = settle_and_start_during(out, &name, &from_place, &to, Some(source.move_id()))?;
+            settle(out, &name, &to)?;
+            // Noted before it's asked: from here the copy there may be the
+            // newest.
+            journal.reached(Step::Starting)?;
+            warned = start_there(&name, &from_place, &to, Some(source.move_id()))?;
         }
         guard.check()?;
         switched = Some(started.elapsed());
         // Done once it answers there; else its copy there goes again.
-        machine = journal
-            .at
-            .clone()
-            .or_else(|| arrived(&to, &name, &id, no_start));
-        let Some(at) = &machine else {
+        if whole.is_none() {
+            whole = arrived(&to, &name, &id, no_start);
+        }
+        let Some(at) = &whole else {
             return Err(link_format::refused(anyhow!(
                 "{name} came to {} but didn't answer there as running: lnk agent show --agent \
                  {name} there says why",
                 place(&to)
             )));
         };
-        journal.at = Some(at.clone());
+        journal.at.get_or_insert_with(|| at.place().clone());
         journal.reached(Step::Answered)
     })();
-    if let Err(err) = moved {
+    let failed = moved.err().map(|err| {
         // A stop (Ctrl-C, or its terminal closed) is what ended it, whatever
         // the step it cut off said: never a failure there.
-        let err = match guard.check() {
-            Err(_) => anyhow!("{name}'s move was interrupted (Ctrl-C, or its terminal closed)"),
-            Ok(()) => err,
-        };
-        let ended = target.abort(out);
+        let err = after_stop(&name, guard.check().is_err(), err);
         // Its copy there removed, and it answering where it was, before
         // anything is said.
         // An account's copy is gone only once it says the move is over.
-        let undone = match journal.step {
-            _ if target.is_hosted() && !ended => hosted_unended(journal.step),
+        let step = journal.step;
+        let undone = match step {
+            _ if target.is_hosted() => hosted_undone(&journal, target.abort(out)),
             Step::Copy => Undone::Gone,
-            _ if target.is_hosted() => Undone::Gone,
+            // Taken back only once it's stopped there, and noted so.
+            Step::Starting if !stopped_there(&journal, &to) => Undone::Held,
+            Step::Starting if !journal.taking_back() => Undone::Held,
             _ => undo_there(out, &journal, &source),
         };
+        (err, undone)
+    });
+    let failed = match failed {
+        // It ended well, its answer lost: finished as one that was heard.
+        Some((_, Undone::Switched(there, on))) => {
+            switched_unheard(out, &agent, &target.place(), &on);
+            journal.at = target.keys_at();
+            journal.reached(Step::Answered)?;
+            whole = Some(there);
+            hosted_machine = Some(on);
+            None
+        }
+        failed => failed,
+    };
+    if let Some((err, undone)) = failed {
+        if let Undone::Last(_) = undone {
+            // The box it went to may have the last copy, so it stays too.
+            made.disarm();
+            drop(guard);
+            out.block(stands(Report::warning, &agent, &journal.from, &journal.to));
+            return Err(err);
+        }
         if let Undone::Held = undone {
             // It may run there: the box stays until a move finishes or
             // takes it back.
@@ -522,9 +576,9 @@ pub fn move_to(
                     "finish or take it back",
                 ),
             );
-            return Err(err.into());
+            return Err(err);
         }
-        let resumed = source.resume(out, &name, &id);
+        let resumed = !matches!(undone, Undone::Unsaid) && source.resume(out, &name, &id);
         // The key made for the box it didn't go to, revoked; made again where
         // it stays on a box.
         journal.key_back(out);
@@ -541,19 +595,33 @@ pub fn move_to(
                 cmd!("lnk agent move"),
                 cmd!("lnk agent start")
             )));
-            return Err(err.into());
+            return Err(err);
         }
         match undone {
             Undone::Kept => {
-                let _ = journal.reached(Step::Back);
+                link_format::Reported::reported(
+                    journal.reached(Step::Back),
+                    "record that the move was taken back",
+                );
             }
             _ => journal.remove(),
         }
-        out.block(Note(sentence!(
-            "The move didn't finish; {} answers on {} again.",
-            &agent,
-            Foreign::new(&from_place)
-        )));
+        // One that moved out of Link answers from its own install, still on.
+        // A record that can't be read is no word that it answers here.
+        let answers =
+            resumed && (from.is_some() || matches!(crate::migrate::moved_out(&name), Ok(None)));
+        out.block(Note(match answers {
+            true => sentence!(
+                "The move didn't finish; {} answers on {} again.",
+                &agent,
+                Foreign::new(&from_place)
+            ),
+            false => sentence!(
+                "The move didn't finish; {} is on {} as it was.",
+                &agent,
+                Foreign::new(&from_place)
+            ),
+        }));
         if !resumed {
             out.block(
                 Report::warning(sentence!("It didn't start."))
@@ -578,7 +646,7 @@ pub fn move_to(
             ))),
             _ => {}
         }
-        return Err(err.into());
+        return Err(err);
     }
     drop(guard);
     target.complete();
@@ -591,27 +659,30 @@ pub fn move_to(
             format!("{:.1}", took.as_secs_f64())
         )));
     }
-    let machine = machine.within("where it went")?;
+    let whole = whole.within("where it went")?;
     // A copy where it was that couldn't be removed is said there, its
     // journal kept for the next move or start to remove it.
     // From a box to another with buckets, but no key made for the new one.
-    let new_box_keyless = from.is_some()
-        && !found.runs_agents
-        && to.is_some()
-        && header.bucket_credentials.is_none()
-        && link_agent::owners::agent_flag(&id)
-            .ok()
-            .and_then(|[flag, owner]| super::buckets::bucket_run(&["export", &flag, &owner]))
-            .is_some();
+    let new_box_keyless =
+        from.is_some() && !found.runs_agents && backs_up && header.bucket_credentials.is_none();
     let _went = went(
         out,
         &journal,
         &source,
-        &machine,
+        &whole,
         (new_box_keyless, false),
         true,
     )?;
     super::said::warn_once(out, &warned);
+    super::said::attachments_left(
+        out,
+        attachments_left,
+        &agent,
+        super::said::messages_alone(&target.place()),
+    );
+    if let (true, Some(settings)) = (target.is_hosted(), &found.here) {
+        super::said::connections_left(out, &name, &target.place(), settings.connections.keys());
+    }
     let now = match (&to, &target) {
         (Some(box_name), _) => Now::on_box(box_name),
         (None, Target::Hosted { account, .. }) => Now::Hosted {
@@ -625,57 +696,37 @@ pub fn move_to(
     Ok(done)
 }
 
-/// Agent `name`'s copy on `to`, stopped there and removed again (`lnk
-/// agent left`, as a move away would) after a switch that didn't end with
-/// it answering there: one copy, the one it answers from where it was,
-/// `from`. Each named by its ID, `id`, too, so another agent of that name
-/// there is never stopped or removed. Whether it was; said when it can't
-/// be, but `quiet`ly when it may not be there at all.
+/// The copy `journal`'s move left on `to`, stopped there and removed again
+/// (`lnk agent left`, as a move away would): the agent is `whole`
+/// elsewhere, as that place says. It's named by its ID too, so another
+/// agent of that name there is never stopped or removed. Whether it was;
+/// said when it can't be.
 pub(crate) fn take_back(
     out: &mut Out,
-    name: &str,
-    id: &str,
+    journal: &Journal,
     to: &Option<String>,
     source: &Source,
-    from: &End,
-    quiet: bool,
+    whole: &Whole,
 ) -> bool {
-    let back = match (source, from) {
-        (Source::Hosted { account, .. }, _) => Some(account.name.clone()),
-        (_, End::Box(box_name)) => Some(box_name.clone()),
-        _ => link_machine::installation::installation()
-            .ok()
-            .map(|m| m.name),
-    };
-    // Started there already: stopped first, as only a stopped one can have left.
-    let _ = lnk_at(to, name, &["stop", "--agent-id", id])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
+    let (name, id) = (&journal.name, &journal.id);
+    if !whole.frees(id, to) {
+        return false;
+    }
+    // Started there already: stopped first, as only a stopped agent can
+    // have left.
+    super::sending::stop_by_id(to, name, id);
+    let at = whole.place();
     let mut left = lnk_at(to, name, &["left"]);
-    left.arg(if matches!(from, End::Hosted(_)) {
-        "--cloud"
-    } else {
-        "--on"
-    });
-    left.arg(back.unwrap_or_else(|| "this-computer".into()));
+    left.arg(if at.cloud { "--cloud" } else { "--on" });
+    left.arg(&at.name);
     left.args(["--move", source.move_id(), "--agent-id", id]);
-    if *from == End::Here
-        && let Ok(machine) = link_machine::installation::installation()
-    {
-        left.args(["--machine-id", &machine.id]);
+    if let Some(machine) = &at.id {
+        left.args(["--machine-id", machine]);
     }
-    // Quiet: its refusal there, where it may not be at all, unsaid.
-    if quiet {
-        left.stderr(Stdio::null());
-    }
-    let removed = left
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if !removed && !quiet {
+    let output = left.stdin(Stdio::null()).stdout(Stdio::null()).output();
+    let removed = output.as_ref().is_ok_and(|o| o.status.success());
+    if !removed {
+        link_format::answered("remove the copy there", output);
         out.block(Report::warning(sentence!(
             "Its copy on {} is stopped but couldn't be removed: don't start it there, where it \
              would answer beside the one on {}.",
@@ -750,57 +801,31 @@ impl Unstoppable {
     }
 }
 
+/// `err`, what ended a move's step, said as the stop that cut it off when
+/// one came (`stopped`): the person reads only that it was interrupted,
+/// since the step failed because of the stop, and the step's own words go
+/// under it in the trace, which the failure's record keeps, never dropped
+/// unread.
+#[track_caller]
+fn after_stop(name: &str, stopped: bool, err: anyhow::Error) -> Report {
+    match stopped {
+        true => {
+            let mut said = Report::from(anyhow::anyhow!(
+                "{name}'s move was interrupted (Ctrl-C, or its terminal closed)"
+            ));
+            said.trace.extend(link_format::Trace::of(&err));
+            said
+        }
+        false => Report::from(err),
+    }
+}
+
 impl Drop for Unstoppable {
     fn drop(&mut self) {
         for signal in STOPS {
             // SAFETY: back to what ends the process.
             unsafe { libc::signal(signal, libc::SIG_DFL) };
         }
-    }
-}
-
-/// The lock of agent `id`'s (`name`'s) move from this computer, held
-/// while it lives: `~/.lnk/safe/agents/transfers/moving/<id>.lock`. Refused while
-/// another move of it holds it.
-pub(crate) fn moving_lock(id: &str, name: &str) -> anyhow::Result<MovingLock> {
-    try_moving_lock(id)?.ok_or_else(|| {
-        link_format::refused(anyhow!(
-            "{name} is being moved already, by another lnk agent move: wait for it"
-        ))
-    })
-}
-
-/// [`moving_lock`], none while another move of it holds it.
-pub(crate) fn try_moving_lock(id: &str) -> anyhow::Result<Option<MovingLock>> {
-    try_lock_in(&link_files::layout::Hidden::Moving.path(), id)
-}
-
-/// [`try_moving_lock`] of `<dir>/<id>.lock`: a whole team's move's, by
-/// its team's ID, in its own folder.
-pub(crate) fn try_lock_in(dir: &std::path::Path, id: &str) -> anyhow::Result<Option<MovingLock>> {
-    std::os::unix::fs::DirBuilderExt::mode(std::fs::DirBuilder::new().recursive(true), 0o700)
-        .create(dir)?;
-    let lock = std::fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .write(true)
-        .open(dir.join(format!("{id}.lock")))?;
-    match lock.try_lock() {
-        Ok(()) => Ok(Some(MovingLock(lock))),
-        Err(std::fs::TryLockError::WouldBlock) => Ok(None),
-        Err(std::fs::TryLockError::Error(err)) => Err(err.into()),
-    }
-}
-
-/// A move's lock, let go of by name as it ends, never only closed: a
-/// lock is its open file's, which a child this process forks shares
-/// until it runs its program (the file is close-on-exec, so no longer),
-/// and a closed one could be held that while yet.
-pub(crate) struct MovingLock(std::fs::File);
-
-impl Drop for MovingLock {
-    fn drop(&mut self) {
-        let _ = self.0.unlock();
     }
 }
 
@@ -811,104 +836,21 @@ impl Drop for MovingLock {
     clippy::disallowed_methods,
     reason = "backs off before asking where it arrived again"
 )]
-pub(crate) fn arrived(
-    to: &Option<String>,
-    name: &str,
-    id: &str,
-    no_start: bool,
-) -> Option<crate::moved::Place> {
+pub(crate) fn arrived(to: &Option<String>, name: &str, id: &str, no_start: bool) -> Option<Whole> {
     for attempt in 0..5 {
         if attempt > 0 {
             std::thread::sleep(std::time::Duration::from_secs(2));
         }
-        match there(to, name, id) {
-            There::Running(at) => return Some(at),
-            There::Stopped(at) if no_start => return Some(at),
-            _ => {}
+        let there = there(to, name, id);
+        let whole = match no_start {
+            true => there.has_all(),
+            false => there.answers(),
+        };
+        if whole.is_some() {
+            return whole;
         }
     }
     None
-}
-
-/// What of agent `id` is on `to`, as it answers there once.
-pub(crate) enum There {
-    /// Running there, on that machine.
-    Running(crate::moved::Place),
-    /// There, stopped.
-    Stopped(crate::moved::Place),
-    /// Not there: that machine answers, listing no agent of that ID.
-    Absent,
-    /// That machine answers, but not what of it is there: its status
-    /// failed, and its list did or names it.
-    Unknown,
-    /// That machine doesn't answer.
-    Unreachable,
-}
-
-/// Whether `to`'s own agents (`lnk agent list --here --json`) include
-/// agent `id`; none when it doesn't answer as a list.
-fn lists(to: &Option<String>, id: &str) -> Option<bool> {
-    let mut list = link_core::lnk();
-    if let Some(name) = to {
-        list.args(["box", "run", name, "--"]);
-    }
-    let listed = list
-        .args(["agent", "list", "--here", "--json"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok())?;
-    let agents = listed["agents"].as_array()?;
-    Some(
-        agents
-            .iter()
-            .any(|agent| crate::listing::workload_of(agent).as_deref() == Some(id)),
-    )
-}
-
-/// [`There`] agent `name` (`id`) is on `to`.
-pub(crate) fn there(to: &Option<String>, name: &str, id: &str) -> There {
-    let status = lnk_at(to, name, &["show", "--json"])
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<serde_json::Value>(&o.stdout).ok());
-    let Some(status) = status else {
-        // No word of it: whether the box answers at all, then whether it
-        // lists the agent. Only a list without it says it's absent.
-        if let Some(name) = to
-            && reach(name).is_err()
-        {
-            return There::Unreachable;
-        }
-        return match lists(to, id) {
-            Some(false) => There::Absent,
-            _ => There::Unknown,
-        };
-    };
-    if crate::listing::workload_of(&status).as_deref() != Some(id) {
-        return There::Absent;
-    }
-    let at = crate::moved::Place {
-        cloud: false,
-        id: crate::listing::machine_of(&status),
-        // A box by the name you type for it; this computer by its own.
-        name: to.clone().unwrap_or_else(|| {
-            status["machine"]["name"]
-                .as_str()
-                .unwrap_or("here")
-                .to_string()
-        }),
-        owner: None,
-    };
-    match status["running"] == true {
-        true => There::Running(at),
-        false => There::Stopped(at),
-    }
 }
 
 /// What Ctrl-C says during a move of `agent` from `from_place`: at once,
@@ -951,5 +893,28 @@ fn stop_says(agent: &Name, from_place: &str, made: Option<&str>) -> (Report, Rep
                 cmd!("lnk agent start")
             )),
         ),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::after_stop;
+
+    /// A stop that cut a step off says only that the move was
+    /// interrupted, and the step's own error stays in the trace the
+    /// record keeps.
+    #[test]
+    fn a_stop_says_interrupted_and_keeps_the_step_s_cause() {
+        let cut = anyhow::anyhow!("the copy to the box failed: connection reset");
+        let said = after_stop("main", true, cut);
+        assert_eq!(
+            said.headline.to_string(),
+            "main's move was interrupted (Ctrl-C, or its terminal closed)."
+        );
+        assert!(said.why.is_none(), "{:?}", said.why);
+        let kept = format!("{:?}", said.trace);
+        assert!(kept.contains("connection reset"), "{kept}");
+        let plain = after_stop("main", false, anyhow::anyhow!("refused"));
+        assert_eq!(plain.headline.to_string(), "refused.");
     }
 }

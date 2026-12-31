@@ -15,7 +15,7 @@ fn a_stopped_agents_state_is_exported_through_its_declared_adapter() {
     if !link_test_kit::gate::out_of_tmp(&home) {
         return;
     }
-    link_agent_contract::testing::write_agent(
+    crate::common::write_agent(
         &home,
         "main",
         "harness = \"evidence-fixture\"\nsandbox = false\n",
@@ -50,7 +50,7 @@ fn a_stopped_agents_state_is_exported_through_its_declared_adapter() {
         serde_json::to_vec(&contract).unwrap(),
     )
     .unwrap();
-    let expected = serde_json::json!({"sessions":[{"sessionId":"link:main","updates":[{
+    let expected = serde_json::json!({"sessions":[{"sessionId":"chat:mainmainmain","updates":[{
         "sessionUpdate":"user_message_chunk", "content":{"type":"text","text":"fixture record"}
     }]}]});
     std::fs::write(

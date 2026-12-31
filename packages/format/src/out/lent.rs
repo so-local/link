@@ -72,7 +72,7 @@ pub fn hand_over() -> HandOver {
     let first = drawing.lend();
     if !first.is_empty() {
         let mut err = std::io::stderr();
-        let _ = err.write_all(first.as_bytes()).and_then(|_| err.flush());
+        super::terminal::shown(err.write_all(first.as_bytes()).and_then(|_| err.flush()));
     }
     HandOver(())
 }
@@ -87,7 +87,7 @@ impl Drop for HandOver {
 /// row, so the aside takes it and the spinner turns below.
 pub(crate) fn aside(text: &str, to: &mut impl Write) {
     let shown = drawing().aside(text);
-    let _ = to.write_all(shown.as_bytes()).and_then(|_| to.flush());
+    super::terminal::shown(to.write_all(shown.as_bytes()).and_then(|_| to.flush()));
 }
 
 /// One spinner turning, until dropped.

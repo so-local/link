@@ -12,12 +12,14 @@ impl Store {
             Request::ProtectRoute { .. } | Request::UnbindRoute { .. } => {
                 bail!("secret routes require the keeper")
             }
-            Request::RemoveUser { .. } => bail!("only the keeper keeps other users' secrets"),
+            Request::RemoveUser { .. } | Request::RemoveUnused => {
+                bail!("only the keeper keeps other users' secrets")
+            }
             Request::List => Reply::Listed {
                 listed: self.load()?.list(),
             },
             Request::ForService { id, which } => Reply::ForService {
-                given: self.load()?.for_service(&id, which)?,
+                given: self.load()?.for_service(&id, &which)?,
             },
             Request::ForYou { ids } => Reply::ForYou {
                 given: self.load()?.for_you(&ids)?,

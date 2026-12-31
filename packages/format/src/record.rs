@@ -3,7 +3,7 @@
 //! what leaves it. The screen shows its path.
 
 use std::io::Write;
-use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -73,12 +73,14 @@ impl Record {
     }
 
     /// Writes it in `dir`, private to this user, as JSON named by its
-    /// time, and keeps only the newest [`KEPT`]: its path.
+    /// time, and keeps only the newest [`KEPT`]: its path. A `dir` that is
+    /// a link is refused, never followed.
     pub fn write(&self, dir: &Path) -> std::io::Result<PathBuf> {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
             .create(dir)?;
+        let folder = link_files::nofollow::Dir::open_unlinked(dir)?;
         // Its time to the nanosecond, so names sort oldest first.
         let nanos = self
             .time
@@ -96,14 +98,8 @@ impl Record {
                 0 => format!("{stamp}.json"),
                 n => format!("{stamp}-{n:03}.json"),
             };
-            let path = dir.join(name);
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(&path)
-            {
-                Ok(file) => break (path, file),
+            match folder.create_new(name.as_ref(), 0o600) {
+                Ok(file) => break (dir.join(name), file),
                 Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && n < 100 => n += 1,
                 Err(e) => return Err(e),
             }
@@ -150,7 +146,7 @@ fn prune(dir: &Path) {
     records.sort();
     let over = records.len().saturating_sub(KEPT);
     for old in &records[..over] {
-        let _ = std::fs::remove_file(old);
+        crate::aside_unless_missing(old, std::fs::remove_file(old));
     }
 }
 
@@ -180,6 +176,20 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), KEPT);
         assert!(!written[0].exists());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A folder of records that is a link gets none, and what's past the
+    /// link stays as it was.
+    #[test]
+    fn a_linked_folder_of_records_is_never_written_through() {
+        let temp = link_test_kit::TempDir::new("linked-records");
+        let (dir, elsewhere) = (temp.join("records"), temp.join("elsewhere"));
+        std::fs::create_dir(&elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &dir).unwrap();
+        let report = Report::error(sentence!("Couldn't start it."));
+        let typed = Command::typed(["lnk".into()]);
+        assert!(Record::new(&report, typed).write(&dir).is_err());
+        assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
     }
 
     /// A record keeps no more of a secret than its issue does: the value

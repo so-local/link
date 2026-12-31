@@ -9,3 +9,13 @@ context = "runtime"
 name = "LNK_TEST_MACHINE_KIND"
 access = ["read"]
 context = "runtime"
+
+[[uses]]
+name = "PATH"
+access = ["read"]
+context = "runtime"
+
+[[uses]]
+name = "DEBIAN_FRONTEND"
+access = ["set"]
+context = "runtime"

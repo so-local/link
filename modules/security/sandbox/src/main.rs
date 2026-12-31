@@ -18,11 +18,26 @@ fn main() -> std::process::ExitCode {
         link_spec::saved_seen,
     ]);
     link_core::describe_component!(link_sandbox_contract::Spec);
-    link_settings::output::run(try_main)
+    let invoked = cli::parse();
+    link_format::run_with(output_machine(&invoked), |out| try_main(out, invoked))
 }
 
-fn try_main(out: &mut Out) -> Result<Done, Report> {
-    let parsed = match cli::parse() {
+/// How this machine shows a run and where its failure's record goes. A
+/// part of a wrapped command ([`cli::wrapped`]) is given neither, since it
+/// would find both through its program's `HOME`: its errors still render.
+fn output_machine(invoked: &cli::Invoked) -> link_format::Machine {
+    let wrapped = match invoked {
+        cli::Invoked::Page(_) => true,
+        cli::Invoked::Command(parsed) => parsed.words.first().is_some_and(|w| cli::wrapped(w)),
+    };
+    match wrapped {
+        true => link_format::Machine::default(),
+        false => link_settings::output::machine(),
+    }
+}
+
+fn try_main(out: &mut Out, invoked: cli::Invoked) -> Result<Done, Report> {
+    let parsed = match invoked {
         cli::Invoked::Page(page) => {
             link_sandbox::bridges::open::request(&page)?;
             return Ok(Done::shown());
@@ -64,6 +79,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         Command::SandboxPlaceholders(given) => Ok(Done::passed(
             link_sandbox_confine::linux::mounts::run(commands::run::placeholders(given))?,
         )),
+        Command::SandboxDescribe(_) => commands::opening::describe(out),
         Command::SandboxWrap(_) => commands::proxy::wrap(out),
         Command::SandboxProxy(given) => commands::proxy::proxy(given),
         Command::SandboxBridge(given) => {
@@ -79,7 +95,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         Command::SandboxWorkers(given) => {
             #[cfg(target_os = "linux")]
             {
-                commands::workers::workers(given)?;
+                commands::workers::workers(out, given)?;
                 Ok(Done::shown())
             }
             #[cfg(not(target_os = "linux"))]
@@ -87,6 +103,15 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 let _ = given;
                 Err(anyhow::anyhow!("worker identities are Linux's").into())
             }
+        }
+        Command::SandboxCover(_) => {
+            #[cfg(target_os = "linux")]
+            {
+                link_sandbox_confine::linux::covers::run()?;
+                Ok(Done::shown())
+            }
+            #[cfg(not(target_os = "linux"))]
+            Err(anyhow::anyhow!("only a sandbox on Linux is covered again").into())
         }
         Command::SandboxDnsSocket(given) => commands::proxy::dns_socket(given.pid, given.fd),
         Command::SandboxRefusals(given) => Ok(Done::passed(commands::run::exit_code(
@@ -97,6 +122,8 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         Command::SandboxProxyInside(given) => commands::proxy::proxy_inside(given),
         Command::SandboxLoopback(given) => commands::proxy::loopback(given),
         Command::SandboxMcpRemote(given) => {
+            // Its errors are its log's, which whoever started it keeps.
+            link_format::daemon::logs();
             commands::proxy::runtime()
                 .within("starting a runtime")?
                 .block_on(link_sandbox::bridges::remote::bridge(&given.url))?;
@@ -104,11 +131,14 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         }
         Command::SandboxMcpShared(given) => commands::tool::mcp_shared(given),
         Command::SandboxMcpNamespace(given) => {
+            link_format::daemon::keeps_running();
             commands::proxy::runtime()
                 .within("starting a runtime")?
                 .block_on(link_sandbox::bridges::tools::namespace::serve(
                     &given.file,
                     given.by,
+                    given.held,
+                    given.vouches,
                 ))?;
             Ok(Done::shown())
         }
@@ -118,6 +148,26 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
 
 #[cfg(test)]
 mod tests {
+    /// The boot service reaps with a command line the worker program takes.
+    /// The service is a systemd unit, so the test is Linux's alone.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_reap_service_runs_a_command_the_program_takes() {
+        let unit = super::commands::workers::reap_unit(std::path::Path::new(
+            "/usr/local/lib/lnk/lnk-sandbox",
+        ));
+        let exec = unit
+            .lines()
+            .find_map(|l| l.strip_prefix("ExecStart="))
+            .unwrap();
+        let words: Vec<std::ffi::OsString> = exec.split(' ').map(Into::into).collect();
+        let parsed = link_sandbox::cli::parse_from(words).unwrap();
+        let link_sandbox::cli::Command::SandboxWorkers(workers) = parsed.command.command else {
+            panic!("expected workers: {exec}");
+        };
+        assert!(workers.reap, "{exec}");
+    }
+
     use super::*;
     use crate::commands::*;
     use clap::CommandFactory;
@@ -130,6 +180,59 @@ mod tests {
     #[test]
     fn the_cli_is_consistent() {
         cli::Cli::command().debug_assert();
+        // A command renamed is renamed among a wrapped command's parts.
+        for part in cli::WRAPPED {
+            assert!(
+                cli::Cli::command().find_subcommand(part).is_some(),
+                "{part}"
+            );
+        }
+    }
+
+    /// The commands that run with the owner's own `HOME`: what a person
+    /// types, and what Local Link starts beside a sandbox, never around
+    /// one.
+    const OWNERS: &[&str] = &[
+        "answer",
+        "bridge",
+        "check",
+        "describe",
+        "enter",
+        "learn",
+        "list",
+        "log",
+        "mcp-namespace",
+        "mcp-shared",
+        "on-stop",
+        "permission",
+        "question",
+        "run",
+        "show",
+        "spec",
+        "start",
+        "stop",
+        "tool",
+        "tool-call",
+        "workers",
+        "wrap",
+    ];
+
+    /// A new command says whose `HOME` it runs with: one that is part of a
+    /// wrapped command and isn't listed as such would find its settings and
+    /// its records' folder through a folder an agent writes.
+    #[test]
+    fn every_command_is_a_wrapped_commands_part_or_the_owners() {
+        let cli = cli::Cli::command();
+        let words: Vec<_> = cli.get_subcommands().map(|c| c.get_name()).collect();
+        for word in &words {
+            assert!(
+                cli::wrapped(word) != OWNERS.contains(word),
+                "{word}: list it in `cli::WRAPPED` if `wrap` puts it around a program, else here"
+            );
+        }
+        for word in OWNERS {
+            assert!(words.contains(word), "{word} isn't a command");
+        }
     }
 
     /// A spec with every key, but its OS tables.
@@ -333,10 +436,78 @@ developer_tools = true
         let sh = link_sandbox_confine::resolve(
             &link_files::find_program("sh", &std::env::var_os("PATH").unwrap()).unwrap(),
         );
-        assert!(listed(std::slice::from_ref(&sh), &["sh".into()]).is_ok());
-        let err = listed(&[sh], &["ls".into()]).unwrap_err();
+        assert!(
+            listed(
+                std::slice::from_ref(&sh),
+                &["sh".into()],
+                |_, _| unreachable!()
+            )
+            .is_ok()
+        );
+        let err = listed(&[sh], &["ls".into()], |refusal, _| refusal).unwrap_err();
         let headline = err.headline.to_string();
         assert!(headline.contains("isn't one of the programs"), "{headline}");
+    }
+
+    /// What isn't listed is named with what lets it run: the toolchain that
+    /// has it, with or without a specification; another folder, where the
+    /// sandbox writes its own; else a run that learns it.
+    #[test]
+    fn a_program_that_isnt_listed_is_named_with_what_lets_it_run() {
+        let policy = run_sandbox(&["--files.write", "/nowhere/work"]);
+        let lets = |command: &str, program: &Path, spec: Option<&str>| {
+            let typed = link_format::cmd!("lnk sandbox run --files.write . -- x");
+            let program = link_sandbox_confine::resolve(program);
+            let refusal = Report::error("No.".into());
+            let spec = spec.map(Path::new);
+            lets_run(refusal, command, &program, &policy, spec, typed)
+        };
+        let next = |report: Report| report.next.0[0].command.text();
+        let sh = link_files::find_program("sh", &std::env::var_os("PATH").unwrap()).unwrap();
+        let shell = "lnk sandbox run --files.write . --commands.toolchains shell -- x";
+        for spec in [None, Some("app.toml")] {
+            assert_eq!(next(lets("sh", &sh, spec)), shell);
+            assert_eq!(next(lets(sh.to_str().unwrap(), &sh, spec)), shell);
+        }
+        // Another file of that name isn't what a toolchain grants.
+        let own = Path::new("/nowhere/sh");
+        let learn = |spec| next(lets("/nowhere/sh", own, spec));
+        assert_eq!(learn(None), "lnk sandbox learn -- /nowhere/sh");
+        assert_eq!(
+            learn(Some("app.toml")),
+            "lnk sandbox learn --spec app.toml -- /nowhere/sh"
+        );
+        let built = lets("./sh", Path::new("/nowhere/work/sh"), None);
+        assert!(built.next.0.is_empty());
+        let why = built.why.as_ref().unwrap().to_string();
+        assert!(why.contains("the toolchain that compiles it"), "{why}");
+    }
+
+    /// What a person asked a sandbox to run or open, and it won't, is theirs
+    /// to change, never a fault of Link's to report.
+    #[test]
+    fn a_grant_that_cant_be_made_is_a_refusal_not_a_fault() {
+        let temp = link_test_kit::TempDir::new("not-granted");
+        let folder = temp.canonicalize().unwrap();
+        let work = folder.join("work");
+        std::fs::create_dir(&work).unwrap();
+        let program = work.join("hello");
+        link_test_kit::write_program(&program, "#!/bin/sh\n").unwrap();
+        let [folder, work, program] = [&folder, &work, &program].map(|at| at.to_str().unwrap());
+        for (allow, says) in [
+            (program, "so it could replace it: what's built there runs"),
+            (work, "it could put a program there: what's built there"),
+            (folder, "name each program instead"),
+            ("no-such-program", "not found"),
+        ] {
+            let line = ["lnk", "sandbox", "run", "--files.write", work];
+            let (opening, _) =
+                run_of(&[&line[..], &["--commands.allow", allow, "--", "sh"]].concat());
+            let report = Report::from(opening.opened("same").err().unwrap());
+            let said = report.headline.to_string();
+            assert!(said.contains(says), "{said}");
+            assert_eq!(report.exit, link_format::Exit::Usage, "{said}");
+        }
     }
 
     #[test]

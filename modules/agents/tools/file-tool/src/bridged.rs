@@ -8,7 +8,7 @@ use anyhow::{Context, bail, ensure};
 use serde_json::{Value, json};
 
 use crate::{CONVERSATIONS, limits, team_paths};
-use crate::{FILE_PATH, FOLDER, Query, given, lines, media_of, parts, serve_with};
+use crate::{Caller, FILE_PATH, FOLDER, Query, given, lines, media_of, parts, serve_with};
 use crate::{span_of, with_change};
 
 /// Answers the messages on `input` on `output`, until `input` ends, each
@@ -22,7 +22,9 @@ pub fn serve_bridged(
     output: impl Write,
 ) -> anyhow::Result<()> {
     let seen = Seen::default();
-    let run = |name: &str, arguments: &Value| bridged(bridges, write, &seen, name, arguments);
+    let run = |caller: &Caller, name: &str, arguments: &Value| {
+        bridged(bridges, write, &seen, caller, name, arguments)
+    };
     serve_with(&run, offer, input, output)
 }
 
@@ -142,68 +144,77 @@ impl Bridges<'_> {
 }
 
 /// What a session saw through the bridge: the version of each file of
-/// Home it last read or wrote, by its path, which its next write of the
-/// file expects; and the file it last read from its first line, which
-/// the `read`s going on from a later line page.
+/// Home each of its conversations last read or wrote, by the
+/// conversation ([`Caller::thread`]) and the file's path, which that
+/// conversation's next write of the file expects; and the file last read
+/// from its first line, which the same conversation's `read`s going on
+/// from a later line page.
 #[derive(Debug, Default)]
 pub struct Seen {
-    versions: std::cell::RefCell<std::collections::BTreeMap<String, String>>,
+    versions: std::cell::RefCell<std::collections::BTreeMap<(Option<String>, String), String>>,
     paged: std::cell::RefCell<Option<Paged>>,
 }
 
-/// A file as a session read it from its first line: its path as the
+/// A file as a conversation read it from its first line: its path as the
 /// model gives it, and its text.
 #[derive(Debug)]
 struct Paged {
+    thread: Option<String>,
     path: String,
     text: String,
 }
 
 impl Seen {
-    fn of(&self, path: &str) -> Option<String> {
-        self.versions.borrow().get(path).cloned()
+    fn of(&self, caller: &Caller, path: &str) -> Option<String> {
+        let key = (caller.thread.clone(), path.to_string());
+        self.versions.borrow().get(&key).cloned()
     }
 
-    fn saw(&self, path: &str, version: String) {
-        self.versions.borrow_mut().insert(path.to_string(), version);
+    fn saw(&self, caller: &Caller, path: &str, version: String) {
+        let key = (caller.thread.clone(), path.to_string());
+        self.versions.borrow_mut().insert(key, version);
     }
 
-    fn forget(&self, path: &str) {
-        self.versions.borrow_mut().remove(path);
+    fn forget(&self, caller: &Caller, path: &str) {
+        let key = (caller.thread.clone(), path.to_string());
+        self.versions.borrow_mut().remove(&key);
     }
 
-    /// File `path`'s text as last read from its first line, unless it was
-    /// written since.
-    fn paged(&self, path: &str) -> Option<std::cell::Ref<'_, str>> {
+    /// File `path`'s text as `caller`'s conversation last read it from its
+    /// first line, unless it was written since.
+    fn paged(&self, caller: &Caller, path: &str) -> Option<std::cell::Ref<'_, str>> {
         std::cell::Ref::filter_map(self.paged.borrow(), |paged| match paged {
-            Some(paged) if paged.path == path => Some(paged.text.as_str()),
+            Some(paged) if paged.thread == caller.thread && paged.path == path => {
+                Some(paged.text.as_str())
+            }
             _ => None,
         })
         .ok()
     }
 
-    fn page(&self, path: &str, text: String) {
+    fn page(&self, caller: &Caller, path: &str, text: String) {
         *self.paged.borrow_mut() = Some(Paged {
+            thread: caller.thread.clone(),
             path: path.to_string(),
             text,
         });
     }
 
     /// Forgets `path`'s pages: the session wrote it.
-    fn wrote(&self, path: &str, version: String) {
+    fn wrote(&self, caller: &Caller, path: &str, version: String) {
         let mut paged = self.paged.borrow_mut();
         if paged.as_ref().is_some_and(|p| p.path == path) {
             *paged = None;
         }
-        self.saw(path, version);
+        self.saw(caller, path, version);
     }
 }
 
 /// Runs call `name` with `arguments` on Home through the files bridge of
 /// `bridges`, and on the agent's own `instructions/` and `skills/`
 /// through its storage bridge, writing only the folders `write` names
-/// (`.` for all of Home but its conversations and its own folders). A `write` of a file the session read
-/// (or wrote) names the version it last saw ([`Seen`]), and an `edit`
+/// (`.` for all of Home but its conversations and its own folders). A `write` of a file `caller`'s
+/// conversation read (or wrote) names the version it last saw ([`Seen`]), and an `edit`
 /// the version it reads, so a file changed meanwhile, by another of the
 /// agent's units, is refused and read again, never overwritten unseen.
 /// A `write` of a file it never read replaces what's there. A `read` from
@@ -219,6 +230,7 @@ pub fn bridged(
     bridges: &Bridges<'_>,
     write: &[String],
     seen: &Seen,
+    caller: &Caller,
     name: &str,
     arguments: &Value,
 ) -> anyhow::Result<Value> {
@@ -279,16 +291,16 @@ pub fn bridged(
             let path = at.shown();
             let span = span_of(arguments)?;
             if span.offset > 1
-                && let Some(text) = seen.paged(&path)
+                && let Some(text) = seen.paged(caller, &path)
             {
                 return lines(&text, &path, span);
             }
             let Some((bytes, version)) = current_bytes(&at)? else {
                 // Nothing seen: a file removed since is written anew.
-                seen.forget(&path);
+                seen.forget(caller, &path);
                 bail!("no file {path}");
             };
-            seen.saw(&path, version);
+            seen.saw(caller, &path, version);
             // An image or a PDF, whole; text, paged.
             if media_of(&bytes).is_some() {
                 return given(bytes, &path, span);
@@ -296,7 +308,7 @@ pub fn bridged(
             let (content, decoded) = crate::contents::text_or_refused(bytes, &path)?;
             let read = crate::contents::lines_of(&content, &path, span, decoded);
             if span.offset == 1 {
-                seen.page(&path, content);
+                seen.page(caller, &path, content);
             }
             read
         }
@@ -305,6 +317,7 @@ pub fn bridged(
             let path = at.shown();
             let content = text("content")?;
             writable(&at)?;
+            crate::refuse_repository(&at.path, content)?;
             ensure!(
                 content.len() as u64 <= limits().file_max,
                 "a file written is at most {} MiB",
@@ -313,12 +326,13 @@ pub fn bridged(
             // What's there, to show the change; the version last seen, else
             // what's there, never read. Written, it's what the version names.
             let there = bridges.read(&at)?;
-            let expect = match (seen.of(&path), &there) {
+            let expect = match (seen.of(caller, &path), &there) {
                 (Some(version), _) => Expect::Version(version),
                 (None, Some((_, version))) => Expect::Version(version.clone()),
                 (None, None) => Expect::Absent,
             };
             let created = expect == Expect::Absent;
+            let replaced = there.as_ref().map(|(bytes, _)| bytes.len());
             // Unknown if it isn't text, or is larger than a file read.
             let before = match there {
                 None => Some(None),
@@ -329,9 +343,13 @@ pub fn bridged(
             let version = bridges
                 .write(&at, content.as_bytes(), expect)
                 .map_err(|err| changed(err, &path))?;
-            seen.wrote(&path, version);
+            seen.wrote(caller, &path, version);
+            let mut answer = json!({"wrote": path, "bytes": content.len(), "created": created});
+            if let Some(size) = replaced {
+                answer["replaced_bytes"] = size.into();
+            }
             Ok(with_change(
-                json!({"wrote": path, "bytes": content.len(), "created": created}),
+                answer,
                 before.map(|before| crate::diff::unified(&path, before.as_deref(), Some(content))),
                 content,
             ))
@@ -368,16 +386,17 @@ pub fn bridged(
                 limits().file_max >> 20
             );
             let after = content.replace(old, new);
+            crate::refuse_repository(&at.path, &after)?;
             // The version last seen, as a `write` expects it: changed
             // since, the edit is refused; never read, what's there.
             let version = bridges
                 .write(
                     &at,
                     after.as_bytes(),
-                    Expect::Version(seen.of(&path).unwrap_or(version)),
+                    Expect::Version(seen.of(caller, &path).unwrap_or(version)),
                 )
                 .map_err(|err| changed(err, &path))?;
-            seen.wrote(&path, version);
+            seen.wrote(caller, &path, version);
             Ok(with_change(
                 json!({"replaced": found, "path": path}),
                 Some(crate::diff::unified(&path, Some(&content), Some(&after))),
@@ -390,9 +409,9 @@ pub fn bridged(
 }
 
 /// `glob` and `grep` on the bridge (`call`): as the local tool finds,
-/// each file's read a round trip to the bucket, looking at most `time_max` (`find_time_max_ms`,
-/// [`crate::Limits`]) before it answers with what it found and says it
-/// stopped.
+/// looking at most `time_max` (`find_time_max_ms`, [`crate::Limits`])
+/// before it answers with what it found, and says it stopped (`stopped`)
+/// and how many files it looked at (`looked`) of those it was to (`of`).
 fn find_in(
     bridges: &Bridges<'_>,
     call: &str,
@@ -423,12 +442,6 @@ fn find_in(
         true => String::new(),
         false => format!("{}/", within.path),
     };
-    let shown = |path: &str| At {
-        kept: within.kept.clone(),
-        path: path.to_string(),
-    };
-    // As long as the local tool looks, each file's read a round
-    // trip to the bucket.
     let started = std::time::Instant::now();
     let mut files = bridges.list(&within)?;
     // Left out, Home but its conversations and the agent's own folders, as
@@ -443,57 +456,300 @@ fn find_in(
     }
     // In the order of their paths.
     files.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut found = Vec::new();
-    let mut stopped = (files.len() > limits().files_max).then_some("looked");
-    let mut skipped = crate::find::Skipped::default();
-    'files: for (path, size) in files.iter().take(limits().files_max) {
-        if started.elapsed() >= time_max {
-            stopped = Some("time");
-            break;
+    let named = |(path, _): &&(String, Option<u64>)| {
+        query.names(path.strip_prefix(&folder).unwrap_or(path))
+    };
+    let within_max = files.iter().take(limits().files_max);
+    let (of, mut looked) = match query.reads() {
+        true => {
+            let asked: Vec<_> = within_max.filter(named).collect();
+            let looked = searched(bridges, &within, &query, &asked, (started, time_max))?;
+            (files.iter().filter(named).count(), looked)
         }
-        let below = path.strip_prefix(&folder).unwrap_or(path);
-        if !query.names(below) {
-            continue;
-        }
-        let at = shown(path);
-        if !query.reads() {
-            found.push(json!({"path": at.shown()}));
-            if found.len() >= limits().found_max {
-                stopped = Some("found");
-                break;
+        false => {
+            let mut looked = Looked::default();
+            for file in within_max {
+                if started.elapsed() >= time_max {
+                    looked.stopped = Some("time");
+                    break;
+                }
+                looked.files += 1;
+                if !named(&file) {
+                    continue;
+                }
+                looked
+                    .found
+                    .push(json!({"path": within.beside(&file.0).shown()}));
+                if looked.found.len() >= limits().found_max {
+                    looked.stopped = Some("found");
+                    break;
+                }
             }
-            continue;
+            (files.len(), looked)
         }
-        if size.is_some_and(|size| size > limits().searched_max) {
-            skipped.large += 1;
-            continue;
-        }
-        let Some((bytes, _)) = bridges.read(&at)? else {
-            continue;
-        };
-        // A size its place didn't say, known once read.
-        if bytes.len() as u64 > limits().searched_max {
-            skipped.large += 1;
-            continue;
-        }
-        let Some((content, _)) = crate::contents::decoded(bytes) else {
-            skipped.binary += 1;
-            continue;
-        };
-        if query.found_in(&at.shown(), &content, &mut found) {
-            stopped = Some("found");
-            break 'files;
-        }
+    };
+    if files.len() > limits().files_max {
+        looked.stopped.get_or_insert("looked");
     }
-    let mut answer = json!({"found": found, "more": stopped.is_some()});
-    skipped.said(&mut answer);
-    if let Some(stopped) = stopped {
+    let mut answer = json!({"found": looked.found, "more": looked.stopped.is_some()});
+    looked.skipped.said(&mut answer);
+    if let Some(stopped) = looked.stopped {
         answer["stopped"] = stopped.into();
+        if let Some(unread) = looked.unread {
+            answer["unread"] = unread.into();
+        }
+        answer["looked"] = looked.files.into();
+        answer["of"] = of.into();
     }
     Ok(answer)
 }
 
+/// What a `glob` or `grep` through a bridge found, how many files it
+/// looked at, and why it stopped before the last, if it did.
+#[derive(Default)]
+struct Looked {
+    found: Vec<Value>,
+    files: usize,
+    skipped: crate::find::Skipped,
+    stopped: Option<&'static str>,
+    /// The file it stopped at, where it couldn't be read.
+    unread: Option<String>,
+}
+
+/// The places an agent's `grep`s read files in at once, `reads_max` for
+/// all of them: each conversation's is a program of its own, so each place
+/// is a lock file beside the bridge's socket.
+struct Slots {
+    folder: link_files::nofollow::Dir,
+    names: Vec<String>,
+    /// The turn's lock file: a search with no place holds it until it has
+    /// one, and no other takes a place meanwhile.
+    turn: String,
+}
+
+impl Slots {
+    fn of(client: &link_store_contract::files::Client) -> anyhow::Result<Slots> {
+        let folder = client.socket.parent().context("its socket is in none")?;
+        let agent = &client.binding.identity.agent;
+        Ok(Slots {
+            folder: link_files::nofollow::Dir::open_passing(folder)
+                .with_context(|| format!("opening {}", folder.display()))?,
+            names: (0..limits().reads_max)
+                .map(|n| format!("{agent}.reads.{n}.lock"))
+                .collect(),
+            turn: format!("{agent}.reads.turn.lock"),
+        })
+    }
+
+    /// `name`'s lock, held until its file is dropped: none while another
+    /// holds it.
+    fn lock(&self, name: &str) -> anyhow::Result<Option<std::fs::File>> {
+        let file = self
+            .folder
+            .open_file(name.as_ref(), libc::O_WRONLY | libc::O_CREAT, 0o600)
+            .with_context(|| format!("opening {name}"))?;
+        Ok(link_files::fs::try_lock(&file)
+            .with_context(|| format!("locking {name}"))?
+            .then_some(file))
+    }
+
+    /// A free place, while it's this search's `turn`, taken here where it
+    /// can be: none while every place, or the turn, is another's.
+    fn take(&self, turn: &mut Option<std::fs::File>) -> anyhow::Result<Option<std::fs::File>> {
+        if turn.is_none() {
+            *turn = self.lock(&self.turn)?;
+        }
+        if turn.is_none() {
+            return Ok(None);
+        }
+        for name in &self.names {
+            if let Some(file) = self.lock(name)? {
+                *turn = None;
+                return Ok(Some(file));
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// Whether a search may read one more file now.
+enum Next {
+    /// It may, in this place: in none where places can't be shared.
+    Read(Option<std::fs::File>),
+    /// Once one it reads is done.
+    Later,
+    /// Its time is up.
+    Late,
+}
+
+/// Whether a search reading others now (`another`) may read one more, one
+/// reading none waiting for its turn until `until`. Where `slots` can't be
+/// used, that's logged, and it reads one at a time.
+#[expect(clippy::disallowed_methods, reason = "polls a lock with no wake-up")]
+fn next(slots: &mut anyhow::Result<Slots>, another: bool, until: std::time::Instant) -> Next {
+    let mut turn = None;
+    loop {
+        if std::time::Instant::now() >= until {
+            return Next::Late;
+        }
+        match slots.as_ref().map(|slots| slots.take(&mut turn)) {
+            Ok(Ok(Some(slot))) => return Next::Read(Some(slot)),
+            Ok(Ok(None)) | Err(_) if another => return Next::Later,
+            Ok(Ok(None)) => std::thread::sleep(crate::LOCK_ASKED_AGAIN),
+            Ok(Err(err)) => {
+                link_format::aside_failed("share a search's reads", &format!("{err:#}"));
+                *slots = Err(err);
+            }
+            Err(_) => return Next::Read(None),
+        }
+    }
+}
+
+/// A file being read, or read.
+enum Reading<'scope> {
+    On(std::thread::ScopedJoinHandle<'scope, anyhow::Result<Bytes>>),
+    Done(anyhow::Result<Bytes>),
+}
+
+/// What's read of a file: none where it's gone.
+type Bytes = Option<Vec<u8>>;
+
+impl Reading<'_> {
+    fn done(self) -> anyhow::Result<Bytes> {
+        match self {
+            Reading::On(read) => read
+                .join()
+                .unwrap_or_else(|panicked| std::panic::resume_unwind(panicked)),
+            Reading::Done(read) => read,
+        }
+    }
+}
+
+/// `files`, each with its size where its place says it, searched for
+/// `query` in their order. Each is a round trip to the bucket, so up to
+/// `reads_max` are read at once, among all the agent's searches
+/// ([`Slots`]), holding at most `held_max` bytes. None is begun `time_max`
+/// after `started`; those begun are searched. One that can't be read, as
+/// from a bridge too busy, is read again alone, as every one after it is;
+/// failing that too, the search ends there with what it found.
+fn searched(
+    bridges: &Bridges<'_>,
+    within: &At,
+    query: &Query,
+    files: &[&(String, Option<u64>)],
+    (started, time_max): (std::time::Instant, std::time::Duration),
+) -> anyhow::Result<Looked> {
+    let limits = limits();
+    let until = started + time_max;
+    let mut looked = Looked::default();
+    let mut slots = Slots::of(bridges.files);
+    if let Err(err) = &slots {
+        link_format::aside_failed("share a search's reads", &format!("{err:#}"));
+    }
+    std::thread::scope(|scope| {
+        let mut files = files.iter().peekable();
+        let mut reading = std::collections::VecDeque::new();
+        let mut held = 0;
+        let mut alone = false;
+        loop {
+            while reading.len() < limits.reads_max
+                && looked.stopped.is_none()
+                && let Some((path, size)) = files.peek()
+            {
+                if std::time::Instant::now() >= until {
+                    looked.stopped = Some("time");
+                    break;
+                }
+                // As large as it may be, where its place doesn't say.
+                let size = size.unwrap_or(limits.searched_max);
+                if size > limits.searched_max {
+                    looked.files += 1;
+                    looked.skipped.large += 1;
+                    files.next();
+                    continue;
+                }
+                let another = !reading.is_empty();
+                if held + size > limits.held_max || (alone && another) {
+                    break;
+                }
+                let slot = match next(&mut slots, another, until) {
+                    Next::Read(slot) => slot,
+                    Next::Later => break,
+                    Next::Late => {
+                        looked.stopped = Some("time");
+                        break;
+                    }
+                };
+                files.next();
+                held += size;
+                let at = within.beside(path);
+                let read = scope.spawn({
+                    let at = at.clone();
+                    move || {
+                        let read = bridges.read(&at);
+                        drop(slot);
+                        Ok(read?.map(|(bytes, _)| bytes))
+                    }
+                });
+                reading.push_back((at, size, Reading::On(read)));
+            }
+            let Some((at, size, read)) = reading.pop_front() else {
+                return Ok(looked);
+            };
+            let mut read = read.done();
+            if let Err(err) = read {
+                // Alone: those begun with it are done first.
+                alone = true;
+                for (_, _, other) in &mut reading {
+                    let on = std::mem::replace(other, Reading::Done(Ok(None)));
+                    *other = Reading::Done(on.done());
+                }
+                let _slot = match next(&mut slots, false, until) {
+                    Next::Read(slot) => slot,
+                    // No time to read it again: why it failed is all
+                    // that's known.
+                    Next::Later | Next::Late if looked.files == 0 => return Err(err),
+                    Next::Later | Next::Late => {
+                        let shown = at.shown();
+                        link_format::aside_failed(&format!("read {shown}"), &format!("{err:#}"));
+                        looked.stopped = Some("time");
+                        return Ok(looked);
+                    }
+                };
+                read = bridges.read(&at).map(|read| read.map(|(bytes, _)| bytes));
+            }
+            let bytes = match read {
+                Ok(bytes) => bytes,
+                Err(err) if looked.files == 0 => return Err(err),
+                Err(err) => {
+                    let shown = at.shown();
+                    link_format::aside_failed(&format!("read {shown}"), &format!("{err:#}"));
+                    looked.stopped = Some("unread");
+                    looked.unread = Some(shown);
+                    return Ok(looked);
+                }
+            };
+            looked.files += 1;
+            if let Some(bytes) = bytes {
+                // A size its place didn't say, known once read.
+                if bytes.len() as u64 > limits.searched_max {
+                    looked.skipped.large += 1;
+                } else if let Some((content, _)) = crate::contents::decoded(bytes) {
+                    if query.found_in(&at.shown(), &content, &mut looked.found) {
+                        looked.stopped = Some("found");
+                        return Ok(looked);
+                    }
+                } else {
+                    looked.skipped.binary += 1;
+                }
+            }
+            held -= size;
+        }
+    })
+}
+
 /// Where a bridged call's path is: where it's kept, and `path` there.
+#[derive(Clone)]
 struct At {
     kept: Kept,
     path: String,
@@ -512,6 +768,14 @@ enum Kept {
 }
 
 impl At {
+    /// `path` of the same place.
+    fn beside(&self, path: &str) -> Self {
+        Self {
+            kept: self.kept.clone(),
+            path: path.to_string(),
+        }
+    }
+
     /// As the model gives it.
     fn shown(&self) -> String {
         match &self.kept {
@@ -557,70 +821,4 @@ fn at(parts: &[String]) -> anyhow::Result<At> {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::sync::Arc;
-
-    use link_store_contract::bridge::{Identity, Keyring};
-    use link_store_contract::files::{self, DirStore, Home, Homes, Store};
-    use serde_json::json;
-
-    use super::*;
-
-    /// Every agent's Home, one bucket's, its `work` written.
-    struct Bucket(Arc<dyn Store>);
-
-    impl Homes for Bucket {
-        fn home(&self, _who: &Identity) -> anyhow::Result<Home> {
-            Ok(Home {
-                store: self.0.clone(),
-                cap: None,
-                write: vec!["work".into()],
-            })
-        }
-    }
-
-    /// `grep` and `glob` on the bridge stop at their time,
-    /// `find_time_max_ms`, as the local tool's do: given none, at the
-    /// first file, saying so; given its own, each looks through.
-    #[test]
-    fn find_stops_at_its_time() {
-        let dir = link_test_kit::TempDir::short("file-bridged-time");
-        let binding = link_store_contract::testing::bound(&dir.join("keys"), "agent0000001");
-        let socket = dir.join("files.sock");
-        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let keys = Arc::new(Keyring::at(&dir.join("keys")));
-        let bucket = Arc::new(Bucket(Arc::new(
-            DirStore::new(&dir.join("bucket")).unwrap(),
-        )));
-        std::thread::spawn(move || files::serve(listener, keys, bucket));
-        let client = files::Client { socket, binding };
-        let bridges = Bridges {
-            files: &client,
-            store: None,
-        };
-        let write = ["work".to_string()];
-        let wrote = bridged(
-            &bridges,
-            &write,
-            &Seen::default(),
-            "write",
-            &json!({"file_path": "work/notes.md", "content": "needle\n"}),
-        );
-        wrote.unwrap();
-        for (call, asked) in [
-            ("grep", json!({"pattern": "needle"})),
-            ("glob", json!({"pattern": "*.md", "path": "work"})),
-        ] {
-            let stopped = find_in(&bridges, call, &asked, std::time::Duration::ZERO).unwrap();
-            assert_eq!(stopped["stopped"], "time", "{call}: {stopped}");
-            assert_eq!(stopped["more"], true, "{call}: {stopped}");
-            assert_eq!(stopped["found"], json!([]), "{call}: {stopped}");
-            let through = find_in(&bridges, call, &asked, limits().find_time_max()).unwrap();
-            assert!(through.get("stopped").is_none(), "{call}: {through}");
-            assert_eq!(
-                through["found"][0]["path"], "work/notes.md",
-                "{call}: {through}"
-            );
-        }
-    }
-}
+mod tests;

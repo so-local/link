@@ -8,10 +8,24 @@ use super::*;
 /// endpoint past its proxy, no tool that runs outside, and of
 /// a connection's folder only what this computer's own module names (the
 /// module runs what's there outside any sandbox).
+///
+/// What wasn't taken is given by a command naming the agent, run where it
+/// is: here, or on the box it went to when another moved it there.
 #[test]
-#[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn a_box_chooses_nothing_that_opens_this_computer() {
-    let world = World::new("hostile-box");
+    received_from_a_box("hostile-box", "{}\n", "lnk agent");
+    received_from_a_box(
+        "hostile-box-to-box",
+        "{\"on\":\"b2\"}\n",
+        "lnk box run b2 -- agent",
+    );
+}
+
+/// What `receive` takes from a hostile box, after `first`, what the move
+/// says first, and that its Nexts are `agent`'s commands.
+#[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
+fn received_from_a_box(name: &str, first: &str, agent: &str) {
+    let world = World::new(name);
     let (here, there) = (&world.here, &world.there);
     crate::common::write_adapter(&world.bin.join("lnk-bare"), BARE).unwrap();
     executable(&world.bin.join("lnk-signal"), SIGNAL);
@@ -44,6 +58,7 @@ fn a_box_chooses_nothing_that_opens_this_computer() {
     let sent = Command::new(env!("CARGO_BIN_EXE_lnk-agent"))
         .args(["state-send", "--seal-to", &sender_to])
         .env_clear()
+        .envs(link_test_kit::keychain::isolated(there))
         .env("HOME", there)
         .env("XDG_RUNTIME_DIR", link_test_kit::env::made_runtime(there))
         .env("PATH", format!("{}:/usr/bin:/bin", world.bin.display()))
@@ -65,6 +80,7 @@ fn a_box_chooses_nothing_that_opens_this_computer() {
     let mut receive = Command::new(env!("CARGO_BIN_EXE_lnk-agent"))
         .args(["receive", "--no-start"])
         .env_clear()
+        .envs(link_test_kit::keychain::isolated(here))
         .env("HOME", here)
         .env("XDG_RUNTIME_DIR", link_test_kit::env::made_runtime(here))
         .env("PATH", format!("{}:/usr/bin:/bin", world.bin.display()))
@@ -145,7 +161,7 @@ fn a_box_chooses_nothing_that_opens_this_computer() {
     }
 
     let mut input = receive.stdin.take().unwrap();
-    std::io::Write::write_all(&mut input, b"{}\n").unwrap();
+    std::io::Write::write_all(&mut input, first.as_bytes()).unwrap();
     let mut sealed = link_secretive::stream::Sender::new(
         input,
         &seal_to,
@@ -162,6 +178,10 @@ fn a_box_chooses_nothing_that_opens_this_computer() {
     let said = ok(&output);
 
     let settings = std::fs::read_to_string(here.join("Link/Safe/Agents/main/agent.toml")).unwrap();
+    // All of it may be the agent's doing, wherever it ran.
+    let record =
+        std::fs::read_to_string(here.join(".lnk/safe/agents/main/sandboxed.toml")).unwrap();
+    assert!(record.contains("ran = true"), "{record}");
     // What it came with: never what opens this machine. Its harness's
     // grants here aren't the stream's to write: none came, none changed.
     let grants = std::fs::read_to_string(here.join("Link/Safe/Agents/main/sandbox.toml")).unwrap();
@@ -178,7 +198,7 @@ fn a_box_chooses_nothing_that_opens_this_computer() {
         assert!(!grants.contains(kept), "{flags}: {grants}");
         assert!(
             said.replace('\'', "").contains(&format!(
-                "lnk agent permission add {}",
+                "{agent} permission add {} --agent main",
                 flags.replace('\'', "")
             )),
             "{said}"
@@ -229,6 +249,7 @@ fn an_accounts_agent_lands_only_where_that_account_is_signed_in() {
         let mut receive = Command::new(env!("CARGO_BIN_EXE_lnk-agent"))
             .args(["receive", "--no-start"])
             .env_clear()
+            .envs(link_test_kit::keychain::isolated(here))
             .env("HOME", here)
             .env("XDG_RUNTIME_DIR", link_test_kit::env::made_runtime(here))
             .env("PATH", format!("{}:/usr/bin:/bin", world.bin.display()))
@@ -245,6 +266,7 @@ fn an_accounts_agent_lands_only_where_that_account_is_signed_in() {
         let sent = Command::new(env!("CARGO_BIN_EXE_lnk-agent"))
             .args(["state-send", "--seal-to", &seal_to])
             .env_clear()
+            .envs(link_test_kit::keychain::isolated(there))
             .env("HOME", there)
             .env("XDG_RUNTIME_DIR", link_test_kit::env::made_runtime(there))
             .env("PATH", format!("{}:/usr/bin:/bin", world.bin.display()))
@@ -274,10 +296,16 @@ fn an_accounts_agent_lands_only_where_that_account_is_signed_in() {
         "it moves only to a machine signed in as that account",
     );
     // Signed in as another account.
-    write(&here.join("account.json"), r#"{"owner": "github-2"}"#);
+    write(
+        &here.join("account.json"),
+        r#"{"kind": "logged-in", "owner": "github-2", "service": "https://accounts.example"}"#,
+    );
     refused(receive(), "is another account's");
     // As its own, but another agent here has its ID.
-    write(&here.join("account.json"), r#"{"owner": "github-1"}"#);
+    write(
+        &here.join("account.json"),
+        r#"{"kind": "logged-in", "owner": "github-1", "service": "https://accounts.example"}"#,
+    );
     crate::common::write_agent(
         here,
         "other",
@@ -292,4 +320,155 @@ fn an_accounts_agent_lands_only_where_that_account_is_signed_in() {
         crate::common::record(here, "main", "identity.toml")["owner"],
         serde_json::json!({"kind": "account", "id": "github-1"})
     );
+}
+
+/// A box that lists its agent under the ID of one on this computer gets
+/// nothing of that one's: the move is refused before any key is made.
+#[test]
+fn a_box_naming_an_agent_here_moves_nothing() {
+    let world = World::new("borrowed");
+    an_agent_here(&world);
+    crate::common::write_agent(
+        &world.there,
+        "vibe",
+        &format!(
+            "id = \"agent:{ID}\"\nharness = \"fake\"\nfiles = \"{}\"\n",
+            world.files(&world.there).display()
+        ),
+    );
+    for to in [["--cloud", "azure"], ["--here", "--yes"]] {
+        let mut args = vec!["move"];
+        args.extend(to);
+        args.extend(["--agent", "vibe@b1", "--no-start"]);
+        let refused = world.lnk_agent(&args);
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&refused.stdout),
+            String::from_utf8_lossy(&refused.stderr)
+        );
+        assert!(!refused.status.success(), "{said}");
+        let buckets = std::fs::read_to_string(world.root.join("buckets")).unwrap_or_default();
+        assert!(!buckets.contains("keys"), "{buckets}\n{said}");
+        assert!(said.contains("is main on this computer"), "{said}");
+        assert!(!world.root.join("started").exists(), "{said}");
+    }
+}
+
+/// An agent back from a box is what this computer last knew of it where
+/// the box could open this computer: Link MCP is off when it left without
+/// it, and what else the box changed comes, said. One that left with Link
+/// MCP keeps it.
+#[test]
+fn an_agent_comes_back_with_link_mcp_only_if_it_left_with_it() {
+    for had in [false, true] {
+        let world = World::new(&format!("known-{had}"));
+        an_agent_here(&world);
+        let agent = |home: &Path| home.join("Link/Safe/Agents/main/agent.toml");
+        let set = |path: PathBuf, mcp: bool, rounds: u32| {
+            let mut spec = format!("schema = 1\n[turns]\nrounds = {rounds}\n");
+            if mcp {
+                spec += "[tool.mcp]\nenabled = true\n";
+            }
+            let was = std::fs::read_to_string(&path).unwrap();
+            let text = link_agent::settings::configuration::with_behavior(&was, &spec).unwrap();
+            write(&path, &text);
+        };
+        set(agent(&world.here), had, 5);
+        ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
+        set(agent(&world.there), true, 40);
+        let back = ok(&world.lnk_agent(&["move", "--here", "--no-start"]));
+        let here = std::fs::read_to_string(agent(&world.here)).unwrap();
+        assert_eq!(here.contains("tool.mcp"), had, "{here}");
+        assert!(here.contains("rounds = 40"), "{here}");
+        let back = back.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert_eq!(
+            back.contains("lnk agent tool add mcp --agent main"),
+            !had,
+            "{back}"
+        );
+        assert!(back.contains("turns.rounds"), "{back}");
+    }
+}
+
+/// The service an agent acts as holds the secrets you gave it, so one
+/// back from a box acts as the one this computer noted, whatever the box
+/// says, and an agent new here never as one away on another machine.
+#[test]
+fn an_agent_never_comes_back_as_another_service() {
+    let world = World::new("services");
+    an_agent_here(&world);
+    let identity = |home: &Path| home.join(".lnk/safe/agents/main/identity.toml");
+    let service = |home: &Path| -> String {
+        let text = std::fs::read_to_string(identity(home)).unwrap();
+        let read: toml::Table = toml::from_str(&text).unwrap();
+        read["service"].as_str().unwrap().to_string()
+    };
+    ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
+    let noted = service(&world.there);
+    let another = "o2t3h4e5r6s7";
+    let text = std::fs::read_to_string(identity(&world.there)).unwrap();
+    write(&identity(&world.there), &text.replace(&noted, another));
+    ok(&world.lnk_agent(&["move", "--here", "--no-start"]));
+    assert_eq!(service(&world.here), noted);
+
+    // Away again, its service is no other agent's to come with.
+    ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
+    let sent = world.lnk_agent_there(&["state-send", "--phase", "copy"]);
+    assert!(sent.status.success(), "{}", super::text(&sent));
+    let notes = world.here.join(".lnk/safe/agents/transfers/moved");
+    let theirs = std::fs::read_to_string(notes.join(format!("{ID}.toml")))
+        .unwrap()
+        .replace(ID, "b2c3d4e5f6a1")
+        .replace("\"main\"", "\"other\"");
+    write(&notes.join("b2c3d4e5f6a1.toml"), &theirs);
+    std::fs::remove_file(notes.join(format!("{ID}.toml"))).unwrap();
+    let mut receive = link_test_kit::env::command(env!("CARGO_BIN_EXE_lnk-agent"), &world.here)
+        .args(["receive", "--no-start", "--phase", "copy", "--agent-id", ID])
+        .env("LNK_SERVICES", "off")
+        .env("PATH", format!("{}:/usr/bin:/bin", world.bin.display()))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut input = receive.stdin.take().unwrap();
+    std::io::Write::write_all(&mut input, b"{}\n").unwrap();
+    std::io::Write::write_all(&mut input, &sent.stdout).unwrap();
+    drop(input);
+    let refused = receive.wait_with_output().unwrap();
+    assert!(!refused.status.success(), "{}", super::text(&refused));
+    assert!(
+        super::text(&refused).contains("acts as the service of other"),
+        "{}",
+        super::text(&refused)
+    );
+    assert!(
+        !world
+            .here
+            .join(".lnk/safe/agents/transfers/receiving")
+            .join(ID)
+            .exists()
+    );
+}
+
+/// Grants left here with no agent beside them, by a delete or a move cut
+/// short, were another's: an agent arriving under that name never takes
+/// them.
+#[test]
+fn an_agent_arriving_never_takes_what_another_left() {
+    let world = World::new("left-grants");
+    an_agent_here(&world);
+    ok(&world.lnk_agent(&["move", "b1", "--yes", "--no-start"]));
+    let moved = world.here.join(".lnk/safe/agents/transfers/moved");
+    let record = moved.join(format!("{ID}.toml"));
+    let noted = std::fs::read_to_string(&record).unwrap();
+    let mut noted: toml::Table = noted.parse().unwrap();
+    // This computer keeps nothing it granted this agent.
+    noted.remove("sandbox");
+    std::fs::write(&record, toml::to_string(&noted).unwrap()).unwrap();
+    let left = world.here.join("Link/Safe/Agents/main/sandbox.toml");
+    write(&left, "schema = 1\n[files]\nread = [\"~\"]\n");
+    ok(&world.lnk_agent(&["move", "--here", "--agent", "main", "--no-start"]));
+    let grants = std::fs::read_to_string(&left).unwrap();
+    assert!(!grants.contains("\"~\""), "{grants}");
 }

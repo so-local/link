@@ -95,3 +95,54 @@ fn a_claim_never_raises_a_job_above_the_floor() {
     assert_eq!(made(Some("member")), Standing::Member);
     assert_eq!(made(Some("stranger")), Standing::Stranger);
 }
+
+/// What a subagent's recurring schedule makes as it fires has the
+/// subagent's tools and goes with it, as what the subagent makes itself:
+/// a chain of schedules never widens it, nor outlives its cancelling.
+#[test]
+fn a_schedule_made_as_a_subagents_fires_is_the_subagents() {
+    let (_dir, tool) = tool("chained", CAPS);
+    let call = |name: &str, thread: &str, arguments: Value| {
+        let line = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+            "name": name, "arguments": arguments, "_meta": {
+                "link.local/thread": thread, "link.local/hops": 0,
+                "link.local/tools": ["memory__search"], "link.local/standing": "owner"}}});
+        answer(&tool, &line.to_string()).unwrap()["result"].clone()
+    };
+    let kept = |answer: Value| {
+        assert_eq!(answer["isError"], Value::Null, "{answer}");
+        let id = answer["structuredContent"]["id"].as_str().unwrap();
+        tool.store.get(id).unwrap()
+    };
+    let each = json!({"prompt": "Look again.", "cron": "0 0 1 1 *", "answer": "nowhere"});
+    let task = kept(call(
+        "task",
+        "telegram:42",
+        json!({"prompt": "Look after it."}),
+    ));
+    let first = kept(call("schedule", &task.thread, each.clone()));
+    assert!(tool.store.claim(&first.id));
+    // Where a recurring schedule fires on a machine keeping its work.
+    let firing = format!("schedule-{}-{}", first.id, first.due);
+    let second = kept(call("schedule", &firing, each.clone()));
+    assert_eq!(second.tools, Some(vec!["memory__search".to_string()]));
+    assert_eq!(second.parent.as_deref(), Some(task.id.as_str()));
+    let helper = kept(call("task", &firing, json!({"prompt": "Help."})));
+    assert_eq!(helper.parent.as_deref(), Some(task.id.as_str()));
+    // Cancelled, the subagent takes them all, and its schedule's turn,
+    // still at work, makes nothing more.
+    assert!(tool.store.cancel(&task.id).unwrap());
+    assert!(tool.store.jobs().is_empty(), "{:?}", tool.store.jobs());
+    let refused = call("schedule", &firing, each.clone());
+    assert_eq!(refused["isError"], true, "{refused}");
+
+    // The agent's own recurring schedule isn't narrowed by a list.
+    let own = kept(call("schedule", "telegram:42", each.clone()));
+    assert!(tool.store.claim(&own.id));
+    let next = kept(call(
+        "schedule",
+        &format!("schedule-{}-{}", own.id, own.due),
+        each,
+    ));
+    assert_eq!((next.tools, next.parent), (None, None));
+}

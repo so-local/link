@@ -249,3 +249,116 @@ fn a_file_written_during_a_long_batch_is_found_soon() {
         session.join().unwrap().unwrap();
     });
 }
+
+/// `served`'s answer to `list` with `since`, in a session of its own.
+fn list_since(served: &Served, since: i64) -> Value {
+    let call = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+        "params": {"name": "list", "arguments": {"since": since.to_string()}}});
+    let mut out = Vec::new();
+    served
+        .session(format!("{call}\n").as_bytes(), &mut out)
+        .unwrap();
+    let reply: Value = serde_json::from_slice(&out).unwrap();
+    reply["result"]["structuredContent"].clone()
+}
+
+/// Now, in seconds since 1970.
+fn now() -> i64 {
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    now.unwrap().as_secs() as i64
+}
+
+/// The paths of `list`'s documents or what it says was removed.
+fn paths(list: &Value) -> Vec<&str> {
+    let items = list.as_array().unwrap();
+    items.iter().map(|d| d["path"].as_str().unwrap()).collect()
+}
+
+/// `root` served, watched, its notes `a.md` and `b.md` indexed an hour
+/// ago as far as memory knows.
+fn served_an_hour(root: &std::path::Path) -> Served {
+    std::fs::create_dir_all(root.join("memory")).unwrap();
+    for name in ["a.md", "b.md"] {
+        let path = root.join("memory").join(name);
+        std::fs::write(&path, "A note.\n").unwrap();
+        let old = std::time::SystemTime::now() - Duration::from_secs(3600);
+        let file = std::fs::File::options().append(true).open(&path).unwrap();
+        file.set_modified(old).unwrap();
+    }
+    let kept = root.join("index.sqlite");
+    let mut index = Index::open(root, Some(&kept)).unwrap();
+    index.refresh().unwrap();
+    rusqlite::Connection::open(&kept)
+        .unwrap()
+        .execute(
+            "UPDATE meta SET value = value - 3600 WHERE key = 'first_read'",
+            [],
+        )
+        .unwrap();
+    Served::start(index, mcp::Options::default())
+}
+
+/// What changed is asked of the folder as it is now: a note added, one
+/// changed and one deleted the moment before are all listed, never "none"
+/// because the watch's notice of them hadn't been indexed.
+#[test]
+fn a_list_since_a_time_sees_what_changed_the_moment_before() {
+    let root = link_test_kit::TempDir::new("list-now");
+    let served = served_an_hour(&root);
+    let before = now() - 60;
+    // Its writer busy as they change, as it is with another's write.
+    let writer = served.writer().lock();
+    std::fs::write(root.join("memory/c.md"), "A new note.\n").unwrap();
+    std::fs::write(root.join("memory/a.md"), "A note, longer.\n").unwrap();
+    std::fs::remove_file(root.join("memory/b.md")).unwrap();
+    std::thread::scope(|scope| {
+        let list = scope.spawn(|| list_since(&served, before));
+        // The list waits for the writer, or answers without it.
+        let common = writer.common();
+        link_test_kit::wait::eventually("the list asked", Duration::from_secs(10), || {
+            (list.is_finished() || common.journal().walk_asked()).then_some(())
+        });
+        drop(writer);
+        let listed = list.join().unwrap();
+        let mut changed = paths(&listed["documents"]);
+        changed.sort_unstable();
+        assert_eq!(changed, ["memory/a.md", "memory/c.md"], "{listed}");
+        assert_eq!(paths(&listed["removed"]), ["memory/b.md"], "{listed}");
+        assert!(listed["unknown"].is_null(), "{listed}");
+    });
+}
+
+/// A list the folder isn't read for in time says so: an empty one never
+/// reads as nothing changed.
+#[test]
+fn a_list_the_folder_is_not_read_for_says_so() {
+    let root = link_test_kit::TempDir::new("list-late");
+    let served = served_an_hour(&root);
+    let writer = served.writer().lock();
+    std::fs::remove_file(root.join("memory/b.md")).unwrap();
+    let listed = list_since(&served, now() - 60);
+    drop(writer);
+    assert_eq!(listed["indexing"]["walking"], true, "{listed}");
+    let unknown = listed["unknown"][0].as_str().unwrap_or_default();
+    assert!(unknown.contains("may be missing"), "{listed}");
+}
+
+/// Memory that first read the folder after the time asked says what it
+/// can't know: a note deleted before it was ever read.
+#[test]
+fn a_list_since_before_the_first_read_says_what_is_not_known() {
+    let root = link_test_kit::TempDir::new("list-first");
+    std::fs::create_dir_all(root.join("memory")).unwrap();
+    std::fs::write(root.join("memory/a.md"), "A note.\n").unwrap();
+    std::fs::write(root.join("memory/gone.md"), "A note.\n").unwrap();
+    std::fs::remove_file(root.join("memory/gone.md")).unwrap();
+    let index = Index::open(&root, Some(&root.join("index.sqlite"))).unwrap();
+    let served = Served::start(index, mcp::Options::default());
+    let listed = list_since(&served, now() - 60);
+    assert_eq!(paths(&listed["documents"]), ["memory/a.md"], "{listed}");
+    let unknown = listed["unknown"][0].as_str().unwrap_or_default();
+    assert!(unknown.contains("first read this folder"), "{listed}");
+    // Since a time it was reading the folder by, all is known.
+    let listed = list_since(&served, now() + 60);
+    assert!(listed["unknown"].is_null(), "{listed}");
+}

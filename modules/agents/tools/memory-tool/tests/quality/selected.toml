@@ -1,0 +1,4 @@
+# Frozen after retained-window correction, before reading the fresh held-out check.
+# Previously exposed questions are development evidence.
+name = "context-1"
+algorithm = { rank_offset = 60.0, words_weight = 1.0, meaning_weight = 1.0, evidence = "words-first", recency = { words = 0.1, meaning = 0.0 }, context = { passages = 1, bytes = 4096 } }

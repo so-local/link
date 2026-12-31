@@ -6,12 +6,12 @@ use std::process::Stdio;
 
 use link_cloud::cli::{self, Command};
 use link_cloud::{
-    Accounts, adapter_found, check_account, check_connect_kind, connect_again, listed,
+    Accounts, adapter_found, check_account, check_connect_kind, connect_again, listed, who,
 };
 use link_cloud_contract::{self as cloud, Account};
 use link_format::clean;
 use link_format::{
-    Done, Exit, Fields, Foreign, Name, Out, Path, Report, Sentence, Table, Value, cmd, prose,
+    Done, Exit, Fields, Foreign, Name, Note, Out, Path, Report, Sentence, Table, Value, cmd, prose,
     sentence,
 };
 use link_secretive::Duplicate;
@@ -103,19 +103,16 @@ fn account_name(name: &str) -> Name {
     Name::new("account", clean(name))
 }
 
-/// What an account says it is: its identity, else its login.
-fn who(account: &Account) -> &str {
-    match account.identity.is_empty() {
-        true => &account.login,
-        false => &account.identity,
-    }
+/// A cloud of `kind`, as a person calls it.
+fn cloud_name(kind: &str) -> Name {
+    Name::new("cloud", clean(cloud::word_of(kind)))
 }
 
 /// `lnk cloud connect`: the cloud's adapter signs in on this terminal and
 /// describes the account, which is kept.
 fn connect_account(out: &mut Out, args: cli::CloudConnectArgs) -> Result<Done, Report> {
     let cli::CloudConnectArgs {
-        kind,
+        kind: word,
         name,
         region,
         profile,
@@ -127,7 +124,15 @@ fn connect_account(out: &mut Out, args: cli::CloudConnectArgs) -> Result<Done, R
         setting,
         quiet,
     } = args;
-    let name = name.unwrap_or_else(|| kind.clone());
+    let kind = cloud::kind_named(&word);
+    let given = name.unwrap_or_else(|| cloud::word_of(&kind).to_string());
+    let name = link_cloud::account_name(&given);
+    if name != given {
+        out.block(Note(sentence!(
+            "Named {}, since a cloud account's name is lowercase letters, digits and dashes.",
+            Name::new("account", &name)
+        )));
+    }
     check_account(&name, &kind, adapter_found).map_err(refused)?;
     check_connect_kind(&kind)?;
     let mut args = vec!["connect".to_string(), "--name".into(), name.clone()];
@@ -153,6 +158,8 @@ fn connect_account(out: &mut Out, args: cli::CloudConnectArgs) -> Result<Done, R
         check_setting(&setting)?;
         args.extend(["--setting".to_string(), setting]);
     }
+    // No sign-in for an account that couldn't be kept with the others.
+    Accounts::load()?;
     // The adapter signs in on this terminal.
     let _ = out.hand_over();
     let account = match connect(&kind, &name, &args)? {
@@ -164,18 +171,34 @@ fn connect_account(out: &mut Out, args: cli::CloudConnectArgs) -> Result<Done, R
     if account.name != name || account.kind != kind {
         return Err(Report::error(sentence!(
             "The adapter for {} described another account, {} on {}.",
-            Name::new("cloud", clean(&kind)),
+            cloud_name(&kind),
             account_name(&account.name),
-            Name::new("cloud", clean(&account.kind))
+            cloud_name(&account.kind)
         )));
     }
     let mut accounts = Accounts::load()?;
-    let again = accounts.get(&name).is_some();
+    let before = accounts.get(&name).map(Duplicate::duplicate);
+    let again = before.is_some();
     accounts.put(account.duplicate());
-    accounts.save()?;
+    if let Err(err) = accounts.save() {
+        // The account there was stays as it was, with what it signs in
+        // by; only what this one's adapter kept for it goes.
+        if before
+            .as_ref()
+            .is_none_or(|before| replaced(&account, before))
+        {
+            forget_kept(out, &account);
+        }
+        return Err(err.into());
+    }
+    // What the adapter kept for the account this one replaced goes, now
+    // that nothing names it.
+    if let Some(before) = before.filter(|before| replaced(before, &account)) {
+        forget_kept(out, &before);
+    }
     let (named, identity, place) = (
         account_name(&name),
-        Foreign::new(who(&account)),
+        who(&account),
         Foreign::new(&account.place),
     );
     let said = match again {
@@ -186,8 +209,8 @@ fn connect_account(out: &mut Out, args: cli::CloudConnectArgs) -> Result<Done, R
     if quiet {
         return Ok(done);
     }
-    let kind = clean(&account.kind);
-    let buckets = match name == account.kind {
+    let kind = clean(cloud::word_of(&account.kind));
+    let buckets = match name == kind {
         true => cmd!("lnk storage create {}", kind.as_str()),
         false => cmd!(
             "lnk storage create {} --cloud {}",
@@ -199,6 +222,38 @@ fn connect_account(out: &mut Out, args: cli::CloudConnectArgs) -> Result<Done, R
         .next(buckets, "make buckets there")
         .next(cmd!("lnk box create {}", named), "make a machine there")
         .next(cmd!("lnk cloud list"), "list your accounts"))
+}
+
+/// Whether what its adapter kept for `old` isn't `new`'s too: another
+/// cloud's account, or one naming a file (its credential) `new` doesn't.
+fn replaced(old: &Account, new: &Account) -> bool {
+    let files = |account: &Account| -> Vec<String> {
+        let files = account.settings.values();
+        files
+            .filter(|value| std::path::Path::new(value).is_absolute())
+            .cloned()
+            .collect()
+    };
+    let kept = files(new);
+    old.kind != new.kind || files(old).iter().any(|file| !kept.contains(file))
+}
+
+/// What `account`'s adapter kept for it (a credential file), gone: said
+/// when it isn't.
+fn forget_kept(out: &mut Out, account: &Account) {
+    let forget = cloud::Request {
+        account: account.duplicate(),
+        ..cloud::Request::default()
+    };
+    if let Err(err) = cloud::call(&account.kind, "disconnect", &forget) {
+        out.block(cloud::warned(
+            sentence!(
+                "What the adapter for {} kept for the account is still there.",
+                cloud_name(&account.kind)
+            ),
+            err,
+        ));
+    }
 }
 
 /// `lnk cloud disconnect`: an account forgotten, its key too.
@@ -213,20 +268,7 @@ fn disconnect(out: &mut Out, name: &str) -> Result<Done, Report> {
         .exit(Exit::Usage));
     };
     accounts.save()?;
-    // What the adapter kept for it (a credential file) goes too.
-    let forget = cloud::Request {
-        account: account.duplicate(),
-        ..cloud::Request::default()
-    };
-    if let Err(err) = cloud::call(&account.kind, "disconnect", &forget) {
-        out.block(cloud::warned(
-            sentence!(
-                "What the adapter for {} kept for the account is still there.",
-                Name::new("cloud", clean(&account.kind))
-            ),
-            err,
-        ));
-    }
+    forget_kept(out, &account);
     if account.env.keys().any(|k| k.contains("SECRET")) {
         out.block(Report::warning(sentence!(
             "The access key still works until you delete it in the cloud's console."
@@ -238,8 +280,8 @@ fn disconnect(out: &mut Out, name: &str) -> Result<Done, Report> {
         named.clone()
     ))
     .next(
-        cmd!("lnk storage disconnect {}", named.clone()),
-        "forget its buckets",
+        cmd!("lnk storage list"),
+        "see any storage kept there, to disconnect it too",
     )
     .next(
         connect_again(&account.kind, name),
@@ -326,6 +368,7 @@ fn connect(kind: &str, name: &str, args: &[String]) -> Result<Connected, Report>
     let adapter = cloud::adapter(kind)?;
     let output = link_secretive::process::ours(&adapter)
         .args(args)
+        .env(cloud::CONNECTING, "1")
         .stdin(Stdio::inherit())
         .stderr(Stdio::inherit())
         .output()
@@ -334,12 +377,11 @@ fn connect(kind: &str, name: &str, args: &[String]) -> Result<Connected, Report>
         return Ok(Connected::Refused(code));
     }
     if !output.status.success() {
-        return Err(Report::error(sentence!(
-            "Connecting {} didn't finish.",
-            Name::new("cloud", clean(kind))
-        ))
-        .why(prose!("The reason is above."))
-        .next(connect_again(kind, name), "try again"));
+        return Err(
+            Report::error(sentence!("Connecting {} didn't finish.", cloud_name(kind)))
+                .why(prose!("The reason is above."))
+                .next(connect_again(kind, name), "try again"),
+        );
     }
     let account: Account = serde_json::from_slice(&output.stdout).within(format!(
         "reading the account the adapter for {kind} described"
@@ -356,15 +398,18 @@ fn show(out: &mut Out, name: &str) -> Result<Done, Report> {
             account_name(name)
         ))
         .next(cmd!("lnk cloud list"), "see them")
-        .next(cmd!("lnk cloud connect aws"), "connect an AWS account")
+        .next(
+            cmd!("lnk cloud connect aws --name <name>"),
+            "connect an AWS account",
+        )
         .exit(Exit::Usage));
     };
     link_actions::answer::reply::<cli::Listed>(out, &listed(account))?;
     out.block(
         Fields::new()
-            .key("Kind", Name::new("cloud", clean(&account.kind)))
+            .key("Kind", cloud_name(&account.kind))
             .row("Place", Foreign::new(&account.place))
-            .row("Identity", Foreign::new(who(account))),
+            .row("Identity", who(account)),
     );
     Ok(Done::shown()
         .next(cmd!("lnk cloud list"), "list your accounts")
@@ -386,9 +431,9 @@ fn list(out: &mut Out) -> Result<Done, Report> {
     for account in &accounts.accounts {
         table.row([
             Value::from(account_name(&account.name)),
-            Value::from(Name::new("cloud", clean(&account.kind))),
+            Value::from(cloud_name(&account.kind)),
             Value::from(Foreign::new(&account.place)),
-            Value::from(Foreign::new(who(account))),
+            Value::from(who(account)),
         ]);
     }
     out.block(table);
@@ -401,6 +446,9 @@ fn list(out: &mut Out) -> Result<Done, Report> {
             ),
         false => Done::shown()
             .next(cmd!("lnk cloud show <name>"), "show one")
-            .next(cmd!("lnk cloud connect aws"), "connect another"),
+            .next(
+                cmd!("lnk cloud connect <kind> --name <name>"),
+                "connect another, under a name of its own",
+            ),
     })
 }

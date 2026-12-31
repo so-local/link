@@ -1,6 +1,7 @@
 //! The connection protocol's version, on every line a connection module
-//! reads that carries a [`super::Bridge`] and every answer of `connect`,
-//! `describe` and `rule`: each states `protocol`, this release's
+//! reads (a [`super::Bridge`], what `send`, `hook`, `unhook`, `sift`,
+//! `receive` and `hold` are handed), but `share`'s, and every answer of
+//! `connect`, `describe` and `rule`: each states `protocol`, this release's
 //! [`PROTOCOL`], beside its own keys ([`stated`], [`Stated`]), and its
 //! reader takes the version out first, refuses one it doesn't read, then
 //! reads the rest, refusing a key it doesn't know ([`read`]).

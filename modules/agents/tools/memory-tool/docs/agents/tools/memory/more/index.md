@@ -1,5 +1,6 @@
 # Memory's Index
 
+
 How Link Memory keeps each agent's index, writes it in the background,
 and keeps it whole through a crash, a schema change or a full disk.
 
@@ -14,8 +15,7 @@ the index is only ever what memory last read of them.
 
 ### Index Parts
 
-Two parts sit beside the SQLite file. The words [search by
-words](#search-by-words) reads are in a folder of their own,
+Two parts sit beside the SQLite file. The words [word search](../search.md#tantivy-word-engine) reads are in a folder of their own,
 `index.sqlite.words`, and the vectors [search by meaning
 compares](embedding.md#how-vectors-are-kept) are in two files.
 
@@ -42,14 +42,20 @@ A document or a passage never takes an ID one had before
 
 ### What a Read Takes From the File
 
-A `read` reads the file and slices its lines, a snippet reads its
-passage's bytes alone (`source.rs`), and a read receipt names the file's
-content as read. What memory makes itself and no file holds, a
+A `read` reads the file and slices its lines. Search reads retained
+passage ranges and bounded adjacent context (`source.rs`).
+A read receipt names the file's content as read. What memory makes itself and no file holds, a
 document's extracted text and a conversation's copy made from its
 events, is kept in the index's `derived` table and read from there. An
 index of 12 generated files of 5,000 lines is under 0.6 times their size
 (`the_index_is_a_fraction_of_the_corpus`), where one keeping the text
 was 2.7 times.
+
+### What Memory Keeps of a Conversation
+
+A conversation's copy made from its events is kept in pieces, one for
+each time it grew. So a longer one writes only what it grew by
+(`a_kept_conversation_writes_only_what_it_grew_by`).
 
 ### How an Edit Is Written
 
@@ -86,90 +92,22 @@ it's indexed whole. A word from a 5 MB conversation's first turn is
 found as one from its last
 (`a_long_conversations_whole_history_is_indexed`).
 
-## Search by Words
+## Search Inputs and Reads
 
-A search ranks passages, and a document ranks by its best passage, whose
-first line is the result's `line`. A conversation is shown at its latest
-passage within a tenth of that best score, because a conversation only
-grows and its later turns say what's true now. A fact the person changed
-is found where it changed, never where it was first said
-(`a_conversation_is_found_where_it_last_says_it`). Which passages hold
-each word is kept in Tantivy, beside the SQLite file, so a search reads
-only the part of a word's passages that can still reach its best,
-however many hold it.
+The catalog supplies document identities, source versions, and passage
+locations to both retrieval engines. [Memory Search](../search.md)
+explains the word and meaning engines, combining, and evidence
+selection. Search reads retained passage bytes and bounded adjacent
+context from source files. The index remains a map to source text,
+rather than a second copy of every file.
 
-### Tantivy
+### Lists and Counters
 
-Tantivy is a search library written in Rust, widely used, which keeps
-an inverted index: for each word, the passages holding it and how often,
-in a folder of files (`index.sqlite.words`, `src/index/words.rs`). It's
-memory's because SQLite's full-text search scores every passage holding
-a word before it can rank one, so a common word's search grew with the
-corpus, while Tantivy finds the best with block-max pruning, as [Why
-Tantivy for Search by Words?](decisions.md#why-tantivy-for-search-by-words)
-measures.
-
-### Index Entries
-
-Each passage is one entry, named by its ID and its document's, with its
-words and no text, and each document's title is another, with the
-title's words. Text is split at what isn't a letter or a digit,
-lowercased, its accents dropped, and each word stemmed as English, so
-"Planting" finds "plant".
-
-### Block-Max Pruning
-
-A word's passages are kept in blocks of 128, each with the best score a
-passage in it can reach. A search keeps the best 50 documents so far,
-and Tantivy skips every block that can't beat the last of them, unread.
-So a common word's search scores about as many passages at ten times
-the corpus (`a_common_words_search_reads_a_bounded_number_of_postings`).
-
-### Every Word First
-
-Passages holding every word of the query rank first, found by walking
-the words' blocks together. When fewer than 50 documents hold every
-word, passages holding any of the rarer words follow, ranked after them.
-A word in more than a tenth of the passages (`rank-common`) is left out
-of those when the query has rarer ones, so two common words never rank
-every passage that holds either
-(`every_word_first_then_the_rarer_words`).
-
-### How a Passage Is Weighed
-
-Tantivy weighs a passage by BM25, the measure search engines rank by:
-each word counts by how rare it is among all passages, a word it holds
-more often counts more, up to a point, and a shorter passage counts more
-beside the average. A word in the document's title adds its rarity once
-more, times `rank-title` in `src/limits.toml`, and a document only its
-title matches ranks with the passages holding any word, from its first
-passage.
-
-### Search Deadline
-
-A search stops ranking at its deadline (`[tool.memory] deadline`,
-Link's specification sets `"300ms"`), looking at the clock with the
-first passage it scores, every 256 after, and before each of Tantivy's
-segments past the first, and answers with the best of what it ranked,
-saying so (`stopped`,
-`a_search_past_its_deadline_answers_with_what_it_has`). What follows the
-ranking is a few rows a document shown, so the answer comes at the
-deadline. A copy of a document shown is left out by its passages'
-hashes, never by reading its text.
-
-### Pages
-
-A search's `next` names how far into what it ranked its last hit was,
-and the next page passes over those before it without reading them. A
-list's `next` names its last document by when it changed and its path,
-and the next page is read from the index's order there
-(`documents_changed`), never by counting past what came before.
-
-### Counters
-
-How many passages there are and how many are embedded are kept in the
-index as each passage is written, by triggers. A search's reply reads
-them, never counting rows (`the_status_is_read_without_counting_rows`).
+A list's continuation identifies the last document by change time
+and path. The next page reads from that indexed order rather than
+counting earlier rows. Passage and embedding counts are maintained
+as documents change, so status reads counters rather than counting
+the entire corpus.
 
 ## Indexer
 
@@ -219,7 +157,25 @@ What the service holds for one agent's index is its specification's
 `[tool.memory] memory` (Link's specification sets 512 MB), besides the
 pages of files it maps: the writer's connection caches half of it,
 Tantivy's writer buffers a quarter of words before it writes them as a
-segment, and each session's reader a sixteenth.
+segment, and each session's reader a sixteenth, the readers together no
+more than a quarter.
+
+### Closing an Unused Index
+
+An index is closed a minute after its last session ends, once nothing
+of it is left to index or embed, so agents used in turn don't hold
+memory together (`an_index_no_session_uses_is_closed`). What waits for a
+model that isn't answering doesn't keep it open. A bound agent's is
+written back first, and stays open when that fails. A session arriving
+meanwhile is served at once, and one arriving later opens it again.
+
+### One Budget for Every Open Index
+
+Indexes open at once share the largest of their budgets in equal parts,
+none more than its own, and each part grows again as another index closes
+(`open_indexes_share_one_budget`). Tantivy's writer needs 15 MB for each
+of its threads while it writes, so with many agents indexing at once the
+service may hold more than the budget until they're done.
 
 ## Crash and Rebuild
 
@@ -285,3 +241,12 @@ indexing the same way for a minute (`full-retry-secs` in
 it, not even [setting the words right](#setting-the-words-right) after
 a commit Tantivy lost, then tries again
 (`a_full_disk_pauses_without_setting_the_words_right`).
+
+## Measured Storage and Retrieval
+
+[Memory Benchmarks](../benchmarks.md) records the measured corpus,
+filesystem capacity, shared-index preparation, vector writes, retrieval
+quality, and latency. Source size and allocated file blocks are reported
+separately from the catalog, word index, and vector files. The adaptive
+test reserves free space, checks embedding coverage, and removes its
+temporary source and index tree.

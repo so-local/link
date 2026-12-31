@@ -1,8 +1,16 @@
 //! The way in: messages for the agent from others, taken as their proofs
 //! say, handed to the harness, and each answer delivered where it's owed.
 
+use super::outbox::Sends;
 use super::*;
+
+mod kept;
+mod sending;
+mod waiting;
+pub use kept::Kept;
 use link_format::WithinExt;
+pub(in crate::bridge) use waiting::{ASK_AGAIN, Failing, RETRY_FIRST, RETRY_MOST};
+use waiting::{Held, held};
 
 link_files::specification!(Owed, include_str!("way_in/owed.schema.toml"));
 
@@ -33,53 +41,36 @@ impl WayIn {
         if !from.starts_with("schedule:") {
             return Ok(());
         }
+        use link_connection_contract::AnswerTo;
         let mut owed = self.owed(thread);
-        if owed.from == from
-            && matches!(&owed.answer, link_connection_contract::AnswerTo::Connection(target) if connection_name(target) == connection_name(connection))
-        {
+        let there = match &owed.answer {
+            AnswerTo::Connection(target) => connection_name(target) == connection_name(connection),
+            // One of Link's own chats, which shows what's sent to the
+            // terminal.
+            AnswerTo::Chat if crate::chat::is_chat(thread) => {
+                connection_name(connection) == connection_name(crate::chat::CONNECTION)
+            }
+            _ => false,
+        };
+        if owed.from == from && there {
             owed.sent = true;
             self.owe(thread, &owed)?;
         }
         Ok(())
     }
 
-    /// Resolve a platform through its module's owner-recipient contract.
-    pub(crate) fn send_connection(&self, connection: &str, text: &str) -> anyhow::Result<()> {
-        if [crate::chat::TERMINAL, crate::chat::CONNECTION].contains(&connection) {
-            return self.held.keep(crate::chat::CONNECTION, text);
+    /// Reaches the harness as `plan` says now: whether that's another way
+    /// than before, as when it was started again, with a new key.
+    pub fn follow(&mut self, plan: &Plan) -> bool {
+        let same = self.endpoint.endpoint == plan.endpoint
+            && self.endpoint.proof == plan.proof
+            && self.endpoint.key == plan.key;
+        if !same {
+            self.endpoint.endpoint = plan.endpoint.clone();
+            self.endpoint.key = plan.key.duplicate();
+            self.endpoint.proof = plan.proof;
         }
-        let (program, request) = self
-            .connections
-            .get(connection)
-            .within("that connection is not connected")?;
-        let chats = super::asking::owner_chats(program, request)?;
-        anyhow::ensure!(
-            !chats.is_empty(),
-            "that connection has no owner's direct chat"
-        );
-        for chat in chats {
-            self.send_owner(&format!("{connection}:{chat}"), text)?;
-        }
-        Ok(())
-    }
-
-    /// Explicit owner messages must name a supported destination; unlike
-    /// turn completion, an unknown thread must never look delivered.
-    pub(crate) fn send_owner(&self, thread: &str, text: &str) -> anyhow::Result<()> {
-        let (connection, chat) = thread
-            .split_once(':')
-            .within("a connection thread is required")?;
-        anyhow::ensure!(!chat.is_empty(), "a connection chat is required");
-        anyhow::ensure!(
-            connection == crate::chat::CONNECTION || self.connections.contains_key(connection),
-            "the connection is not connected"
-        );
-        self.deliver(thread, text)
-    }
-
-    /// The agent it takes messages for.
-    pub(crate) fn agent(&self) -> &str {
-        &self.endpoint.agent
+        !same
     }
 
     pub fn new(agent: &Settings, plan: &Plan) -> Self {
@@ -94,7 +85,14 @@ impl WayIn {
         }
         // Its spec, read once: its terms, its scheduler's caps, and how
         // `lnk agent chat` shows a turn, the `link` connection's.
-        let spec = agent.spec().ok();
+        // One that can't be read is said, and its owner still answered.
+        let (spec, unread) = match agent.spec() {
+            Ok(spec) => (Some(spec), false),
+            Err(err) => {
+                link_format::daemon::warn!("no other agent's message is taken: its spec: {err:#}");
+                (None, true)
+            }
+        };
         let endpoint = link_connection_contract::Bridge {
             agent: agent.name.clone(),
             identity: agent.identity(),
@@ -104,18 +102,22 @@ impl WayIn {
             spec: spec
                 .as_ref()
                 .map(|spec| spec.connection(crate::chat::CONNECTION)),
+            account_url: agent.account_url(),
+            keyed: agent.keyed(),
             ..Default::default()
         };
-        let interactions = link_interactions::Store::machine().ok();
-        if let Some(store) = &interactions
-            && let Err(err) = store.register_agent_route(&agent.key(), &agent.name)
-        {
-            link_format::daemon::warn!("registering the owner's work route: {err:#}");
-        }
+        // Without them, said, it still answers its chats.
+        let presences = match link_interactions::presence::Presences::machine() {
+            Ok(presences) => Some(presences),
+            Err(err) => {
+                link_format::daemon::warn!("its owner's questions can't be asked: {err:#}");
+                None
+            }
+        };
         let scheduler = spec.as_ref().map(|spec| spec.spec.tool("scheduler"));
         Self {
             interaction_agent: agent.key(),
-            interactions,
+            presences,
             terms: link_connection_contract::Terms {
                 name: agent.name.clone(),
                 me: endpoint.identity(),
@@ -126,24 +128,41 @@ impl WayIn {
                     .unwrap_or_default(),
             },
             keys: Arc::new(link_sandbox_binding::Keyring::here()),
-            owed: settings::config_of(&agent.name).join("owed"),
+            owed: owing::dir(&agent.name),
+            recovers: plan.recover,
             endpoint,
             connections,
             teams: settings::teams_dir(),
             held: crate::chat::Held::of(&agent.name),
             received: settings::config_of(&agent.name).join("received"),
+            unheard: unheard::dir(&agent.name),
+            unread,
             per_day: scheduler.as_ref().and_then(|tool| tool.per_day),
             hops: scheduler.as_ref().and_then(|tool| tool.hops),
             chains: link_interactions::chains::Chains::machine().ok(),
             counting: Arc::new(std::sync::Mutex::new(())),
+            expected: Arc::default(),
         }
+    }
+
+    /// Refuses another agent's message while this one's spec, which caps
+    /// them, can't be read. Why is in this one's log alone: it quotes the
+    /// spec, which isn't the other agent's to see.
+    fn read(&self) -> anyhow::Result<()> {
+        if self.unread {
+            return Err(refused(anyhow::anyhow!(
+                "another agent's message isn't taken: its spec can't be read, and its log says why"
+            )));
+        }
+        Ok(())
     }
 
     /// Counts a message from teammate `sender` (its ID) toward today's,
     /// refused past the agent's own `per_day`: a teammate's messages,
     /// its answers to this one's included, are taken at most that many
     /// times a day, however many its own cap lets it send.
-    fn receive(&self, sender: &str) -> anyhow::Result<()> {
+    pub(super) fn receive(&self, sender: &str) -> anyhow::Result<()> {
+        self.read()?;
         self.count(sender, |received| {
             received
                 .receive(received.day, self.per_day, true)
@@ -157,7 +176,8 @@ impl WayIn {
     /// conversation only agents write in (`agent-<id>`, `team-<id>`) has
     /// no person to end its chain, so its own hops, checked as each
     /// message is sent, bound it alone.
-    fn chain(&self, firing: &link_connection_contract::Firing) -> anyhow::Result<()> {
+    pub(super) fn chain(&self, firing: &link_connection_contract::Firing) -> anyhow::Result<()> {
+        self.read()?;
         let hops = self
             .hops
             .within("its spec sets no [tool.scheduler] hops: another agent's message isn't taken")
@@ -275,28 +295,96 @@ impl WayIn {
             keys,
             limits,
             stop,
-            move |caller, firing: link_connection_contract::Firing| {
+            move |caller, handed: link_connection_contract::WayInAction| {
+                let firing = match handed {
+                    link_connection_contract::WayInAction::Firing(firing) => *firing,
+                    link_connection_contract::WayInAction::GivenUp(given) => {
+                        if caller != &way_in.terms.me {
+                            return Err(refused(anyhow::anyhow!(
+                                "only the agent's own runner gives up on its schedules"
+                            )));
+                        }
+                        way_in.given_up(&given)?;
+                        return Ok(link_connection_contract::Fired::default());
+                    }
+                };
                 way_in
                     .terms
                     .caller(caller, &firing, &way_in.teams())
                     .map_err(refused)?;
-                let answer = runtime.block_on(way_in.fire(firing))?;
-                Ok(link_connection_contract::Fired { answer })
+                let owners = caller.owner == way_in.terms.me.owner;
+                let another = caller.agent != way_in.terms.me.agent;
+                let firing = match another {
+                    false => firing,
+                    true => firing.of_another(owners),
+                };
+                let fired = runtime.block_on(way_in.fire(firing));
+                fired.map_err(|err| match another {
+                    true => way_in.told_teammate(err, owners),
+                    false => err,
+                })
             },
         )
     }
 
     /// Asks the harness `firing`, as from its sender, and sends the
     /// answer where it goes: a subagent's back to its parent's
-    /// conversation, as a message from it, one hop further.
+    /// conversation, as a message from it, one hop further. One the harness
+    /// took before is done where its answer waits to be sent. Else it may
+    /// have acted: refused for good, a schedule's said to the owner, and a
+    /// subagent's to its parent. A schedule nobody would hear is held.
     pub(crate) fn fire(
         &self,
         firing: link_connection_contract::Firing,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send + '_>>
-    {
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = anyhow::Result<link_connection_contract::Fired>>
+                + Send
+                + '_,
+        >,
+    > {
         Box::pin(async move {
-            let taken = self.take(firing).await?;
-            self.finish(taken).await
+            self.hold_unheard(&firing)?;
+            let (thread, from, answer, text, delivery) = (
+                firing.thread.clone(),
+                firing.from.clone(),
+                firing.answer.clone(),
+                firing.text.clone(),
+                firing.delivery.clone(),
+            );
+            match self.take(firing).await {
+                Ok(taken) => {
+                    let fired = self.finish(taken).await?;
+                    if fired.not_started.is_none() && from.starts_with("schedule:") {
+                        self.worked(&from);
+                    }
+                    Ok(fired)
+                }
+                Err(err) if err.is::<link_connection_contract::acp::Repeated>() => {
+                    if let Some(answer) = self.answer_waits(&thread, &from, delivery.as_ref())? {
+                        return Ok(link_connection_contract::Fired {
+                            answer,
+                            ..Default::default()
+                        });
+                    }
+                    // Not said, it's tried again, and said then.
+                    if from.starts_with("schedule:") {
+                        let said = crate::constants::may_have_run("A schedule", &text);
+                        self.send_out(&thread, &answer, &said, &Sends::once())
+                            .within("telling the owner a schedule may have run")?;
+                        self.told_failed(&from)?;
+                    } else if from.starts_with("task:") {
+                        let said = crate::constants::may_have_run("This subagent", &text);
+                        let owed = self.owed(&thread);
+                        self.answer_kept(&thread, &owed, &said, &[], None, None)
+                            .await
+                            .within("telling its parent a subagent may have run")?;
+                    }
+                    self.paid(&thread, &from, &answer);
+                    Err(refused(err))
+                }
+                Err(err) => Err(err),
+            }
         })
     }
 
@@ -310,6 +398,7 @@ impl WayIn {
         // On the way in's terms: a stranger's on its own conversation
         // with the strangers' tools, a teammate's from a teammate.
         let firing = self.terms.firing(firing, &self.teams()).map_err(refused)?;
+        let firing = firing.numbered(&self.endpoint);
         // Another agent's message counts toward the day's as it's taken,
         // and not if the harness never took it.
         // And toward its conversation's chain since a person last spoke,
@@ -327,15 +416,32 @@ impl WayIn {
         };
         let thread = firing.thread.clone();
         match (self.hand(firing).await, teammate) {
-            (Err(e), Some(sender)) => {
-                self.unchain(&thread);
-                Err(match self.unreceive(&sender) {
-                    Ok(()) => e,
-                    Err(back) => e.context(format!("and its count wasn't given back: {back:#}")),
-                })
-            }
-            (taken, _) => taken,
+            (Err(e), Some(sender)) => Err(match self.uncount(&thread, &sender) {
+                Ok(()) => e,
+                Err(back) => e.context(format!("and its count wasn't given back: {back:#}")),
+            }),
+            (taken, counted) => taken.map(|taken| Taken { counted, ..taken }),
         }
+    }
+
+    /// Gives back what a message from teammate `sender` counted in
+    /// `thread`, which started nothing.
+    fn uncount(&self, thread: &str, sender: &str) -> anyhow::Result<()> {
+        self.unchain(thread);
+        self.unreceive(sender)
+    }
+
+    /// Whether anyone but the owner writes in `thread`, as the connection
+    /// that carries it knows ([`link_connection_contract::Bridge::shares`]).
+    fn shares(&self, thread: &str) -> bool {
+        self.carrying(thread).shares(thread)
+    }
+
+    /// The connection's bridge that carries `thread`, else the harness's.
+    pub(super) fn carrying(&self, thread: &str) -> &link_connection_contract::Bridge {
+        link_connection_contract::connection_of(thread)
+            .and_then(|connection| self.connections.get(connection))
+            .map_or(&self.endpoint, |(_, bridge)| bridge)
     }
 
     /// Hands the harness `firing`, checked, and owes its answer where it
@@ -346,13 +452,20 @@ impl WayIn {
         // subagent's conversation answers where it was first asked
         // from, as itself, whoever writes to it since.
         let owed = match self.owed_path(&firing.thread).exists() && is_subagents(&firing.thread) {
-            true => self.owed(&firing.thread),
+            true => {
+                let owed = self.owed(&firing.thread);
+                Owed {
+                    number: owed.number.max(Some(firing.number)),
+                    ..owed
+                }
+            }
             false => Owed {
                 from: firing.from.clone(),
                 hops: firing.hops,
                 answer: firing.answer.clone(),
                 standing: firing.standing,
                 sent: false,
+                number: Some(firing.number),
             },
         };
         self.owe(&firing.thread, &owed)?;
@@ -362,58 +475,123 @@ impl WayIn {
             Some(("agent", sender)) => self.terms.teammate_name(sender, &self.teams()),
             _ => None,
         };
-        let accepted =
-            link_connection_contract::ask_occurrence(&self.endpoint, &firing, name.as_deref())
-                .await?;
+        let shared = firing.shared(|thread| self.shares(thread));
+        let reply = self.expected.reply(&firing.thread);
+        let accepted = link_connection_contract::ask_occurrence(
+            &self.endpoint,
+            &firing,
+            name.as_deref(),
+            shared,
+        )
+        .await?;
         Ok(Taken {
             thread: firing.thread,
             owed,
+            counted: None,
             accepted,
+            delivery: firing.delivery,
+            _reply: reply,
         })
+    }
+
+    /// `taken`, unless its harness said at once that it starts nothing now
+    /// and doesn't keep the message: its sender hands it over again.
+    pub(crate) fn unless_refused(&self, taken: Taken) -> anyhow::Result<Taken> {
+        let Some(why) = taken.accepted.not_started().filter(|why| why.again()) else {
+            return Ok(taken);
+        };
+        if let Some(sender) = &taken.counted {
+            self.uncount(&taken.thread, sender)?;
+        }
+        self.paid(&taken.thread, &taken.owed.from, &taken.owed.answer);
+        anyhow::bail!("its conversation takes nothing now ({why:?}): hand it over again later")
     }
 
     /// Reads the answer of a message the harness took and sends it where
     /// it goes; joined to a turn already running, its answer goes where
-    /// that turn's goes.
+    /// that turn's goes. Done once the answer is kept: where its chat can't
+    /// be reached, it waits there and is sent later.
     pub(crate) fn finish(
         &self,
         taken: Taken,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = anyhow::Result<String>> + Send + '_>>
-    {
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<Output = anyhow::Result<link_connection_contract::Fired>>
+                + Send
+                + '_,
+        >,
+    > {
         Box::pin(async move {
-            use link_connection_contract::Asked;
+            use link_connection_contract::acp::NotStarted;
+            use link_connection_contract::{AnswerTo, Asked, Fired};
             let (progress, _) =
                 tokio::sync::watch::channel(link_connection_contract::Progress::default());
             let Taken {
                 thread,
                 owed,
+                counted,
                 accepted,
+                delivery,
+                _reply,
             } = taken;
-            let (answered, receipt) = accepted.answer_received(&progress).await?;
-            let Asked::Answer(answer) = answered else {
-                self.paid(&thread);
-                return Ok(String::new());
+            let received = accepted.answer_received(&progress).await?;
+            if let Some(why) = received.not_started {
+                if let Some(sender) = &counted {
+                    self.uncount(&thread, sender)?;
+                }
+                self.tell_late(&thread, &owed);
+                // Its harness answers one it keeps where it's owed.
+                if !matches!(why, NotStarted::Kept(_) | NotStarted::Unsettled) {
+                    self.paid(&thread, &owed.from, &owed.answer);
+                }
+                return Ok(Fired {
+                    not_started: Some(why),
+                    ..Fired::default()
+                });
+            }
+            let answer = match &received.asked {
+                Asked::Answer(answer) => answer.clone(),
+                // Its chat is shown it already, as another message's.
+                Asked::Along(answer) if owed.answer != AnswerTo::Chat => answer.clone(),
+                Asked::Along(_) | Asked::Steered => {
+                    self.paid(&thread, &owed.from, &owed.answer);
+                    return Ok(Fired {
+                        repeated: received.repeated,
+                        ..Fired::default()
+                    });
+                }
             };
-            anyhow::ensure!(
-                !self.completion_fenced(&thread)?,
-                "the result is retained while this work is fenced"
-            );
-            self.answer_received(&thread, &owed, &answer, receipt.as_deref())
+            // One place is told an answer once: its chat, none that it's
+            // shown as another message's.
+            let to_chat = received.own.as_deref().unwrap_or(&answer);
+            let text = match owed.answer {
+                AnswerTo::Chat => to_chat,
+                _ => &answer,
+            };
+            let beside = received.for_chat.then_some(to_chat);
+            let (receipts, delivery) = (&received.receipts, delivery.as_ref());
+            self.answer_kept(&thread, &owed, text, receipts, beside, delivery)
                 .await?;
-            Ok(answer)
+            Ok(Fired {
+                answer,
+                stopped: received.stopped,
+                ..Fired::default()
+            })
         })
     }
 
     /// Sends `answer`, of conversation `thread`, where `owed` says: the
     /// chat it is, another conversation (a subagent's parent, as a
     /// message from it, one hop further, its answer going where that one's
-    /// goes), or nowhere; then it's no longer owed.
+    /// goes), or nowhere, on from how far `sends` got; then it's no longer
+    /// owed.
     pub(super) async fn send_answer(
         &self,
         thread: &str,
         owed: &Owed,
         answer: &str,
         delivery: &link_connection_contract::TransportEventId,
+        sends: &Sends<'_>,
     ) -> anyhow::Result<Option<Taken>> {
         use link_connection_contract::{AnswerTo, Firing};
         let mut continuation = None;
@@ -423,10 +601,6 @@ impl WayIn {
         };
         if !answer.trim().is_empty() && !already_sent {
             match &owed.answer {
-                AnswerTo::Nowhere => {}
-                AnswerTo::Chat => self.deliver(thread, answer)?,
-                AnswerTo::OwnerThread(destination) => self.send_owner(destination, answer)?,
-                AnswerTo::Connection(connection) => self.send_connection(connection, answer)?,
                 AnswerTo::Thread(parent) => {
                     let taken = self
                         .take(Firing {
@@ -441,37 +615,25 @@ impl WayIn {
                             // The parent keeps its own.
                             tools: None,
                             model: None,
-                            // A subagent's answer stands as it did.
+                            // A subagent's answer stands as it did, and
+                            // is as old as what it was asked.
                             standing: owed.standing,
+                            number: owed.number.unwrap_or_default(),
+                            made: None,
                         })
-                        .await?;
-                    continuation = Some(taken);
+                        .await;
+                    continuation = match taken {
+                        Ok(taken) => Some(self.unless_refused(taken)?),
+                        // Its parent has it already.
+                        Err(err) if err.is::<link_connection_contract::acp::Repeated>() => None,
+                        Err(err) => return Err(err),
+                    };
                 }
+                to => self.send_out(thread, to, answer, sends)?,
             }
         }
-        self.paid(thread);
+        self.paid(thread, &owed.from, &owed.answer);
         Ok(continuation)
-    }
-
-    pub(super) fn completion_fenced(&self, thread: &str) -> anyhow::Result<bool> {
-        use link_interactions::control::{Execution, Lifecycle};
-        let Some(store) = &self.interactions else {
-            return Ok(false);
-        };
-        Ok(store
-            .work_status(&self.interaction_agent, thread)?
-            .is_some_and(|state| {
-                state.lifecycle != Lifecycle::Open
-                    || !state.pause_reasons.is_empty()
-                    || !state.in_flight_effects.is_empty()
-                    || matches!(
-                        state.observed,
-                        Execution::Pausing
-                            | Execution::Stopping
-                            | Execution::Stopped
-                            | Execution::Unknown
-                    )
-            }))
     }
 
     /// Asks the harness for the answers of turns it finished after a
@@ -529,6 +691,8 @@ impl WayIn {
     /// [`Self::recover`], or, for a chat on `link` thread `mine`, that
     /// thread's answers owed to its chat alone, in order, for the chat to
     /// show, but for those kept as `except` says (ids it knew of before).
+    /// Its harness keeps each until the chat says it has it
+    /// ([`Self::handed_over`]).
     /// The bridge leaves a `link` thread's chat answer its harness keeps
     /// with it, for the next chat on that thread; one it doesn't keep is
     /// held ([`crate::chat::Held`]).
@@ -536,25 +700,75 @@ impl WayIn {
         &self,
         mine: Option<&str>,
         except: &[String],
-    ) -> anyhow::Result<Vec<String>> {
+    ) -> anyhow::Result<Vec<Kept>> {
+        self.recover_beside(mine, except)
+            .await
+            .map(|(kept, _)| kept)
+    }
+
+    /// [`Self::recover_for`], with the conversations its harness runs a turn
+    /// in.
+    pub(crate) async fn recover_beside(
+        &self,
+        mine: Option<&str>,
+        except: &[String],
+    ) -> anyhow::Result<(Vec<Kept>, Vec<String>)> {
         use link_connection_contract::AnswerTo;
-        self.delete_selected_deliveries()?;
         self.retry_answers().await?;
-        let answers = link_connection_contract::recovered(&self.endpoint).await?;
+        let look = self.expected.look();
+        let link_connection_contract::acp::RecoveredAnswers { answers, running } =
+            link_connection_contract::recovered_beside(&self.endpoint).await?;
+        // One waiting to go is a retry's to send, as it was kept.
+        let waiting = match answers.is_empty() {
+            true => Default::default(),
+            false => self.waiting_receipts()?,
+        };
+        // Where each goes, read before any goes: the first of a schedule's
+        // to go forgets where that is.
+        let answers: Vec<_> = answers
+            .into_iter()
+            // So is one whose reply is waited for here that reply's.
+            .filter(|kept| {
+                kept.id
+                    .as_ref()
+                    .is_none_or(|id| !waiting.contains(id) && !look.saw(&kept.thread))
+            })
+            .map(|recovered| (self.owed_recovered(&recovered), recovered))
+            .collect();
         let (mut done, mut handed) = (Vec::new(), Vec::new());
-        for recovered in answers {
-            if self.completion_fenced(&recovered.thread)? {
+        let (mut kept, mut shown) = (Vec::new(), Vec::new());
+        for (owed, recovered) in answers {
+            let held = match self.goes(&recovered.thread, &owed) {
+                Ok(goes) => goes == work::Goes::Later,
+                Err(err) => {
+                    didnt_go(&recovered.thread, true, &err);
+                    true
+                }
+            };
+            // Its harness keeps it meanwhile.
+            if held && recovered.id.is_some() {
                 continue;
             }
-            let owed = self.owed(&recovered.thread);
-            let excepted = recovered.id.as_ref().is_some_and(|id| except.contains(id));
-            if mine == Some(recovered.thread.as_str()) && owed.answer == AnswerTo::Chat && !excepted
+            // Its chat is shown it, and that's where its own schedule
+            // answers. Where that isn't known any more, it's sent.
+            if recovered.along
+                && owed.answer == AnswerTo::Chat
+                && recovered.from.as_ref() == Some(&owed.from)
             {
-                self.paid(&recovered.thread);
-                if !recovered.text.trim().is_empty() {
-                    handed.push(recovered.text);
-                }
                 done.extend(recovered.id);
+                shown.push((recovered.thread, owed));
+                continue;
+            }
+            let excepted = recovered.id.as_ref().is_some_and(|id| except.contains(id));
+            // One handed over once is kept here while it's held.
+            let shows = mine == Some(recovered.thread.as_str()) && owed.answer == AnswerTo::Chat;
+            if shows && !excepted && !held {
+                handed.push(Kept {
+                    text: recovered.text,
+                    id: recovered.id,
+                    unread: recovered.unread,
+                    owed,
+                });
                 continue;
             }
             let left = match mine {
@@ -563,10 +777,11 @@ impl WayIn {
                 // for other chats. One handed over once (from a harness
                 // that keeps nothing) goes where it goes, or it's lost.
                 Some(_) => recovered.id.is_some(),
-                // A `link` thread's chat answer, kept for the next chat on
-                // it.
+                // A `link` thread's chat answer, or a webhook's, kept for
+                // the next chat on it.
                 None => {
-                    crate::chat::is_link(&recovered.thread)
+                    (crate::chat::is_chat(&recovered.thread)
+                        || crate::chat::is_webhooks(&recovered.thread))
                         && recovered.id.is_some()
                         && owed.answer == AnswerTo::Chat
                 }
@@ -574,28 +789,38 @@ impl WayIn {
             if left {
                 continue;
             }
-            match self
-                .answer_received(
-                    &recovered.thread,
-                    &owed,
-                    &recovered.text,
-                    recovered.id.as_deref(),
-                )
-                .await
-            {
-                Ok(()) => done.extend(recovered.id),
-                Err(err) => link_format::daemon::warn!(
-                    "an answer {} finished after a crash didn't go{}: {err:#}",
-                    link_format::clean(&recovered.thread),
-                    match recovered.id {
-                        Some(_) => ", kept for the next time",
-                        None => "",
-                    }
-                ),
+            let id: Vec<String> = recovered.id.into_iter().collect();
+            let beside = recovered.for_chat.then_some(recovered.text.as_str());
+            match self.keep_received(&recovered.thread, &owed, &recovered.text, &id, beside, None) {
+                Ok(answer) => kept.push((id, answer)),
+                Err(err) => didnt_go(&recovered.thread, !id.is_empty(), &err),
+            }
+        }
+        // Each is written down with where it goes before the first goes.
+        for (id, answer) in kept {
+            match self.send_pending(&answer).await {
+                Ok(()) => done.extend(id),
+                Err(err) => didnt_go(&answer.thread, true, &err),
             }
         }
         link_connection_contract::recovered_done(&self.endpoint, done).await?;
-        Ok(handed)
+        for (thread, owed) in shown {
+            self.paid(&thread, &owed.from, &owed.answer);
+        }
+        Ok((handed, running))
+    }
+
+    /// Lets go of the answers of `thread` its chat was `handed`: its
+    /// harness keeps none of them, and none is owed.
+    pub(crate) async fn handed_over(&self, thread: &str, handed: &[Kept]) -> anyhow::Result<()> {
+        let ids: Vec<String> = handed.iter().filter_map(|one| one.id.clone()).collect();
+        if !ids.is_empty() {
+            link_connection_contract::recovered_done(&self.endpoint, ids).await?;
+        }
+        for one in handed {
+            self.paid(thread, &one.owed.from, &one.owed.answer);
+        }
+        Ok(())
     }
 
     /// The ids of the answers in `thread` its harness keeps now, none
@@ -617,7 +842,13 @@ impl WayIn {
             .ok()
             .and_then(|bytes| link_files::saved::parse_json(&bytes).ok());
         // Not known: as no one, a stranger, the least.
-        kept.unwrap_or_else(|| Owed {
+        kept.unwrap_or_else(|| Self::owed_to_chat(thread))
+    }
+
+    /// Where an answer in conversation `thread` goes when no firing asked
+    /// it: its chat; a subagent's, nowhere.
+    pub(super) fn owed_to_chat(thread: &str) -> Owed {
+        Owed {
             from: String::new(),
             hops: 0,
             answer: match is_chat(thread) {
@@ -626,7 +857,23 @@ impl WayIn {
             },
             standing: link_connection_contract::access::Standing::Stranger,
             sent: false,
-        })
+            number: None,
+        }
+    }
+
+    /// Where a kept answer goes: as the firing it answers said, never as
+    /// one that came since. One that only a person's message asked goes to
+    /// their chat, whatever firing the conversation has now.
+    fn owed_recovered(&self, recovered: &link_connection_contract::Recovered) -> Owed {
+        let owed = self.owed(&recovered.thread);
+        let others = match &recovered.from {
+            Some(from) => *from != owed.from,
+            None => recovered.for_chat,
+        };
+        match others && !is_subagents(&recovered.thread) {
+            true => Self::owed_to_chat(&recovered.thread),
+            false => owed,
+        }
     }
 
     /// Where an answer in conversation `thread`, a message to it, goes: a
@@ -647,11 +894,22 @@ impl WayIn {
             .within(format!("writing {}", path.display()))
     }
 
-    /// Conversation `thread`'s answer went. A subagent's conversation
-    /// keeps where it answers, for its own subagents' answers.
-    pub(super) fn paid(&self, thread: &str) {
-        if !is_subagents(thread) {
-            let _ = std::fs::remove_file(self.owed_path(thread));
+    /// Conversation `thread`'s answer to `from`, owed to `answer`, went:
+    /// forgotten, unless a firing since put its own there. A subagent's
+    /// conversation keeps where it answers, for its own subagents' answers.
+    pub(super) fn paid(
+        &self,
+        thread: &str,
+        from: &str,
+        answer: &link_connection_contract::AnswerTo,
+    ) {
+        let now = self.owed(thread);
+        let its = now.from == from && now.answer == *answer;
+        if its && !is_subagents(thread) {
+            link_format::aside_unless_missing(
+                AsRef::<std::path::Path>::as_ref(&self.owed_path(thread)),
+                std::fs::remove_file(self.owed_path(thread)),
+            );
         }
     }
 
@@ -660,52 +918,18 @@ impl WayIn {
         let hex: String = thread.bytes().map(|b| format!("{b:02x}")).collect();
         self.owed.join(format!("{hex}.json"))
     }
+}
 
-    /// Sends `text` to the chat `thread` is (`telegram:42`), through its
-    /// connection's module (`lnk-<connection> send`); held for the next chat on
-    /// it, for a `link` thread; nothing for a conversation that isn't a
-    /// carried connection's (a subagent's).
-    pub(super) fn deliver(&self, thread: &str, text: &str) -> anyhow::Result<()> {
-        self.deliver_receipt(thread, text).map(drop)
-    }
-
-    pub(super) fn deliver_receipt(&self, thread: &str, text: &str) -> anyhow::Result<Vec<String>> {
-        let Some((connection, chat)) = thread.split_once(':') else {
-            return Ok(Vec::new());
-        };
-        if connection == crate::chat::CONNECTION {
-            self.held.keep(thread, text)?;
-            return Ok(Vec::new());
+/// Says that an answer kept in `thread` didn't go, and whether it's `kept`.
+fn didnt_go(thread: &str, kept: bool, err: &anyhow::Error) {
+    link_format::daemon::warn!(
+        "an answer {} finished after a crash didn't go{}: {err:#}",
+        link_format::clean(thread),
+        match kept {
+            true => ", kept for the next time",
+            false => "",
         }
-        let Some((program, request)) = self.connections.get(connection) else {
-            return Ok(Vec::new());
-        };
-        let sending = link_connection_contract::Sending {
-            bridge: request.duplicate(),
-            chat: chat.to_string(),
-            text: text.to_string(),
-        };
-        let mut child = link_secretive::process::ours(program)
-            .arg("send")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .within(format!("running {} send", program.display()))?;
-        let mut stdin = child.stdin.take().within("no stdin")?;
-        stdin.write_all(link_connection_contract::stated(&sending)?.as_bytes())?;
-        drop(stdin);
-        let output = child.wait_with_output()?;
-        anyhow::ensure!(
-            output.status.success(),
-            "lnk-{connection} send: {}",
-            link_format::clean(String::from_utf8_lossy(&output.stderr).trim())
-        );
-        let receipt: link_connection_contract::SentMessages =
-            serde_json::from_slice(&output.stdout)
-                .within("connection did not return its delivery receipt")?;
-        Ok(receipt.messages)
-    }
+    );
 }
 
 /// Whether `thread` is a subagent's conversation (`task-<id>`).
@@ -720,90 +944,50 @@ fn is_chat(thread: &str) -> bool {
     thread.contains(':')
 }
 
+impl WayIn {
+    /// `err`, which failed a teammate's message, as that teammate is told:
+    /// why, in Link's words, where one owner has both (`owners`), and else
+    /// only that this agent can't answer. What its harness said is for its
+    /// log: it may quote a provider.
+    pub(super) fn told_teammate(&self, err: anyhow::Error, owners: bool) -> anyhow::Error {
+        use link_connection_contract::acp::Answered;
+        use link_sandbox_binding::{Failure, Why};
+        let Some(answered) = err.downcast_ref::<Answered>() else {
+            return err;
+        };
+        link_format::daemon::warn!("a teammate's message wasn't answered: {}", answered.why);
+        let now = std::time::SystemTime::now();
+        let why = match (&answered.failed, owners) {
+            (Some(failed), true) => failed.refusal.owner("its provider's", now),
+            (Some(failed), false) => failed.refusal.others(now),
+            (None, true) => format!(
+                "its harness stopped or failed first, and lnk agent log show --agent {} shows why",
+                self.terms.name
+            ),
+            (None, false) => {
+                "its harness stopped or failed first, and only its owner can see why".into()
+            }
+        };
+        // Its commands act on this agent, never the asker's.
+        let why = match owners && why.contains("lnk agent") && !why.contains("--agent") {
+            true => format!("{why} (each with --agent {})", self.terms.name),
+            false => why,
+        };
+        // One that waits for its owner to act is told now, never tried again.
+        use link_model_contract::chat::Failure::{DataRule, ModelGone, NoCredit, Unauthorized};
+        let kind = answered.failed.as_ref().map(|failed| failed.refusal.kind);
+        let how = match kind {
+            Some(Unauthorized | NoCredit | ModelGone | DataRule) => Why::Refused,
+            _ => Why::Failed,
+        };
+        Failure::new(how, why).into()
+    }
+}
+
 /// `err` as a refusal ([`link_sandbox_binding::Why::Refused`]): the way in
 /// read the message and won't take it, by its terms or a cap, so trying it
 /// again changes nothing, and its sender says so rather than retrying.
-fn refused(err: anyhow::Error) -> anyhow::Error {
+pub(super) fn refused(err: anyhow::Error) -> anyhow::Error {
     link_sandbox_binding::Failure::new(link_sandbox_binding::Why::Refused, format!("{err:#}"))
         .into()
-}
-
-/// The first and longest wait before asking a harness that didn't answer
-/// again.
-pub(super) const RETRY_FIRST: Duration = Duration::from_secs(2);
-
-/// How long a harness may not answer before the bridge says so: a
-/// harness starting (Link Harness in a second, DeepSeek's in several)
-/// isn't an error, and a first start would otherwise print one.
-const QUIET: Duration = Duration::from_secs(30);
-
-/// Since when asking the harness has failed, without an answer between.
-#[derive(Default)]
-pub(super) struct Failing {
-    since: Option<Instant>,
-}
-
-impl Failing {
-    /// Another failure at `now`: how long it has failed, if that's long
-    /// enough ([`QUIET`]) to say.
-    pub(super) fn failed(&mut self, now: Instant) -> Option<Duration> {
-        let since = *self.since.get_or_insert(now);
-        let for_ = now.saturating_duration_since(since);
-        (for_ >= QUIET).then_some(for_)
-    }
-}
-pub(super) const RETRY_MOST: Duration = Duration::from_secs(60);
-
-/// How long a connection to a harness is held before it's asked again
-/// for what it finished that nobody took.
-const ASK_AGAIN: Duration = Duration::from_secs(30);
-
-/// What came of holding a connection to a harness.
-enum Held {
-    /// Nothing answers: it's down, or starting.
-    Down,
-    /// It answered, then ended the connection.
-    Ended,
-    /// It answered, and still held it after the while given.
-    Up,
-}
-
-/// A connection to the harness on `port`, held until it ends it, it
-/// stops, or `within` has passed.
-fn held(port: u16, within: Duration) -> Held {
-    use std::io::Read;
-    let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) else {
-        return Held::Down;
-    };
-    let host = format!("HEAD / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-    if stream.write_all(host.as_bytes()).is_err() {
-        return Held::Down;
-    }
-    let mut buffer = [0u8; 1024];
-    // Its answer, then whatever ends: nothing, unless it's a harness.
-    match stream.read(&mut buffer) {
-        Ok(0) | Err(_) => Held::Down,
-        Ok(_) => {
-            let until = Instant::now() + within;
-            loop {
-                let left = until.saturating_duration_since(Instant::now());
-                if left.is_zero() || stream.set_read_timeout(Some(left)).is_err() {
-                    return Held::Up;
-                }
-                match stream.read(&mut buffer) {
-                    Ok(n) if n > 0 => {}
-                    Ok(_) => return Held::Ended,
-                    Err(err)
-                        if matches!(
-                            err.kind(),
-                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                        ) =>
-                    {
-                        return Held::Up;
-                    }
-                    Err(_) => return Held::Ended,
-                }
-            }
-        }
-    }
 }

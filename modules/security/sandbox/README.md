@@ -11,17 +11,16 @@ proxy are libraries beside it.
 
 ### Pages
 
-- [Sandbox](docs/tooling/sandbox/README.md): The sandbox runs any program so that it changes only the folders you give it, reaches only what you allow, and never reads Local Link's settings
-  - [Sandbox Guide](docs/tooling/sandbox/guide.md): Run any program so it changes only the folders you give it, reaches only what you allow, and never reads Link's settings
-  - [Choose What the Sandbox Can Reach](docs/tooling/sandbox/reach.md): The programs a sandboxed program runs, the hosts, machines and models it reaches, the tools it calls and the pages it opens, each a flag of `lnk sandbox run` and a key of a specification
+- [Sandbox](docs/tooling/sandbox/README.md): The sandbox runs any program with only the access you give
+  - [Sandbox Access](docs/tooling/sandbox/reach.md): Choose what a sandboxed program can run, reach, and call
   - [Tools and Asking](docs/tooling/sandbox/tools/README.md): Tools run outside every sandbox, and the sandbox asks you before a tool's call or a page goes through
-  - [Files](docs/tooling/sandbox/files.md): The files `lnk sandbox` keeps, and what each one holds
+  - [Sandbox Files](docs/tooling/sandbox/files.md): The files `lnk sandbox` keeps, and what each one holds
 - [Sandbox Specification Guide](docs/config/specs/guides/sandbox.md): How Link reads a sandbox specification: what each section opens and refuses, how one OS's table and field flags change it, and what a file may never grant
 
 ### References
 
 - [Sandbox Specification](docs/config/specs/sandbox.md): A sandbox, written down: each section one grant, and everything it leaves out closed
-- [Sandbox Commands](docs/more/reference/modules/security/sandbox.md): Every command the `sandbox` module offers, from its declarations, in order of the resource each acts on
+- [Sandbox Commands](docs/more/reference/modules/security/sandbox.md): Look up what each command does and the flags it takes
 
 ### Packages
 

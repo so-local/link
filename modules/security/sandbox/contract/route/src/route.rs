@@ -35,7 +35,7 @@ pub mod pool;
 pub mod resolve;
 pub mod tls;
 
-pub use placeholders::{PLACEHOLDER, Placeholders, check_placeholder};
+pub use placeholders::{MadeFor, PLACEHOLDER, Placeholders, check_placeholder};
 
 /// A way out a proxy mounts, as its caller binds it: where, which
 /// bridge serves it, and what that bridge is given for each call.
@@ -151,6 +151,13 @@ impl Bridge {
             socket,
         }
     }
+
+    /// The settings folder [`Bridge::at`] starts it with: none where
+    /// nothing starts it.
+    pub fn settings(&self) -> Option<&Path> {
+        let at = self.start.iter().position(|arg| arg == "--settings")?;
+        self.start.get(at + 1).map(Path::new)
+    }
 }
 
 impl Route {
@@ -242,10 +249,37 @@ impl Route {
 }
 
 /// What a route's bridge is given ([`Route::given`], [`Call::given`]),
-/// read as its own type `T`.
+/// read as its own type `T`: one it can't read is refused by where, never
+/// by the parser's words, which quote what was there, and that may be a
+/// secret.
 pub fn given<T: serde::de::DeserializeOwned>(given: &link_secretive::Secret) -> anyhow::Result<T> {
-    serde_json::from_str(given.expose())
-        .map_err(|err| anyhow::anyhow!("reading the route's given: {err}"))
+    serde_json::from_str(given.expose()).map_err(|err| {
+        anyhow::anyhow!(
+            "what the route was given isn't its kind's, at line {}, column {}",
+            err.line(),
+            err.column()
+        )
+    })
+}
+
+/// Where a person's own run's binding names it: `run-<name>`, never an
+/// agent's ID, which is lowercase letters and digits alone.
+pub const RUN_PREFIX: &str = "run-";
+
+/// The name a call of `caller`, the ID it proves, from `sandbox`, asks by:
+/// a run's own, since two of one specification share a wire and its name.
+pub fn asks_as<'a>(caller: &'a str, sandbox: &'a str) -> &'a str {
+    caller.strip_prefix(RUN_PREFIX).unwrap_or(sandbox)
+}
+
+/// What makes the routes of `agent` again, the ID its calls prove, for the
+/// refusal of a route that another version of Link made: an agent keeps
+/// those it started with while an upgrade replaces their bridge.
+pub fn made_again(agent: &str) -> String {
+    match agent.starts_with(RUN_PREFIX) {
+        true => "run its command again to make its routes again".into(),
+        false => format!("run lnk agent restart --agent agent:{agent} to make its routes again"),
+    }
 }
 
 /// An error unless `routes` can be mounted together: each one that can,
@@ -299,6 +333,15 @@ pub struct Call {
     /// callback); none where the sandbox shares this machine's loopback.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inbound: Option<Inbound>,
+}
+
+impl Call {
+    /// What its route's bridge is given ([`given`]), for the call of
+    /// `agent`, its caller's ID: one it can't read says what makes it
+    /// again ([`made_again`]).
+    pub fn read_given<T: serde::de::DeserializeOwned>(&self, agent: &str) -> anyhow::Result<T> {
+        given(&self.given).map_err(|err| anyhow::anyhow!("{err:#}: {}", made_again(agent)))
+    }
 }
 
 /// What a call is to.
@@ -525,5 +568,36 @@ impl Hangup for Unsaid<tokio::io::DuplexStream> {
 impl Hangup for Unsaid<tokio::net::TcpStream> {
     fn hangup_socket(&self) -> Option<std::os::fd::RawFd> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What a route was given may hold a secret: one that can't be read is
+    /// refused by where, and never by what was there, whichever way it's
+    /// wrong.
+    #[test]
+    fn a_given_that_cant_be_read_is_never_quoted() {
+        #[derive(Debug, Deserialize)]
+        #[serde(deny_unknown_fields)]
+        #[expect(dead_code, reason = "read, never used")]
+        struct Given {
+            kept: BTreeMap<String, String>,
+            way: Outcome,
+        }
+        for wrong in [
+            r#"{"kept": "sk-live-made-up"}"#,
+            r#"{"kept": {}, "way": "sk-live-made-up"}"#,
+            r#"{"sk-live-made-up": 1}"#,
+            r#""sk-live-made-up""#,
+            r#"{"kept": sk-live-made-up"#,
+        ] {
+            let refused = given::<Given>(&wrong.to_string().into()).unwrap_err();
+            let said = format!("{refused:#} {refused:?}");
+            assert!(!said.contains("sk-live-made-up"), "{said}");
+            assert!(said.contains("line 1, column "), "{said}");
+        }
     }
 }

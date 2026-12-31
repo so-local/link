@@ -28,12 +28,25 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, ensure};
 
 use crate::cli::{Aws, both};
-use link_cloud_contract::{Found, MachineSize, Spec};
-use link_format::{Report, aside, sentence};
+use link_cloud_contract::{Found, MachineSize, MachineState, Spec};
+use link_format::{Note, Report, Value, aside, sentence};
 
 /// What a refused GPU or spot box most often needs.
 const QUOTA: &str = "AWS gives a new account no GPUs, and few spot machines, until you \
                      ask it to raise the account's quota: in its console's Service Quotas (EC2).";
+/// AWS's errors for its own failing or for how often it was asked, never
+/// for what: its CLI tries again on each, so an earlier try may have
+/// made the machine.
+const UNSURE: [&str; 8] = [
+    "InternalError",
+    "InternalFailure",
+    "RequestLimitExceeded",
+    "RequestTimeout",
+    "ServiceUnavailable",
+    "Throttling",
+    "ThrottlingException",
+    "Unavailable",
+];
 /// How many regions [`Aws::list`] asks at once.
 const LIST_AT_ONCE: usize = 8;
 /// How often a wait asks AWS for an instance's state again (the CLI's
@@ -41,6 +54,18 @@ const LIST_AT_ONCE: usize = 8;
 /// CLI's.
 const POLL: Duration = Duration::from_secs(3);
 const WAIT: Duration = Duration::from_secs(600);
+
+/// An instance's state, as [`Aws::state_and_why`] says it.
+pub struct State {
+    pub name: MachineState,
+    /// Whether AWS stopped it taking a spot machine back, when it says.
+    pub stopped_by_aws: Option<bool>,
+    /// The number of the AWS account that answered, when it says.
+    pub account: Option<String>,
+    /// Whether it can be stopped: AWS only ends a one-time spot machine,
+    /// which is what a spot box with a deadline is ([`spot_options`]).
+    pub stops: bool,
+}
 
 impl Aws {
     /// The image a box of `spec` starts from (the account's `image` if
@@ -80,6 +105,23 @@ impl Aws {
     /// Makes a box from `spec`, its disk from the account's `image` if
     /// one is given, else from its OS's.
     pub fn launch(&self, spec: &Spec, image: Option<&str>) -> anyhow::Result<String> {
+        // One that failed before AWS was asked, or that AWS refused, made
+        // nothing: marked, so no one looks for a machine.
+        let asked = std::cell::Cell::new(false);
+        self.launched(spec, image, &asked)
+            .map_err(|err| match asked.get() {
+                true => err,
+                false => link_format::refused(err),
+            })
+    }
+
+    /// [`Aws::launch`]; `asked` once AWS may have made a machine.
+    fn launched(
+        &self,
+        spec: &Spec,
+        image: Option<&str>,
+        asked: &std::cell::Cell<bool>,
+    ) -> anyhow::Result<String> {
         // Its image, key pair and security group don't need each other:
         // asked (and made where missing) side by side, once the spec is
         // one AWS can make.
@@ -137,8 +179,6 @@ impl Aws {
             &image,
             "--instance-type",
             &spec.size,
-            "--security-group-ids",
-            &group,
             "--user-data",
             &user_data,
             // Instance metadata only with a session token (IMDSv2).
@@ -151,11 +191,6 @@ impl Aws {
             "--count",
             "1",
         ];
-        if spec.attach().network.is_some()
-            && let Some(at) = args.iter().position(|a| *a == "--security-group-ids")
-        {
-            args.drain(at..at + 2);
-        }
         args.extend(attached.iter().map(String::as_str));
         if let Some(key) = &key {
             args.extend(["--key-name", key]);
@@ -163,22 +198,52 @@ impl Aws {
         if spec.deadline.is_some() {
             args.extend(["--instance-initiated-shutdown-behavior", "terminate"]);
         }
-        let spot = spot_options();
+        let spot = spot_options(spec.deadline.is_some());
         if spec.spot {
             args.extend(["--instance-market-options", &spot]);
         }
-        let launched = self
-            .cli
-            .json(&args)
-            .map_err(|err| match spec.gpus > 0 || spec.spot {
+        let before = std::time::SystemTime::now();
+        asked.set(true);
+        // Its group, where it joins no network of yours. The last box's
+        // cleanup, here or on another computer, may delete it before the box
+        // is in it: AWS makes no machine then, and another group is used.
+        let mut group = group;
+        let mut tries = groups::TRIES;
+        let launched = loop {
+            let mut args = args.clone();
+            if spec.attach().network.is_none() {
+                args.extend(["--security-group-ids", &group]);
+            }
+            match self.cli.json(&args) {
+                Err(err)
+                    if spec.attach().network.is_none()
+                        && tries > 1
+                        && groups::deleted_meanwhile(&err) =>
+                {
+                    asked.set(false);
+                    group = self.security_group(spec.tunnel())?;
+                    asked.set(true);
+                    tries -= 1;
+                }
+                launched => break launched,
+            }
+        }
+        .map_err(|err| {
+            asked.set(!refused(&format!("{err:#}")));
+            match spec.gpus > 0 || spec.spot {
                 true => anyhow::anyhow!("{err:#}\n\n{QUOTA}"),
                 false => err,
-            })?;
+            }
+        })?;
+        if spec.deadline.is_some() {
+            let said = launched["Instances"][0]["LaunchTime"].as_str();
+            link_cloud_contract::clock::check(said, before);
+        }
         let id = launched["Instances"][0]["InstanceId"]
             .as_str()
             .within("AWS didn't say which instance it made")?;
         if let Err(err) = self.attach_existing(id, spec.attach()) {
-            let cleanup = self.remove(id);
+            let cleanup = self.remove(id, &spec.tags);
             return Err(err.context(format!(
                 "attaching resources to {id}; VM rollback: {cleanup:?}"
             )));
@@ -215,7 +280,7 @@ impl Aws {
         loop {
             let instance = match self.describe(id) {
                 Ok(instance) => instance,
-                Err(err) if err.to_string().contains("InvalidInstanceID.NotFound") => {
+                Err(err) if format!("{err:#}").contains("InvalidInstanceID.NotFound") => {
                     serde_json::Value::Null
                 }
                 Err(err) => return Err(err),
@@ -241,10 +306,23 @@ impl Aws {
     }
 
     fn describe(&self, id: &str) -> anyhow::Result<serde_json::Value> {
+        Ok(self.reservation(id)?["Instances"][0].clone())
+    }
+
+    /// The reservation instance `id` is in, which names its AWS account.
+    fn reservation(&self, id: &str) -> anyhow::Result<serde_json::Value> {
         let found = self
             .cli
             .json(&["ec2", "describe-instances", "--instance-ids", id])?;
-        Ok(found["Reservations"][0]["Instances"][0].clone())
+        Ok(found["Reservations"][0].clone())
+    }
+
+    /// The number of the AWS account this login acts in.
+    pub fn account_number(&self) -> anyhow::Result<String> {
+        Ok(self.cli.json(&["sts", "get-caller-identity"])?["Account"]
+            .as_str()
+            .within("AWS didn't say which account this login is in")?
+            .to_string())
     }
 
     pub fn start(&self, id: &str) -> anyhow::Result<String> {
@@ -268,26 +346,31 @@ impl Aws {
         Ok(())
     }
 
-    pub fn state(&self, id: &str) -> anyhow::Result<String> {
-        Ok(self.state_and_why(id)?.0)
+    pub fn state(&self, id: &str) -> anyhow::Result<MachineState> {
+        Ok(self.state_and_why(id)?.name)
     }
 
-    /// Its state, and whether AWS stopped it taking a spot machine back.
-    pub fn state_and_why(&self, id: &str) -> anyhow::Result<(String, Option<bool>)> {
-        match self.describe(id) {
-            Ok(instance) => Ok((
-                match instance["State"]["Name"]
-                    .as_str()
-                    .within("AWS returned no instance state")?
-                {
-                    "terminated" => "gone".into(),
-                    state => state.to_string(),
-                },
-                stopped_by_aws(&instance),
-            )),
-            Err(err) if err.to_string().contains("InvalidInstanceID.NotFound") => {
-                Ok(("gone".into(), None))
+    /// Its state, whether AWS stopped it taking a spot machine back, and
+    /// the AWS account that says so.
+    pub fn state_and_why(&self, id: &str) -> anyhow::Result<State> {
+        match self.reservation(id) {
+            Ok(reservation) => {
+                let instance = &reservation["Instances"][0];
+                Ok(State {
+                    name: state_of(instance)?,
+                    stopped_by_aws: stopped_by_aws(instance),
+                    account: reservation["OwnerId"].as_str().map(str::to_string),
+                    stops: instance["InstanceLifecycle"] != "spot"
+                        || found_of(instance, &self.region)?.deadline.is_none(),
+                })
             }
+            // Another account's instance isn't found either.
+            Err(err) if format!("{err:#}").contains("InvalidInstanceID.NotFound") => Ok(State {
+                name: MachineState::Gone,
+                stopped_by_aws: None,
+                account: Some(self.account_number()?),
+                stops: true,
+            }),
             Err(err) => Err(err),
         }
     }
@@ -296,7 +379,7 @@ impl Aws {
     /// its disk (`describe-volumes`) and its OS (its image's name).
     pub fn describe_box(&self, id: &str) -> anyhow::Result<Found> {
         let instance = self.describe(id)?;
-        let mut found = found_of(&instance, &self.region);
+        let mut found = found_of(&instance, &self.region)?;
         found.spot = Some(instance["InstanceLifecycle"] == "spot");
         found.arch = instance["Architecture"].as_str().map(str::to_string);
         let volume = instance["BlockDeviceMappings"]
@@ -337,28 +420,35 @@ impl Aws {
         Ok(found)
     }
 
-    pub fn remove(&self, id: &str) -> anyhow::Result<()> {
-        // A spot box's persistent request first: it would make the box
-        // again once its instance is terminated.
-        let request = match self.describe(id) {
-            Ok(instance) => instance["SpotInstanceRequestId"]
-                .as_str()
-                .map(str::to_string),
-            Err(err) if err.to_string().contains("InvalidInstanceID.NotFound") => None,
+    /// Ends box `id`, known by its own `tags` too, and what would make it
+    /// again: a spot box's persistent request, and any machine the
+    /// request made since, whether or not AWS still knows `id`.
+    pub fn remove(&self, id: &str, tags: &BTreeMap<String, String>) -> anyhow::Result<()> {
+        let instance = match self.describe(id) {
+            Ok(instance) => Some(instance),
+            Err(err) if format!("{err:#}").contains("InvalidInstanceID.NotFound") => None,
             Err(err) => return Err(err),
         };
-        if let Some(request) = request {
-            self.cancel_spot_requests(&[request])?;
+        let mut ending = std::collections::BTreeSet::from([id.to_string()]);
+        ending.extend(self.end_spot_requests(id, instance.as_ref(), tags)?);
+        for since in ending.iter().filter(|since| *since != id) {
+            aside(Note(sentence!(
+                "Ending {} too, which {}'s spot request started in its place.",
+                Value::from(since.clone()),
+                Value::from(id.to_string())
+            )));
         }
-        match self
-            .cli
-            .run(&["ec2", "terminate-instances", "--instance-ids", id])
-        {
-            Err(err) if err.to_string().contains("InvalidInstanceID.NotFound") => return Ok(()),
-            other => other?,
-        };
-        // The security group can only go once nothing uses it.
-        self.wait_for(id, &["terminated", "gone"], &["pending", "stopping"])?;
+        for id in &ending {
+            match self
+                .cli
+                .run(&["ec2", "terminate-instances", "--instance-ids", id])
+            {
+                Err(err) if format!("{err:#}").contains("InvalidInstanceID.NotFound") => continue,
+                other => other?,
+            };
+            // The security group can only go once nothing uses it.
+            self.wait_for(id, &["terminated", "gone"], &["pending", "stopping"])?;
+        }
         Ok(())
     }
 
@@ -454,7 +544,8 @@ impl Aws {
     /// `lnk-owner` at all) in `regions` (asked [`LIST_AT_ONCE`] at a
     /// time), or, with none,
     /// in every region the account has enabled and lets this login look
-    /// in, and the regions an organization's policy denied it, skipped.
+    /// in, and the regions an organization's policy denied it, skipped. Denied
+    /// in every one, it's an error: none answered.
     pub fn list(
         &self,
         owner: Option<&str>,
@@ -514,11 +605,13 @@ impl Aws {
         }
         let mut found = Vec::new();
         let mut denied = Vec::new();
+        let mut refusal = None;
         for (region, listed) in regions.iter().zip(answers) {
             let listed = match listed {
                 Ok(listed) => listed,
                 Err(err) if every && format!("{err:#}").contains("UnauthorizedOperation") => {
                     denied.push(region.clone());
+                    refusal = Some(err);
                     continue;
                 }
                 Err(err) => return Err(err),
@@ -529,10 +622,14 @@ impl Aws {
                 .flatten()
                 .flat_map(|r| r["Instances"].as_array().into_iter().flatten())
             {
-                found.push(found_of(instance, region));
+                found.push(found_of(instance, region)?);
             }
         }
-        Ok((found, denied))
+        // Denied in every region, its login has no answer to give.
+        match refusal {
+            Some(refusal) if denied.len() == regions.len() => Err(refusal),
+            _ => Ok((found, denied)),
+        }
     }
 
     /// The SSH host keys its first boot printed on the console. The latest
@@ -550,6 +647,14 @@ impl Aws {
     }
 }
 
+/// Whether AWS refused the launch that said `text`: an error of its own,
+/// but one of its failing, after which it may have made the machine.
+fn refused(text: &str) -> bool {
+    text.split_once("An error occurred (")
+        .and_then(|(_, rest)| rest.split_once(')'))
+        .is_some_and(|(code, _)| !UNSURE.contains(&code))
+}
+
 /// Instance `id`'s public address, as `describe-instances` says it.
 fn address_of(id: &str, instance: &serde_json::Value) -> anyhow::Result<String> {
     Ok(instance["PublicIpAddress"]
@@ -561,7 +666,7 @@ fn address_of(id: &str, instance: &serde_json::Value) -> anyhow::Result<String> 
 }
 
 /// A box as `describe-instances` says it is, in `region`.
-fn found_of(instance: &serde_json::Value, region: &str) -> Found {
+fn found_of(instance: &serde_json::Value, region: &str) -> anyhow::Result<Found> {
     let tag = |key: &str| {
         instance["Tags"]
             .as_array()
@@ -572,7 +677,7 @@ fn found_of(instance: &serde_json::Value, region: &str) -> Found {
             .unwrap_or_default()
             .to_string()
     };
-    Found {
+    Ok(Found {
         tags: instance["Tags"]
             .as_array()
             .into_iter()
@@ -590,15 +695,33 @@ fn found_of(instance: &serde_json::Value, region: &str) -> Found {
         owner: link_cloud_contract::said(tag("lnk-owner")),
         deadline: tag("lnk-deadline").parse().ok(),
         place: region.to_string(),
-        state: instance["State"]["Name"]
-            .as_str()
-            .unwrap_or("unknown")
-            .into(),
+        state: state_of(instance)?,
         ip: instance["PublicIpAddress"].as_str().map(str::to_string),
         size: instance["InstanceType"].as_str().unwrap_or_default().into(),
         stopped_by_cloud: stopped_by_aws(instance),
         ..Found::default()
-    }
+    })
+}
+
+/// What `instance` is doing, in the contract's words: AWS lists every
+/// state an instance has, and one it doesn't is refused.
+fn state_of(instance: &serde_json::Value) -> anyhow::Result<MachineState> {
+    let said = instance["State"]["Name"]
+        .as_str()
+        .within("AWS returned no instance state")?;
+    Ok(match said {
+        "pending" => MachineState::Starting,
+        "running" => MachineState::Running,
+        "stopping" => MachineState::Stopping,
+        "stopped" => MachineState::Stopped,
+        "shutting-down" => MachineState::Removing,
+        "terminated" => MachineState::Gone,
+        // Not a refusal: AWS said what Link doesn't know.
+        other => anyhow::bail!(
+            "AWS says an instance is {}, which this Link doesn't know",
+            link_format::clean(other)
+        ),
+    })
 }
 
 /// Whether AWS stopped `instance` taking its spot machine back, by its

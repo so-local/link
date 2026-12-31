@@ -2,6 +2,7 @@
 //! quieted and stopped, with its storage bridge and scheduler's runner.
 
 use super::*;
+use link_connection_contract::{Ending, constants::STOP_TELLING};
 use link_format::WithinExt;
 
 impl Carrying {
@@ -13,9 +14,9 @@ impl Carrying {
             connections: Vec::new(),
             runner: None,
             way_in: None,
-            store: None,
+            store: Vec::new(),
             recovery: None,
-            threads: Vec::new(),
+            threads: Mutex::default(),
         }
     }
 
@@ -31,48 +32,116 @@ impl Carrying {
     }
 
     /// Waits for every thread, which is for good unless [`Self::stop`]s.
-    pub fn join(self) {
-        for thread in self.threads {
-            let _ = thread.join();
+    pub fn wait(&self) {
+        let threads = std::mem::take(&mut *self.threads.lock().unwrap_or_else(|e| e.into_inner()));
+        for thread in threads {
+            if thread.join().is_err() {
+                link_format::aside_failed("wait for what carries an agent", &"it panicked");
+            }
         }
     }
 
-    /// Stops carrying: each connection's bridge ends (its stdin closed), the
-    /// way in takes no more messages and goes, the scheduler's runner
-    /// ends ([`crate::kept::Kept::stop`]: asked, then waited for), and
-    /// the threads end. A message already taken is carried to its end.
-    pub fn stop(&self) {
-        self.stop.store(true, Ordering::Relaxed);
-        quiet(
-            &self.quiet,
-            &self.connections,
-            self.way_in.iter().chain(&self.store),
-        );
-        if let Some(runner) = &self.runner {
-            runner.stop();
+    /// Waits until `ending` says to end, or all it does has ended and what
+    /// else its bridge holds is `closed`: whether it was told to.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "polls a flag a signal's handler sets, which can wake nothing"
+    )]
+    pub(super) fn until(&self, ending: &AtomicBool, closed: impl Fn() -> bool) -> bool {
+        while !ending.load(Ordering::Relaxed) {
+            let threads = self.threads.lock().unwrap_or_else(|e| e.into_inner());
+            let ended = threads.iter().all(std::thread::JoinHandle::is_finished);
+            drop(threads);
+            if ended && closed() {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(100));
         }
+        true
+    }
+
+    /// Stops carrying: each connection's bridge ends (its stdin closed),
+    /// waited for while it tells whoever it leaves unanswered
+    /// ([`STOP_TELLING`]), the way in takes no more messages and goes, the
+    /// scheduler's runner ends ([`crate::kept::Kept::stop`]: asked, then
+    /// waited for), and the threads end.
+    pub fn stop(&self) {
+        stop_all([self]);
+    }
+}
+
+/// Stops each of `carrying` ([`Carrying::stop`]), all their bridges waited
+/// for at once.
+pub fn stop_all<'a>(carrying: impl IntoIterator<Item = &'a Carrying>) {
+    let mut ending = Vec::new();
+    let mut runners = Vec::new();
+    for carrying in carrying {
+        carrying.stop.store(true, Ordering::Relaxed);
+        quiet(
+            &carrying.quiet,
+            &carrying.connections,
+            carrying.way_in.iter().chain(&carrying.store),
+            Ending::default(),
+        );
+        ending.extend(carrying.connections.iter().cloned());
+        runners.extend(&carrying.runner);
+    }
+    ended(&ending);
+    for runner in runners {
+        runner.stop();
+    }
+}
+
+/// Waits until each of `connections`' bridges ended, at most as long as
+/// one may take to tell whoever it leaves unanswered.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "polls children another thread waits for"
+)]
+pub(super) fn ended(connections: &[Arc<Mutex<Option<Running>>>]) {
+    let runs = |connection: &Arc<Mutex<Option<Running>>>| {
+        let slot = connection.lock().unwrap_or_else(|e| e.into_inner());
+        slot.is_some()
+    };
+    let until = Instant::now() + STOP_TELLING;
+    while connections.iter().any(runs) {
+        if Instant::now() >= until {
+            link_format::daemon::warn!("a connection's bridge is still stopping: not waiting on");
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
 /// Stops taking messages: each connection's bridge ends (its stdin
-/// closed), and each socket in `sockets` takes no more and goes. A
-/// message already taken is carried to its end.
-fn quiet<'a>(
+/// closed), told `how` where that says something, and each socket in
+/// `sockets` takes no more and goes.
+pub(super) fn quiet<'a>(
     flag: &AtomicBool,
     connections: &[Arc<Mutex<Option<Running>>>],
     sockets: impl Iterator<Item = &'a PathBuf>,
+    how: Ending,
 ) {
     flag.store(true, Ordering::Relaxed);
     for connection in connections {
-        if let Some(running) = connection.lock().ok().and_then(|mut c| c.take()) {
-            drop(running.stdin);
+        let mut slot = connection.lock().unwrap_or_else(|e| e.into_inner());
+        let stdin = slot.as_mut().and_then(|running| running.stdin.take());
+        if let Some(mut stdin) = stdin
+            && how != Ending::default()
+        {
+            let told = link_connection_contract::stated(&how)
+                .and_then(|line| Ok(stdin.write_all(line.as_bytes())?));
+            link_format::Reported::reported(told, "tell a bridge how it stops");
         }
     }
     for path in sockets {
         // Woken to see it's stopped, then gone: a message to it from
         // now on finds nobody, and is tried again later.
-        let _ = std::os::unix::net::UnixStream::connect(path);
-        let _ = std::fs::remove_file(path);
+        link_format::Reported::reported(
+            std::os::unix::net::UnixStream::connect(path),
+            "reach the bridge to check it is quiet",
+        );
+        link_format::aside_unless_missing(path, std::fs::remove_file(path));
     }
 }
 
@@ -97,14 +166,45 @@ pub fn paused(agent: &str) -> bool {
     pause_mark(agent).exists()
 }
 
+/// Pauses what carries agent `agent`'s connections and waits until it
+/// takes no message, at most ten seconds: whoever waits for an answer is
+/// told to send their message again, and nothing is kept for them. Until
+/// [`unpause`].
+#[expect(
+    clippy::disallowed_methods,
+    reason = "polls for quiet, which nothing announces"
+)]
+pub fn quieted(agent: &str) -> anyhow::Result<()> {
+    link_files::create_private_dir(&settings::config_of(agent))?;
+    link_format::aside_unless_missing(
+        AsRef::<std::path::Path>::as_ref(&quiet_mark(agent)),
+        std::fs::remove_file(quiet_mark(agent)),
+    );
+    link_files::write_private(&pause_mark(agent), b"")?;
+    // What carries its connections says it took the pause, when something
+    // does: its connections' bridges, or its way in.
+    let carried = Plan::load(agent).is_ok_and(|plan| plan.from || !plan.connections.is_empty());
+    let asked = Instant::now();
+    while carried && !quiet_mark(agent).exists() && asked.elapsed() < Duration::from_secs(10) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    Ok(())
+}
+
 /// Agent `agent` is no longer paused: a start, or `lnk agent resume`.
 pub fn unpause(agent: &str) {
-    let _ = std::fs::remove_file(pause_mark(agent));
-    let _ = std::fs::remove_file(quiet_mark(agent));
+    link_format::aside_unless_missing(
+        AsRef::<std::path::Path>::as_ref(&pause_mark(agent)),
+        std::fs::remove_file(pause_mark(agent)),
+    );
+    link_format::aside_unless_missing(
+        AsRef::<std::path::Path>::as_ref(&quiet_mark(agent)),
+        std::fs::remove_file(quiet_mark(agent)),
+    );
 }
 
 /// How often what carries an agent looks whether it's paused.
-const PAUSE_LOOK: Duration = Duration::from_millis(200);
+pub(super) const PAUSE_LOOK: Duration = Duration::from_millis(200);
 
 /// Starts carrying agent `agent`'s connections and its messages from others
 /// as `plan` says, running the scheduler's `runner` beside them if given
@@ -126,7 +226,10 @@ pub fn carry(
     let quiet_now = Arc::new(AtomicBool::new(false));
     // Paused already: nothing taken, until a start or `resume`.
     if paused(&agent.name) {
-        let _ = link_files::write_private(&quiet_mark(&agent.name), b"");
+        link_format::Reported::reported(
+            link_files::write_private(&quiet_mark(&agent.name), b""),
+            "mark the bridge quiet",
+        );
         return Carrying {
             stop,
             quiet: Arc::new(AtomicBool::new(true)),
@@ -134,12 +237,13 @@ pub fn carry(
         };
     }
     let mut threads = Vec::new();
+    let shared = WayIn::new(agent, plan);
     let mut way_in_at = None;
     let mut kept_runner = None;
     // Messages from others (a schedule, a subagent), and the runner that
     // sends them, for a harness that reads who a message is from.
     if plan.from {
-        let way_in = WayIn::new(agent, plan);
+        let way_in = shared.sharing();
         let path = link_connection_contract::way_in(&agent.name);
         way_in_at = Some(path.clone());
         let stopped = quiet_now.clone();
@@ -149,6 +253,13 @@ pub fn carry(
             }
         }));
         if let Some(runner) = runner {
+            let spelled = schedules_down::Spelled::default();
+            let own = schedules_down::Own(crate::kept::Said("the scheduler"), spelled.clone());
+            let (way_in, name, stopped) =
+                (WayIn::new(agent, plan), agent.name.clone(), stop.clone());
+            threads.push(std::thread::spawn(move || {
+                schedules_down::keep_telling(&way_in, &name, &spelled, &stopped)
+            }));
             let argv = runner.argv();
             kept_runner = Some(crate::kept::Kept::start(
                 move || {
@@ -157,7 +268,7 @@ pub fn carry(
                     command
                 },
                 RUNNER_RESTART,
-                crate::kept::Said("the scheduler"),
+                own,
             ));
         }
         // Its background commands lost while it was down, and the ends not
@@ -180,8 +291,11 @@ pub fn carry(
     if let (Some(port), false) = (agent.webhook_port, agent.webhooks.is_empty()) {
         match plan.from && plan.tools {
             true => {
-                let pushed =
-                    crate::pushed::PushedIn::new(agent, plan, crate::webhooks::hooks(&agent.name));
+                let pushed = crate::pushed::PushedIn::new(
+                    agent,
+                    shared.sharing(),
+                    crate::webhooks::hooks(&agent.name),
+                );
                 let at = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, port));
                 match pushed.listen(at, quiet_now.clone()) {
                     Ok(thread) => threads.push(thread),
@@ -201,24 +315,42 @@ pub fn carry(
     // time the harness comes back after it couldn't be reached.
     let recovers = plan.recover && (plan.from || !plan.connections.is_empty());
     if recovers && held {
-        let way_in = WayIn::new(agent, plan);
+        let way_in = shared.sharing();
         let stopped = stop.clone();
         threads.push(std::thread::spawn(move || {
             way_in.deliver_recovered(&stopped)
         }));
     }
-    let recovery = recovers.then(|| WayIn::new(agent, plan));
+    let recovery = recovers.then(|| shared.sharing());
+    // The answers that couldn't go where they go yet, whichever harness
+    // gave them.
+    if plan.from || !plan.connections.is_empty() {
+        let (way_in, stopped) = (shared.sharing(), quiet_now.clone());
+        threads.push(std::thread::spawn(move || way_in.send_waiting(&stopped)));
+    }
+    // What changes its instructions or skills, told to its owner.
+    {
+        let (way_in, agent, plan, stopped) = (
+            shared.sharing(),
+            agent.duplicate(),
+            plan.duplicate(),
+            stop.clone(),
+        );
+        threads.push(std::thread::spawn(move || {
+            own_files::keep_telling(&way_in, &agent, plan.storage.as_ref(), &stopped)
+        }));
+    }
     // Its questions, asked on the owner's chats while it's carried.
     {
-        let (way_in, name, stopped) = (WayIn::new(agent, plan), agent.name.clone(), stop.clone());
+        let (way_in, name, stopped) = (shared, agent.name.clone(), stop.clone());
         threads.push(std::thread::spawn(move || {
             way_in.ask_owner(&name, &stopped)
         }));
     }
     // Messages a cloud that hosts agents held for it while it was paused
     // there, not given yet: given as its harness answers, as any message
-    // would wake it.
-    if !plan.connections.is_empty() && held_file(&agent.name).exists() {
+    // would wake it, and as its chats take them.
+    if !plan.connections.is_empty() {
         let (agent, plan) = (agent.duplicate(), plan.duplicate());
         let stopped = stop.clone();
         threads.push(std::thread::spawn(move || {
@@ -227,22 +359,18 @@ pub fn carry(
     }
     // Its store bridge: the driver run here, outside the sandbox, for
     // this agent's calls alone.
-    let mut store_at = None;
+    let mut store_at = Vec::new();
     if let Some(storage) = &plan.storage {
-        match serve_storage(agent, storage, stop.clone()) {
-            Ok(thread) => {
-                threads.push(thread);
-                store_at = Some(storage.socket.clone());
+        let me = agent.identity();
+        let memory = memory_storage(&me.owner, &agent.key());
+        match serve_storage(me, storage, &memory, stop.clone()) {
+            Ok(serving) => {
+                for (socket, thread) in serving {
+                    store_at.push(socket);
+                    threads.push(thread);
+                }
             }
             Err(err) => link_format::daemon::warn!("the store bridge: {err:#}"),
-        }
-    }
-    // Its files bridge, for its teams whose folders are kept elsewhere: the
-    // agent's token made and kept here, never in its sandbox.
-    if let Some(files) = &plan.files {
-        match serve_team_files(agent, files, stop.clone()) {
-            Ok(thread) => threads.push(thread),
-            Err(err) => link_format::daemon::warn!("the files bridge: {err:#}"),
         }
     }
     let mut connections = Vec::new();
@@ -277,8 +405,17 @@ pub fn carry(
     threads.push(std::thread::spawn(move || {
         while !watching.load(Ordering::Relaxed) && !quieted.load(Ordering::Relaxed) {
             if paused(&name) {
-                quiet(&quieted, &quieting, sockets.iter());
-                let _ = link_files::write_private(&quiet_mark(&name), b"");
+                quiet(
+                    &quieted,
+                    &quieting,
+                    sockets.iter(),
+                    Ending { pausing: true },
+                );
+                ended(&quieting);
+                link_format::Reported::reported(
+                    link_files::write_private(&quiet_mark(&name), b""),
+                    "mark the bridge quiet",
+                );
                 return;
             }
             std::thread::sleep(PAUSE_LOOK);
@@ -292,7 +429,7 @@ pub fn carry(
         way_in: way_in_at,
         store: store_at,
         recovery,
-        threads,
+        threads: Mutex::new(threads),
     }
 }
 
@@ -337,16 +474,18 @@ pub(super) fn real_folders(dir: &std::path::Path, files: &std::path::Path) -> an
     Ok(())
 }
 
-/// Runs agent `agent`'s storage bridge as `storage` says, until `stop`:
-/// each call proved as this agent's, by its key in this machine's
-/// keyring, answered by the driver of the place its collection is kept
-/// at, run here; any other agent's refused.
-fn serve_storage(
-    agent: &Settings,
+/// Runs the storage bridge of the agent `me` as `storage` says, and its
+/// memory's way in at `memory`, until `stop`: each socket, and the thread
+/// serving it, which sees `stop` at its socket's next connection. Each call
+/// is proved as this agent's, by its key in this machine's keyring, and
+/// answered by the driver of the place its collection is kept at, run here;
+/// any other agent's is refused.
+pub(super) fn serve_storage(
+    me: link_sandbox_binding::Identity,
     storage: &StoragePlan,
+    memory: &std::path::Path,
     stop: Arc<AtomicBool>,
-) -> anyhow::Result<std::thread::JoinHandle<()>> {
-    let me = agent.identity();
+) -> anyhow::Result<Vec<(PathBuf, std::thread::JoinHandle<()>)>> {
     // Without the agent's data, the check before each call checks
     // nothing: such a plan isn't run.
     // Not a refusal: a plan Link made without the agent's data is Link's own fault.
@@ -357,20 +496,23 @@ fn serve_storage(
     // In a folder the harness's sandbox writes: what's there first (a
     // stale socket, or a link the harness put there) is replaced,
     // never followed, so it changes nothing of yours.
-    let (listener, memory) =
-        listen_storage(&storage.socket, &memory_storage(&me.owner, &agent.key()))?;
+    let (listener, remembers) = listen_storage(&storage.socket, memory)?;
+    let mut serving = Vec::new();
     let driver_for = storage.driver_for(me.clone());
     let keys: Arc<dyn link_sandbox_binding::Keys> = Arc::new(link_sandbox_binding::Keyring::here());
-    if let Some(memory) = memory {
+    if let Some(listener) = remembers {
         let memory_for = storage.for_memory().driver_for(me);
         let (keys, stop) = (keys.clone(), stop.clone());
-        std::thread::spawn(move || {
-            link_store_contract::store::serve_storage(memory, keys, memory_for, stop)
+        let thread = std::thread::spawn(move || {
+            link_store_contract::store::serve_storage(listener, keys, memory_for, stop)
         });
+        serving.push((memory.to_path_buf(), thread));
     }
-    Ok(std::thread::spawn(move || {
+    let thread = std::thread::spawn(move || {
         link_store_contract::store::serve_storage(listener, keys, driver_for, stop)
-    }))
+    });
+    serving.push((storage.socket.clone(), thread));
+    Ok(serving)
 }
 
 /// The store bridge's socket at `store`, and memory's own way in, as

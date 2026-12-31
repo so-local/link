@@ -4,6 +4,7 @@
 use std::net::{IpAddr, SocketAddr};
 
 use anyhow::Context;
+use link_sandbox_contract::nat64;
 
 /// How long a name's addresses are kept, and how many names.
 const RESOLVED_FOR: std::time::Duration = std::time::Duration::from_secs(30);
@@ -76,15 +77,54 @@ impl Drop for Looked<'_> {
     }
 }
 
-/// The same, the lookup (if the answer isn't kept) holding `permit` for
-/// as long as its thread runs, even past a caller that stopped waiting:
-/// the sandbox's DNS ([`crate::dns`]) bounds its threads by it. A name
+/// The same, the lookup (if the answer isn't kept), and what's learned
+/// after it, holding `permit` for as long as its thread runs, even past a
+/// caller that stopped waiting: the sandbox's DNS ([`crate::dns`]) bounds its threads by it. A name
 /// already being looked up waits for that answer; one with no address is
-/// kept as such [`FAILED_FOR`].
+/// kept as such [`FAILED_FOR`]. Every way out judges what this returns, so
+/// this network's own NAT64 prefix is learned first where an address may
+/// be under one ([`link_sandbox_contract::nat64`]).
 pub async fn resolve_held(
     host: &str,
     port: u16,
     permit: Option<tokio::sync::SemaphorePermit<'static>>,
+) -> anyhow::Result<Vec<SocketAddr>> {
+    judged_after(host, port, permit, || nat64::learn(nat64_addresses)).await
+}
+
+/// [`resolve_held`], with `learn` learning this network's prefix, on a
+/// thread that holds the permit as the lookup's did.
+async fn judged_after(
+    host: &str,
+    port: u16,
+    mut permit: Option<tokio::sync::SemaphorePermit<'static>>,
+    learn: impl FnOnce() + Send + 'static,
+) -> anyhow::Result<Vec<SocketAddr>> {
+    let found = looked_up(host, port, &mut permit).await?;
+    if found.iter().any(|addr| nat64::may_be(addr.ip())) {
+        let learning = move || {
+            let _held = permit;
+            learn()
+        };
+        tokio::task::spawn_blocking(learning)
+            .await
+            .context("learning how this network translates IPv4")?;
+    }
+    Ok(found)
+}
+
+/// The NAT64 name's addresses, as [`TEST_RESOLVE`] gives them or the
+/// system's resolver does.
+fn nat64_addresses() -> std::io::Result<Vec<IpAddr>> {
+    faked(nat64::NAME).map_or_else(nat64::ask, Ok)
+}
+
+/// [`resolve_held`]'s addresses, not to be judged yet. `permit` is taken
+/// while a lookup's thread runs, and given back after.
+async fn looked_up(
+    host: &str,
+    port: u16,
+    permit: &mut Option<tokio::sync::SemaphorePermit<'static>>,
 ) -> anyhow::Result<Vec<SocketAddr>> {
     let name = host.to_ascii_lowercase();
     if let Some(ips) = faked(&name) {
@@ -110,20 +150,21 @@ pub async fn resolve_held(
     if let Some(kept) = kept(&name, port) {
         return kept;
     }
-    let found: anyhow::Result<Vec<SocketAddr>> = match permit {
+    let found: anyhow::Result<Vec<SocketAddr>> = match permit.take() {
         None => tokio::net::lookup_host((host, port))
             .await
             .map(|addrs| addrs.collect())
             .with_context(|| format!("resolving {host}")),
-        Some(permit) => {
+        Some(turn) => {
             let asked = host.to_string();
-            tokio::task::spawn_blocking(move || {
-                let _held = permit;
-                std::net::ToSocketAddrs::to_socket_addrs(&(asked.as_str(), port))
-                    .map(|addrs| addrs.collect::<Vec<_>>())
+            let (found, held) = tokio::task::spawn_blocking(move || {
+                let found = std::net::ToSocketAddrs::to_socket_addrs(&(asked.as_str(), port))
+                    .map(|addrs| addrs.collect::<Vec<_>>());
+                (found, turn)
             })
-            .await?
-            .with_context(|| format!("resolving {host}"))
+            .await?;
+            *permit = Some(held);
+            found.with_context(|| format!("resolving {host}"))
         }
     };
     let now = std::time::Instant::now();
@@ -211,5 +252,29 @@ pub fn forget(host: &str) {
         && let Some(resolved) = resolved.as_mut()
     {
         resolved.remove(&host.to_ascii_lowercase());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The permit a lookup is given bounds the threads that wait on the
+    /// resolver, the one learning how this network translates IPv4 among
+    /// them, whether or not the lookup itself took one.
+    #[tokio::test]
+    async fn a_lookups_turn_is_held_while_the_prefix_is_learned() {
+        static TURNS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        // An address, so nothing is asked: looked up, then kept.
+        for _ in 0..2 {
+            let permit = TURNS.acquire().await.unwrap();
+            let (say, left) = std::sync::mpsc::channel();
+            let learn = move || say.send(TURNS.available_permits()).unwrap();
+            judged_after("2a00:5::1", 0, Some(permit), learn)
+                .await
+                .unwrap();
+            assert_eq!(left.recv().unwrap(), 0);
+            assert_eq!(TURNS.available_permits(), 1);
+        }
     }
 }

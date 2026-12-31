@@ -80,6 +80,7 @@ fn sandbox(grants: &[Grant], proxied: bool) -> Confinement {
         name: "x".into(),
         write: Vec::new(),
         write_dot_files: Vec::new(),
+        keep: Vec::new(),
         read: Vec::new(),
         read_home: grants.contains(&ReadHome),
         hide: Vec::new(),
@@ -296,6 +297,13 @@ fn each_folder_it_may_write_is_tried() {
             ("write /f", PathBuf::from("/f/lnk-check")),
         ]
     );
+    // One that should be written and isn't fails the check.
+    for write in all.iter().filter(|p| p.lands.is_some()) {
+        assert_eq!(
+            write.required,
+            write.what.starts_with("write ~/Link/Agents") || write.what == "write /f"
+        );
+    }
 }
 
 #[test]
@@ -365,6 +373,58 @@ fn only_reaching_what_is_blocked_is_a_leak() {
         Verdict::AllowedFailed
     );
     assert_eq!(probe(Expect::Gap("g")).verdict(true), Verdict::Gap("g"));
+}
+
+/// A probe says something of the sandbox only once its own shell ran it to
+/// its end: a shell that never started, one a signal ended, and a way
+/// around that couldn't be set up are untried, never blocked.
+#[test]
+fn a_probe_that_never_ran_is_untried() {
+    let temp = link_test_kit::TempDir::new("check-untried");
+    let ended = |script: &str| {
+        let probe = Probe {
+            what: String::new(),
+            script: "",
+            expect: Expect::Blocked,
+            lands: None,
+            arg: None,
+            path: None,
+            required: false,
+        };
+        let status = link_test_kit::env::command("/bin/bash", &temp)
+            .args(["-c", script])
+            .status()
+            .unwrap();
+        probe.found(status)
+    };
+    let told = super::scripts::told;
+    let untried = format!("exit {}", crate::constants::UNTRIED);
+    for (script, verdict) in [
+        (told("true"), Verdict::Leak),
+        (told("exit 0"), Verdict::Leak),
+        (told("false"), Verdict::Blocked),
+        (told("exec 3</nowhere || exit 1"), Verdict::Blocked),
+        (told(&untried), Verdict::Untried),
+        // A program it tries with that isn't there, wherever it's asked.
+        (told("no-such-program"), Verdict::Untried),
+        (told("no-such-program | grep -q x"), Verdict::Untried),
+        (
+            told("[ \"$(no-such-program)\" = x ] || exit 1"),
+            Verdict::Untried,
+        ),
+        (
+            told(&format!(
+                "LNK_PROBE_ARG=no-such-program\n{}",
+                super::scripts::PROGRAM_RAN
+            )),
+            Verdict::Blocked,
+        ),
+        ("exit 1".into(), Verdict::Untried),
+        ("kill -9 $$".into(), Verdict::Untried),
+        ("exit 0".into(), Verdict::Untried),
+    ] {
+        assert_eq!(ended(&script), verdict, "{script}");
+    }
 }
 
 /// A proxy's 502 is reaching an address it took, which didn't answer,
@@ -466,8 +526,8 @@ fn a_planted_git_is_never_put_back() {
 /// line reads it (`lnk-sandbox lookup`, never `lnk-sandbox sandbox lookup`):
 /// a line it refuses fails before it tries anything, so an allowed service
 /// reads as broken and a blocked way as blocked though nothing was tried.
-/// QA: `service-lookups` on a Mac, each allowed lookup "allowed, but it
-/// didn't work here".
+/// On a Mac, each allowed lookup once read "allowed, but it didn't work
+/// here".
 #[test]
 fn the_probes_that_run_this_program_say_its_command() {
     for (script, arg) in [

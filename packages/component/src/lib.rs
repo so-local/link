@@ -336,6 +336,14 @@ pub struct Menu {
 pub struct Removal {
     #[serde(default)]
     pub parts: Vec<String>,
+    /// The parts, other modules' among them, that deleting these may use:
+    /// what `lnk uninstall` goes by when the module can't say what it keeps.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub needs: Vec<String>,
+    /// The parts, other modules' among them, that these don't work without:
+    /// `lnk uninstall` keeps each with them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub uses: Vec<String>,
     #[serde(default)]
     pub paths: Vec<String>,
     #[serde(default)]
@@ -458,6 +466,9 @@ pub struct Page {
     pub markdown: String,
 }
 
+/// The first [`PROTOCOL`] version that sends [`Resolved::access`].
+const SENDS_ACCESS: u32 = 2;
+
 /// The variable a program's build script hands it the sources it's built
 /// from in ([`Resolved::source`]), read as it's compiled.
 pub const SOURCE_VARIABLE: &str = "LNK_BUILT_FROM";
@@ -500,6 +511,11 @@ pub struct Resolved {
     /// the types aren't built for.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub kinds: Vec<link_spec::Exported>,
+    /// What it declares that access is given over, in its installed
+    /// description alone: never in the registry, which describes modules
+    /// that aren't here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access: Option<link_actions::ModuleAccess>,
     /// The sources a program built from source was built from, its
     /// checkout's commit (`link_core::source`): two programs whose sources
     /// differ were built apart, whatever version they say. Nothing for a
@@ -547,6 +563,7 @@ impl Source {
             account_services: self.account_services,
             history: Default::default(),
             kinds: Vec::new(),
+            access: None,
             source: None,
         };
         resolved.validate()?;
@@ -611,6 +628,14 @@ impl Resolved {
             plain_program(&value.component.program),
             "invalid component program"
         );
+        if let Some(access) = &value.access {
+            ensure!(
+                access.module == *id,
+                "{id} describes what module {} declares",
+                access.module
+            );
+            access.check().with_context(|| format!("module {id}"))?;
+        }
         Ok(())
     }
 
@@ -619,8 +644,10 @@ impl Resolved {
     /// one. A version that changes the shape keeps a writer for each it
     /// still accepts.
     pub fn stating(self, asked: Option<link_version::Accepted>) -> Resolved {
+        let protocol = PROTOCOL.answering(asked);
         Resolved {
-            protocol: PROTOCOL.answering(asked),
+            protocol,
+            access: self.access.filter(|_| protocol >= SENDS_ACCESS),
             ..self
         }
     }

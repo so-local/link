@@ -13,7 +13,7 @@ fn part<'a>(parts: &'a [Part], path: &str) -> &'a Part {
 #[test]
 fn anthropic_names_tools_calls_and_results() {
     let body = json!({
-        "model": "claude-sonnet-5-5",
+        "model": "claude-sonnet-5-6",
         "system": [{"type": "text", "text": "Be brief."}],
         "tools": [{"name": "read", "input_schema": {}}, {"name": "run", "input_schema": {}}],
         "messages": [
@@ -170,9 +170,9 @@ fn call(input: Option<u64>, weights: &[(&str, u64)]) -> Call {
     Call {
         seq: 1,
         tokens: input.map(|input| crate::chat::Tokens {
-            input,
-            output: 1,
-            cached: 0,
+            uncached: Some(input),
+            output: Some(1),
+            ..Default::default()
         }),
         parts: weights
             .iter()
@@ -297,12 +297,14 @@ fn an_agents_records_are_forgotten_with_it() {
 #[test]
 fn each_part_is_priced_as_its_share_of_the_prompt() {
     let mut priced = call(Some(1000), &[("tools/run", 1), ("conversation/user", 3)]);
-    priced.tokens.as_mut().unwrap().cached = 400;
-    priced.tokens.as_mut().unwrap().output = 100;
+    priced.tokens.as_mut().unwrap().uncached = Some(600);
+    priced.tokens.as_mut().unwrap().cache_read = Some(400);
+    priced.tokens.as_mut().unwrap().output = Some(100);
     priced.price = Some(crate::Price {
         input: 3.0,
         output: 15.0,
         cached: Some(0.3),
+        thinking: None,
     });
     let shares = priced.shares();
     let prompt = (600.0 * 3.0 + 400.0 * 0.3) / 1e6;
@@ -321,11 +323,12 @@ fn each_part_is_priced_as_its_share_of_the_prompt() {
 fn a_call_past_the_jump_is_priced_higher() {
     let jumps = |input| {
         let mut call = call(Some(input), &[("conversation/user", 1)]);
-        call.tokens.as_mut().unwrap().output = 100;
+        call.tokens.as_mut().unwrap().output = Some(100);
         call.price = Some(crate::Price {
             input: 0.1,
             output: 0.5,
             cached: None,
+            thinking: None,
         });
         call.above = vec![crate::Jump {
             tokens: 1000,
@@ -333,6 +336,7 @@ fn a_call_past_the_jump_is_priced_higher() {
                 input: 0.5,
                 output: 2.5,
                 cached: None,
+                thinking: None,
             },
         }];
         let prompt = call.shares()[0].cost.unwrap();
@@ -372,4 +376,56 @@ fn a_chat_counts_the_work_it_asked_for() {
         ]
     );
     assert_eq!(adopted_under("main", "main/"), "subagents/main/");
+}
+
+/// A result finds its call at once, however many calls came before it:
+/// what it costs grows with the request, never with its square.
+#[test]
+fn a_result_finds_its_call_without_searching_the_rest() {
+    const CALLS: usize = 2000;
+    let ids = || (0..CALLS).map(|n| format!("call-{n}"));
+    let anthropic = json!({"messages": [
+        {"role": "assistant", "content": ids().map(|id|
+            json!({"type": "tool_use", "id": id, "name": "read", "input": {}})
+        ).collect::<Vec<_>>()},
+        {"role": "user", "content": ids().map(|id|
+            json!({"type": "tool_result", "tool_use_id": id, "content": "x"})
+        ).collect::<Vec<_>>()},
+    ]});
+    let mut chat = vec![json!({"role": "assistant", "tool_calls": ids().map(|id|
+        json!({"id": id, "function": {"name": "read", "arguments": "{}"}})
+    ).collect::<Vec<_>>()})];
+    chat.extend(ids().map(|id| json!({"role": "tool", "tool_call_id": id, "content": "x"})));
+    let mut responses: Vec<_> = ids()
+        .map(|id| json!({"type": "function_call", "call_id": id, "name": "read", "arguments": ""}))
+        .collect();
+    responses.extend(
+        ids().map(|id| json!({"type": "function_call_output", "call_id": id, "output": "x"})),
+    );
+    for (api, body) in [
+        (Api::Anthropic, anthropic),
+        (Api::Chat, json!({"messages": chat})),
+        (Api::Responses, json!({"input": responses})),
+    ] {
+        census::COMPARED.set(0);
+        let parts = census(api, &body);
+        assert_eq!(
+            part(&parts, "conversation/results/read").bytes,
+            CALLS as u64
+        );
+        let compared = census::COMPARED.get();
+        assert!(compared <= 4 * CALLS, "{api:?}: {compared} comparisons");
+    }
+}
+
+/// An ID given twice names its latest call.
+#[test]
+fn a_result_is_its_latest_calls() {
+    let call = |name: &str| json!({"type": "tool_use", "id": "t", "name": name, "input": {}});
+    let body = json!({"messages": [{"role": "user", "content": [
+        call("first"), call("second"),
+        {"type": "tool_result", "tool_use_id": "t", "content": "x"},
+    ]}]});
+    let parts = census(Api::Anthropic, &body);
+    assert_eq!(part(&parts, "conversation/results/second").bytes, 1);
 }

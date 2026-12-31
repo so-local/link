@@ -12,7 +12,7 @@ pub(crate) struct Batch<'t> {
     pub(crate) db: &'t Connection,
     pub(crate) words: &'t mut Changes,
 }
-use crate::refreshing::{Titled, title};
+use crate::titles::{Titled, title};
 
 /// Document `id`'s text, `body` (at `path`, of `kind`), written: its
 /// title, its passages and its links, their words noted in `batch`, and
@@ -39,13 +39,10 @@ pub(crate) fn write_body(
             row.get(0)
         })?;
     let retitled = before != title;
-    match derived {
-        true => db.execute(
-            "INSERT OR REPLACE INTO derived (document, body) VALUES (?1, ?2)",
-            params![id, body],
-        )?,
-        false => db.execute("DELETE FROM derived WHERE document = ?1", [id])?,
-    };
+    crate::source::forget(db, id)?;
+    if derived {
+        crate::source::keep(db, id, 0, body)?;
+    }
     db.execute(
         "UPDATE documents SET title = ?2, hash = ?3 WHERE id = ?1",
         params![id, title, semantic::hash(body)],
@@ -200,14 +197,7 @@ pub(crate) fn grow(
         return Ok(false);
     };
     let (start, end) = (start as usize, end as usize);
-    let derived = db
-        .query_row(
-            "SELECT 1 FROM derived WHERE document = ?1",
-            [id],
-            |_| Ok(()),
-        )
-        .optional()?
-        .is_some();
+    let derived = crate::source::made(db, id)?;
     // From its last passage's start: a file's own bytes from there, or the
     // copy kept from there and the sections its new events make.
     let (asked, grew_at, tail) = match (since, derived) {
@@ -217,11 +207,7 @@ pub(crate) fn grow(
             Vec::new(),
         ),
         (tree::Since::Event(_), true) => {
-            let tail: Vec<u8> = db.query_row(
-                "SELECT substr(body, ?2 + 1) FROM derived WHERE document = ?1",
-                params![id, start as i64],
-                |row| row.get(0),
-            )?;
+            let tail = crate::source::kept(db, id, start as u64, u64::MAX)?.unwrap_or_default();
             (since, tail.len(), tail)
         }
         _ => return Ok(false),
@@ -247,11 +233,9 @@ pub(crate) fn grow(
     if spans.is_empty() {
         return Ok(false);
     }
-    if derived {
-        db.execute(
-            "UPDATE derived SET body = CAST(body || ?2 AS BLOB) WHERE document = ?1",
-            params![id, &bytes[grew_at..]],
-        )?;
+    // Nothing added is no piece: the next would start where it does.
+    if derived && grew_at < bytes.len() {
+        crate::source::keep(db, id, (start + grew_at) as u64, &bytes[grew_at..])?;
     }
     // Its last passage, as it was or written again with what follows.
     let same = spans[0].start == 0 && spans[0].end == end - start;

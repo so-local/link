@@ -13,7 +13,8 @@ pub enum Dependencies {
     /// One failed, was cancelled, or is gone: it never fires.
     Broken(String),
 }
-const JOBS_CONTROL: &str = "jobs-control.lock";
+/// The lock of whoever moves, ends or counts the jobs.
+pub(crate) const JOBS_CONTROL: &str = "jobs-control.lock";
 /// The folder of the messages to teammates whose calls wait for their
 /// answers ([`Store::await_answer`]).
 const AWAITED: &str = "awaited";
@@ -26,10 +27,16 @@ const AWAITED: &str = "awaited";
 /// ([`Address::post`]).
 #[derive(Clone)]
 pub struct Store {
-    pub(crate) interactions: Option<link_interactions::Store>,
-    pub(crate) interaction_agent: Option<String>,
+    /// The agent's approvals, which say what its owner stopped. None:
+    /// nothing stops its work here.
+    pub(crate) approvals: Option<link_interactions::reached::Approvals>,
+    /// Whether its jobs' schedules were taken up where they came from
+    /// ([`Store::taken_up_elsewhere`]).
+    pub(crate) taken_up: bool,
     dir: PathBuf,
     jobs: std::sync::Arc<dyn JobStore>,
+    /// How many firings ended here ([`Store::firings_ended`]).
+    ended: std::sync::Arc<std::sync::atomic::AtomicU64>,
 }
 
 impl std::fmt::Debug for Store {
@@ -50,10 +57,11 @@ impl Store {
     pub fn new(dir: &Path) -> anyhow::Result<Self> {
         let folder = store::Stored::file(dir)?;
         Ok(Self {
-            interactions: None,
-            interaction_agent: None,
+            approvals: None,
+            taken_up: false,
             dir: dir.to_path_buf(),
             jobs: std::sync::Arc::new(folder),
+            ended: Default::default(),
         })
     }
 
@@ -63,79 +71,86 @@ impl Store {
         link_files::create_private_dir(dir)
             .with_context(|| format!("creating {}", dir.display()))?;
         Ok(Self {
-            interactions: None,
-            interaction_agent: None,
+            approvals: None,
+            taken_up: false,
             dir: dir.to_path_buf(),
             jobs,
+            ended: Default::default(),
         })
+    }
+
+    /// It, its agent's owner's stops asked of `approvals`.
+    pub fn with_approvals(
+        mut self,
+        approvals: Option<link_interactions::reached::Approvals>,
+    ) -> Self {
+        self.approvals = approvals;
+        self
+    }
+
+    /// It, on a machine given no definitions, whose jobs outlive it: each
+    /// job of a schedule was made as the schedule was taken up
+    /// ([`crate::portable::taken_up`]), so it's due with no record of that
+    /// here.
+    pub fn taken_up_elsewhere(mut self) -> Self {
+        self.taken_up = true;
+        self
     }
 
     /// Keeps `job`, whole.
     pub fn put(&self, job: &Job) -> anyhow::Result<()> {
         let _lock = link_files::lock_file(&self.dir.join(JOBS_CONTROL))?;
-        self.put_retained(job)
+        self.jobs.put(job)
     }
 
-    fn put_retained(&self, job: &Job) -> anyhow::Result<()> {
-        if job.kind == Kind::Task
-            && let (Some(store), Some(agent)) = (&self.interactions, &self.interaction_agent)
-        {
-            anyhow::ensure!(
-                store
-                    .work_status(agent, &job.thread)?
-                    .is_none_or(|s| !matches!(
-                        s.lifecycle,
-                        link_interactions::control::Lifecycle::Deleting
-                            | link_interactions::control::Lifecycle::Deleted
-                    )),
-                "task record is being deleted"
-            );
+    /// Keeps `job` as it is now, unless it was cancelled or taken since it
+    /// was read: whether it was still waiting.
+    pub(crate) fn put_again(&self, job: &Job) -> anyhow::Result<bool> {
+        let _lock = link_files::lock_file(&self.dir.join(JOBS_CONTROL))?;
+        let waiting = self.get(&job.id).is_some();
+        if waiting {
+            self.jobs.put(job)?;
         }
-        let mut job = job.clone();
-        if job.kind == Kind::Schedule
-            && job.portable.is_none()
-            && let (Some(interactions), Some(agent)) = (&self.interactions, &self.interaction_agent)
-        {
-            let occurrence = job.occurrence.get_or_insert_with(|| {
-                link_agent_state_protocol::schedules::ScheduledOccurrence {
-                    schedule: link_agent_state_protocol::schedules::ScheduleId(format!(
-                        "tool:{}",
-                        job.id
-                    )),
-                    revision: 1,
-                    scheduled_at: job.due,
-                }
-            });
-            interactions.register_schedule(
-                agent,
-                &occurrence.schedule,
-                occurrence.revision,
-                Some(job.thread.clone()),
-            )?;
-        }
-        self.jobs.put(&job)
-    }
-
-    pub fn with_interactions(mut self, store: link_interactions::Store) -> Self {
-        self.interactions = Some(store);
-        self
-    }
-
-    pub fn with_interaction_agent(mut self, agent: Option<String>) -> Self {
-        self.interaction_agent = agent;
-        self
+        Ok(waiting)
     }
 
     /// Marks message `id` to a teammate as awaited: its call waits for
     /// the answer and gives it back, so the runner sends it back as no
-    /// message of its own. A mark of this machine's, beside the jobs.
-    pub(crate) fn await_answer(&self, id: &str) -> anyhow::Result<()> {
+    /// message of its own. A mark of this machine's, beside the jobs: a file
+    /// the call holds locked, so one whose process ended waits no more.
+    pub(crate) fn await_answer(&self, id: &str) -> anyhow::Result<std::fs::File> {
         link_machine::machine::check_id(id)?;
         let dir = self.dir.join(AWAITED);
         link_files::create_private_dir(&dir)
             .with_context(|| format!("creating {}", dir.display()))?;
-        std::fs::write(dir.join(id), b"")
-            .with_context(|| format!("marking {id} awaited in {}", dir.display()))
+        link_files::lock_file(&dir.join(id)).with_context(|| format!("marking {id} awaited"))
+    }
+
+    /// Whether a call waits for message `id`'s answer still: its mark is
+    /// there, and locked by it. One whose lock can't be looked at is said,
+    /// and taken for gone: an answer given twice is better than none.
+    pub(crate) fn is_awaited(&self, id: &str) -> bool {
+        let looked = || -> std::io::Result<bool> {
+            match std::fs::File::open(self.dir.join(AWAITED).join(id)) {
+                Ok(mark) => Ok(!link_files::fs::try_lock(&mark)?),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+                Err(err) => Err(err),
+            }
+        };
+        looked().unwrap_or_else(|err| {
+            warn_why(
+                sentence!("Whether a message's call still waits couldn't be read."),
+                &err.into(),
+            );
+            false
+        })
+    }
+
+    /// The runner's [`Self::take_awaited`]: true only where the call that
+    /// left the mark waits still, which then gives the answer back.
+    pub(crate) fn left_to_call(&self, id: &str) -> bool {
+        let waits = self.is_awaited(id);
+        self.take_awaited(id) && waits
     }
 
     /// Takes message `id`'s awaited mark: true for the one of the call
@@ -149,6 +164,13 @@ impl Store {
     /// Job `id`, waiting, if it's there.
     pub fn get(&self, id: &str) -> Option<Job> {
         self.jobs.get(Place::Waiting, id)
+    }
+
+    /// Job `id`, wherever it is: waiting, being fired or ended.
+    pub(crate) fn find(&self, id: &str) -> Option<Job> {
+        [Place::Waiting, Place::Firing, Place::Ending, Place::Ended]
+            .into_iter()
+            .find_map(|place| self.jobs.get(place, id))
     }
 
     /// Job `id` ended, with its outcome, if it's kept.
@@ -171,7 +193,7 @@ impl Store {
     pub fn cancel(&self, id: &str) -> anyhow::Result<bool> {
         link_machine::machine::check_id(id)?;
         let _lock = link_files::lock_file(&self.dir.join(JOBS_CONTROL))?;
-        let mut cancelled = self.cancel_locked(id, "cancelled", now(), true)?;
+        let mut cancelled = self.cancel_locked(id, "cancelled", now())?;
         // A subagent that answered and ended done: what it left waiting
         // goes with it, and it's kept cancelled, so it starts nothing more.
         if !cancelled
@@ -207,9 +229,7 @@ impl Store {
     }
 
     /// [`Store::cancel`], under the jobs' lock, `why` kept as its reason.
-    /// A subagent at work whose host admitted it is the host's to stop:
-    /// asked `directly`, refused; reached by a cascade, left to it.
-    fn cancel_locked(&self, id: &str, why: &str, at: u64, directly: bool) -> anyhow::Result<bool> {
+    fn cancel_locked(&self, id: &str, why: &str, at: u64) -> anyhow::Result<bool> {
         let place = [Place::Waiting, Place::Firing]
             .into_iter()
             .find(|place| self.jobs.get(*place, id).is_some());
@@ -219,26 +239,20 @@ impl Store {
         let Some(job) = self.jobs.get(place, id) else {
             return Ok(false);
         };
-        if place == Place::Firing && self.admitted(&job)? {
-            match directly {
-                true => {
-                    bail!("subagent {id} is at work, admitted by its host: its answer is coming")
-                }
-                false => return Ok(false),
-            }
-        }
-        // Taken first, so a runner settling it meanwhile finds it gone.
-        if !self.jobs.remove(place, id) {
+        // Taken first, so a runner settling it meanwhile finds it gone. One
+        // cut off before it's kept cancelled is found there as it was.
+        if !self.jobs.shift(id, place, Place::Ending) {
             return Ok(false);
         }
-        self.keep_ended(
-            job,
-            How::Cancelled {
-                why: why.to_string(),
-            },
-            at,
-        )?;
+        let how = How::Cancelled {
+            why: why.to_string(),
+        };
+        if let Err(err) = self.keep_ended(job, how, at) {
+            self.jobs.shift(id, Place::Ending, place);
+            return Err(err);
+        }
         self.cascade(id, at)?;
+        self.jobs.remove(Place::Ending, id);
         Ok(true)
     }
 
@@ -249,6 +263,8 @@ impl Store {
             .jobs()
             .into_iter()
             .chain(self.firing())
+            // Word of how it ended isn't its work.
+            .filter(|job| job.kind != Kind::Reply)
             .filter_map(|job| {
                 if job.parent.as_deref() == Some(id) {
                     Some((job.id, format!("its coordinator {id} ended without it")))
@@ -260,28 +276,9 @@ impl Store {
             })
             .collect();
         for (child, why) in related {
-            self.cancel_locked(&child, &why, at, false)?;
+            self.cancel_locked(&child, &why, at)?;
         }
         Ok(())
-    }
-
-    /// Whether `job`, a subagent, is work its interactions host admitted
-    /// and hasn't ended: none without a host.
-    fn admitted(&self, job: &Job) -> anyhow::Result<bool> {
-        let (Some(store), Some(agent)) = (&self.interactions, &self.interaction_agent) else {
-            return Ok(false);
-        };
-        if job.kind != Kind::Task {
-            return Ok(false);
-        }
-        Ok(store.work_status(agent, &job.thread)?.is_some_and(|s| {
-            !matches!(
-                s.lifecycle,
-                link_interactions::control::Lifecycle::Archived
-                    | link_interactions::control::Lifecycle::Deleting
-                    | link_interactions::control::Lifecycle::Deleted
-            )
-        }))
     }
 
     /// Keeps `job` ended as `how` at `at`, and wakes the runner when a
@@ -306,6 +303,9 @@ impl Store {
                     Some(How::Done { .. }) => continue,
                     Some(How::Failed { .. }) => {
                         return Dependencies::Broken(format!("job {id} it waits on failed"));
+                    }
+                    Some(How::Stopped { .. }) => {
+                        return Dependencies::Broken(format!("job {id} it waits on was stopped"));
                     }
                     _ => {
                         return Dependencies::Broken(format!("job {id} it waits on was cancelled"));
@@ -343,29 +343,41 @@ impl Store {
     pub(super) fn break_off(&self, id: &str, why: &str) -> anyhow::Result<bool> {
         link_machine::machine::check_id(id)?;
         let _lock = link_files::lock_file(&self.dir.join(JOBS_CONTROL))?;
-        self.cancel_locked(id, why, now(), true)
+        self.cancel_locked(id, why, now())
+    }
+
+    /// Ends `job`, made in a chat the agent isn't shared with any more: a
+    /// schedule deleted, anything else kept cancelled. A subagent at work
+    /// is stopped first, as its owner stops one. Whether it was there.
+    pub(crate) fn end_unshared(&self, job: &Job) -> anyhow::Result<bool> {
+        if job.kind == Kind::Task && self.jobs.get(Place::Firing, &job.id).is_some() {
+            holding::stop(self, &job.thread)?;
+        }
+        let _lock = link_files::lock_file(&self.dir.join(JOBS_CONTROL))?;
+        let ended = self.cancel_locked(&job.id, "its chat isn't shared any more", now())?;
+        if ended && job.kind == Kind::Schedule {
+            self.jobs.remove(Place::Ended, &job.id);
+        }
+        Ok(ended)
     }
 
     /// Forgets the ended jobs kept past [`Limits::ended_keep_secs`] at `at`, and the
-    /// longest ended past [`Limits::ended_max`].
+    /// longest ended past [`Limits::ended_max`], but for the subagents that
+    /// started one still waiting.
     pub fn prune(&self, at: u64) {
         let ended = self.ended_jobs();
         let over = ended.len().saturating_sub(limits().ended_max);
+        // A subagent still to start is looked at through each above it.
+        let above = self.above_all();
         for (n, job) in ended.into_iter().enumerate() {
+            if above.contains(&job.thread) {
+                continue;
+            }
             let when = job.outcome.as_ref().map_or(0, |o| o.at);
             if n < over || at.saturating_sub(when) > limits().ended_keep_secs {
                 self.jobs.remove(Place::Ended, &job.id);
             }
         }
-    }
-
-    pub(crate) fn remove_retained(&self, id: &str) -> anyhow::Result<()> {
-        link_machine::machine::check_id(id)?;
-        let _lock = link_files::lock_file(&self.dir.join(JOBS_CONTROL))?;
-        for place in [Place::Waiting, Place::Firing, Place::Ending, Place::Ended] {
-            self.jobs.remove(place, id);
-        }
-        Ok(())
     }
 
     fn read(&self, place: Place) -> Vec<Job> {
@@ -410,16 +422,29 @@ impl Store {
         // Taken from being fired first, so a cancel is either before (and
         // wins) or after (and finds it waiting again).
         if !self.jobs.shift(id, Place::Firing, Place::Ending) {
+            self.firing_ended();
             return Ok(());
         }
         if let Some(job) = then
-            && let Err(err) = self.put_retained(job)
+            && let Err(err) = self.jobs.put(job)
         {
             self.jobs.shift(id, Place::Ending, Place::Firing);
             return Err(err);
         }
         self.jobs.remove(Place::Ending, id);
+        self.firing_ended();
         Ok(())
+    }
+
+    /// How many firings this process ended on this store: a mark that
+    /// differs once one more did, read from no file.
+    pub fn firings_ended(&self) -> u64 {
+        self.ended.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    fn firing_ended(&self) {
+        self.ended
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
 
     /// Ends the firing of job `id` for good, kept ended as `how`: what
@@ -430,9 +455,11 @@ impl Store {
         link_machine::machine::check_id(id)?;
         let _lock = link_files::lock_file(&self.dir.join(JOBS_CONTROL))?;
         if !self.jobs.shift(id, Place::Firing, Place::Ending) {
+            self.firing_ended();
             return Ok(());
         }
         let Some(job) = self.jobs.get(Place::Ending, id) else {
+            self.firing_ended();
             return Ok(());
         };
         let done = matches!(how, How::Done { .. });
@@ -440,42 +467,52 @@ impl Store {
             self.jobs.shift(id, Place::Ending, Place::Firing);
             return Err(err);
         }
-        self.jobs.remove(Place::Ending, id);
+        // Gone last, so one cut off here still ends what it left waiting.
         if !done {
             self.cascade(id, now())?;
         }
+        self.jobs.remove(Place::Ending, id);
+        self.firing_ended();
         self.prune(now());
         Ok(())
     }
 
     /// The jobs a stopped runner was firing, waiting again: a restart
-    /// loses none, though one cut off as it went may be sent twice. Each
+    /// loses none, and a harness that may have acted on one refuses it. Each
     /// counts as a try, so one that stops the runner each time is given
-    /// up.
+    /// up on at the next look, never fired again.
     pub fn recover(&self) {
         // What a runner before these kept: its subagents' marks.
-        let _ = std::fs::remove_dir_all(self.dir.join("running"));
-        // A firing stopped as it ended: being fired, again.
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(&self.dir.join("running")),
+            std::fs::remove_dir_all(self.dir.join("running")),
+        );
+        // A firing stopped as it ended. Kept already as it ended, it's
+        // never fired again; else it's being fired, again.
         for job in self.jobs.list(Place::Ending) {
-            self.jobs.shift(&job.id, Place::Ending, Place::Firing);
+            let ended = self.ended(&job.id);
+            if ended.is_none() && self.get(&job.id).is_none() {
+                self.jobs.shift(&job.id, Place::Ending, Place::Firing);
+                continue;
+            }
+            self.jobs.remove(Place::Ending, &job.id);
+            let done = |job: &Job| {
+                let how = job.outcome.as_ref().map(|o| &o.how);
+                matches!(how, Some(How::Done { .. }))
+            };
+            if ended.is_some_and(|job| !done(&job)) {
+                link_format::Reported::reported(
+                    self.cascade(&job.id, now()),
+                    "cancel what an ended job left waiting",
+                );
+            }
         }
         for job in self.firing() {
             let job = Job {
                 tries: job.tries + 1,
                 ..job
             };
-            let then = match job.tries > limits().retries {
-                true => {
-                    warn(sentence!(
-                        "The job from {} was cut off {} and given up on.",
-                        Foreign::new(&job.from()),
-                        Count::new(job.tries.into(), "time", "times")
-                    ));
-                    None
-                }
-                false => Some(&job),
-            };
-            if let Err(err) = self.settle(&job.id, then) {
+            if let Err(err) = self.settle(&job.id, Some(&job)) {
                 warn_why(
                     sentence!(
                         "The job from {} couldn't be updated.",
@@ -497,8 +534,19 @@ impl Store {
         }
     }
 
+    /// Gives back the count of one that never started, on the day holding
+    /// `at`.
+    pub(super) fn uncount(&self, at: u64) -> anyhow::Result<()> {
+        let _lock = link_files::lock_file(&self.dir.join(JOBS_CONTROL))?;
+        match self.sent_on(at) {
+            0 => Ok(()),
+            sent => self.jobs.set_day(local_day(at), sent - 1),
+        }
+    }
+
     /// Counts one message sent on the day holding `at`.
     pub(super) fn count(&self, at: u64) -> anyhow::Result<()> {
+        let _lock = link_files::lock_file(&self.dir.join(JOBS_CONTROL))?;
         self.jobs.set_day(local_day(at), self.sent_on(at) + 1)
     }
 
@@ -506,36 +554,6 @@ impl Store {
     /// not ended.
     /// Each job's kind only is read ([`JobStore::kinds`]), its text never.
     pub fn subagents(&self) -> u32 {
-        if let (Some(interactions), Some(agent)) = (&self.interactions, &self.interaction_agent) {
-            let mut ids: std::collections::BTreeSet<_> = self
-                .jobs()
-                .into_iter()
-                .chain(self.firing())
-                .filter(|j| j.kind == Kind::Task)
-                .map(|j| j.id)
-                .collect();
-            let Ok(work) = interactions.works(agent) else {
-                return u32::MAX;
-            };
-            for binding in work {
-                if let link_interactions::WorkKind::Child { id } = &binding.state.work.kind {
-                    if interactions
-                        .child_result_delivered(agent, &binding.state.work.session)
-                        .unwrap_or(false)
-                        || matches!(
-                            binding.state.lifecycle,
-                            link_interactions::control::Lifecycle::Archived
-                                | link_interactions::control::Lifecycle::Deleted
-                        )
-                    {
-                        ids.remove(id);
-                    } else {
-                        ids.insert(id.clone());
-                    }
-                }
-            }
-            return ids.len() as u32;
-        }
         // One ending is still at work until its outcome is kept.
         [Place::Waiting, Place::Firing, Place::Ending]
             .into_iter()

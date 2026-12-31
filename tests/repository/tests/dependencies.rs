@@ -47,3 +47,13 @@ fn refresh() {
     let today = std::env::var("LNK_TODAY").expect("LNK_TODAY=YYYY-MM-DD, the day it's read");
     link_repository_check::refresh(&root(), &evidence(), &today);
 }
+
+/// Prints what every lock could upgrade to, sorted by `upgrades.toml`,
+/// with the commands that apply its settled updates; changes nothing.
+/// Run it with `--nocapture` before proposing an upgrade.
+#[test]
+#[ignore = "reads crates.io, npm and OSV: run with --ignored --nocapture before an upgrade"]
+fn upgrades() {
+    let today = std::env::var("LNK_TODAY").expect("LNK_TODAY=YYYY-MM-DD, the day it's read");
+    link_repository_check::upgrades(link_repository_check::Locks::of(&root()), &today);
+}

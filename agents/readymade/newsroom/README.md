@@ -8,9 +8,8 @@ publishes every story the fact-checker passed. The full guide is
 ## What Newsroom Comes With
 
 Four agents, `editor`, `reporter`, `fact-checker` and `analyst`, each on
-Link Harness with its own tools and skills. The fact-checker runs on
-`claude-sonnet-5-5`, the current Sonnet, and the others on Link's
-default, `claude-haiku-5-5`. They share the team `newsroom`, led by the
+Link Harness with its own tools and skills. The fact-checker recommends medium intelligence, and the others low.
+You choose the model service when starting the team. They share the team `newsroom`, led by the
 editor, whose shared folder holds `desk/`, `drafts/`, `checks/` and
 `briefings/`, each written only by the members whose work it holds.
 

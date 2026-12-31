@@ -66,6 +66,7 @@ fn composed(name: &str, own: &str) -> (Vec<(String, String)>, Config) {
         model: None,
         tools: &[],
         others: false,
+        notepad: true,
     };
     let prompt = prompt::compose(&store, &agent, &config, &common::flat(&files), given).unwrap();
     let sections = prompt

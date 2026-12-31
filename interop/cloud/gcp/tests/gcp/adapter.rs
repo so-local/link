@@ -19,8 +19,9 @@ const GCLOUD: &str = r#"case "$*" in
   "config get-value project") echo my-project ;;
   "config get-value compute/zone") echo "(unset)" ;;
   "projects describe my-project --format json") echo '{"projectId": "my-project"}' ;;
-  "compute firewall-rules describe "*) if [ -f "$(dirname "$0")/rule-$4" ]; then echo '{}'; else echo 'was not found' >&2; exit 1; fi ;;
-  "compute firewall-rules create "*) touch "$(dirname "$0")/rule-$4"; echo '[]' ;;
+  "compute firewall-rules describe "*) if [ -f "$(dirname "$0")/rule-$4" ]; then cat "$(dirname "$0")/rule-$4"; else echo 'was not found' >&2; exit 1; fi ;;
+  "compute firewall-rules create lnk-box-deny "*) echo '{"name": "lnk-box-deny", "network": "https://x/global/networks/default", "direction": "INGRESS", "priority": 65000, "sourceRanges": ["0.0.0.0/0"], "denied": [{"IPProtocol": "all"}], "targetTags": ["lnk-box"], "disabled": false}' > "$(dirname "$0")/rule-$4"; echo '[]' ;;
+  "compute firewall-rules create "*) echo '{"name": "lnk-box-ssh", "network": "https://x/global/networks/default", "direction": "INGRESS", "priority": 1000, "sourceRanges": ["0.0.0.0/0"], "allowed": [{"IPProtocol": "tcp", "ports": ["22"]}], "targetTags": ["lnk-box"], "disabled": false}' > "$(dirname "$0")/rule-$4"; echo '[]' ;;
   "compute images describe-from-family ubuntu-accelerator-"*) echo '{"diskSizeGb": "50"}' ;;
   "compute images describe-from-family "*) echo '{"diskSizeGb": "10"}' ;;
   "compute machine-types list --zones us-central1-a --format json") echo '[{"name": "e2-small", "guestCpus": 2, "memoryMb": 2048}, {"name": "n1-standard-4", "guestCpus": 4, "memoryMb": 15360}]' ;;
@@ -30,6 +31,10 @@ const GCLOUD: &str = r#"case "$*" in
   "compute addresses describe fixed --region us-central1 --format=json") echo '{"name":"fixed"}' ;;
   "compute disks describe data --zone us-central1-a --format=json") echo '{"name":"data"}' ;;
   "compute instances create lnk-refused "*) echo "ERROR: Quota 'GPUS_ALL_REGIONS' exceeded." >&2; exit 1 ;;
+  "compute instances create lnk-unsized "*) echo "ERROR: (gcloud.compute.instances.create) Could not fetch resource: - Invalid value for field 'resource.machineType': 'x'. The referenced resource does not exist." >&2; exit 1 ;;
+  "compute instances create lnk-denied "*) echo "ERROR: (gcloud.compute.instances.create) Could not fetch resource: - Required 'compute.instances.create' permission for 'x'" >&2; exit 1 ;;
+  "compute instances create lnk-lost "*) echo 'ERROR: gcloud crashed (ConnectionError): Connection aborted.' >&2; exit 1 ;;
+  "compute instances create lnk-dated "*) printf '[{"creationTimestamp": "%s"}]' "$(cat "$(dirname "$0")/dated")" ;;
   "compute instances create "*)
     for a; do case "$a" in user-data=/*) cp "${a#*=}" "$(dirname "$0")/first-boot" ;; esac; done
     echo '[]' ;;
@@ -54,6 +59,7 @@ const GCLOUD: &str = r#"case "$*" in
   "compute zones list --format json") echo '[{"name": "europe-west2-c", "region": "https://x/regions/europe-west2", "status": "UP"}, {"name": "europe-west2-a", "region": "https://x/regions/europe-west2", "status": "DOWN"}, {"name": "europe-west2-b", "region": "https://x/regions/europe-west2", "status": "UP"}, {"name": "europe-west1-a", "region": "https://x/regions/europe-west1", "status": "UP"}]' ;;
   "compute instances describe lnk-gpu-1 "*) echo '{"name": "lnk-gpu-1", "status": "TERMINATED", "labels": {"lnk-box": "gpu-1"}, "zone": "https://x/zones/europe-west2-b", "machineType": "https://x/machineTypes/g2-standard-4", "scheduling": {"provisioningModel": "SPOT"}, "disks": [{"boot": true, "diskSizeGb": "100", "source": "https://x/disks/lnk-gpu-1", "licenses": ["https://x/projects/ubuntu-os-cloud/global/licenses/ubuntu-2204-lts"]}]}' ;;
   "compute disks describe lnk-gpu-1 "*) echo '{"type": "https://x/diskTypes/pd-ssd"}' ;;
+  "compute instances list --filter labels.lnk-owner=github-8 --format json") echo 'WARNING: Some requests did not succeed.' >&2; echo ' - The zone is currently unreachable.' >&2; echo '[]' ;;
   "compute instances describe lnk-kept "*) echo '{"status": "RUNNING", "metadata": {"items": [{"key": "lnk-host-keys", "value": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIKEPTkeptKEPTkeptKEPTkeptKEPTkeptKEPTkeptKEPT"}]}}' ;;
   "compute instances describe "*) printf '%s\n' '{"status": "RUNNING", "metadata": {"items": [{"key": "ssh-keys", "value": "ubuntu:ssh-ed25519 AAAAold lnk abc123 other-mac\nubuntu:ssh-ed25519 AAAAmine dana@laptop"}]}, "networkInterfaces": [{"network": "https://www.googleapis.com/compute/v1/projects/p/global/networks/default", "accessConfigs": [{"natIP": "198.51.100.7"}]}]}' ;;
   "compute instances add-metadata "*) for a in "$@"; do case "$a" in *=/*) cp "${a#*=}" "$(dirname "$0")/added-${a%%=*}" ;; esac; done ;;
@@ -103,6 +109,8 @@ fn lnk_gcp(dir: &Path, gcloud: &Path) -> Command {
         .env_remove("XDG_CONFIG_HOME")
         .env("LNK_SERVICES", "off")
         .env("LNK_GCLOUD", gcloud)
+        // As `lnk cloud connect` runs it.
+        .env(link_cloud_contract::CONNECTING, "1")
         .env("PATH", "/usr/bin:/bin");
     command
 }
@@ -265,10 +273,18 @@ fn a_spot_box_with_gpus_in_a_region() {
         described["boxes"][0],
         serde_json::json!({
             "id": "lnk-gpu-1", "name": "gpu-1", "machine_id": "", "place": "europe-west2-b",
-            "state": "terminated", "size": "g2-standard-4", "spot": true, "disk_gb": 100,
+            "state": "stopped", "size": "g2-standard-4", "spot": true, "disk_gb": 100,
             "disk_type": "fast", "os": "ubuntu-22.04", "arch": "x86_64", "tags":{"lnk-box":"gpu-1"}
         })
     );
+    // Stopped, in the contract's word: Google's own is TERMINATED.
+    let state = call(
+        &dir,
+        &gcloud,
+        "state",
+        serde_json::json!({"account": account, "place": "europe-west2-b", "id": "lnk-gpu-1"}),
+    );
+    assert_eq!(state["state"], "stopped");
     // A GPU box at the default disk: the accelerator image's is larger,
     // so it gets that, said.
     let mut small = spec.clone();
@@ -484,9 +500,13 @@ fn an_account_is_gclouds_login_and_a_box_an_instance() {
 
 mod bucket_keys;
 mod credentials;
+mod ending;
 mod hostkeys;
+mod launching;
 mod login;
 mod machine;
+mod prices;
+mod shared;
 
 /// A box found from another computer: by its owner label, its key merged
 /// in, its host keys kept on it and read back, its labels added to.
@@ -509,7 +529,7 @@ fn boxes_are_found_by_their_labels_and_let_another_computer_in() {
         found["boxes"],
         serde_json::json!([{
             "id": "lnk-k3v9q2x7m1ab", "name": "gcp-1", "machine_id": "k3v9q2x7m1ab",
-            "owner": "github-7", "place": "europe-west1-b", "state": "terminated",
+            "owner": "github-7", "place": "europe-west1-b", "state": "stopped",
             "size": "e2-small", "tags":{"lnk-box":"gcp-1","lnk-machine":"k3v9q2x7m1ab","lnk-owner":"github-7"}
         }])
     );
@@ -645,6 +665,8 @@ fn an_agents_bucket_is_labelled_found_and_keyed_alone() {
         serde_json::json!([{"bucket": bucket, "place": "europe-west1",
             "labels": {"lnk-folder": "p8r2c4n6w0zt"}}])
     );
+    let project = found["cloud_account"].as_str().unwrap().to_string();
+    assert!(!project.is_empty());
     let credential = call(
         &dir,
         &gcloud,
@@ -673,12 +695,13 @@ fn an_agents_bucket_is_labelled_found_and_keyed_alone() {
         .to_string();
     assert!(!Path::new(&path).exists(), "{path}");
     // Gone already is gone.
-    call(
+    let revoked = call(
         &dir,
         &gcloud,
         "revoke-key",
         serde_json::json!({"account": account, "bucket": bucket}),
     );
+    assert_eq!(revoked["cloud_account"], project);
 }
 
 /// A service account, by its key: gcloud and buckets both act as it, the
@@ -721,9 +744,14 @@ fn a_service_account_is_its_key_for_boxes_and_buckets() {
     use std::os::unix::fs::PermissionsExt;
     let mode = std::fs::metadata(&file).unwrap().permissions().mode() & 0o777;
     assert_eq!(mode, 0o600);
-    // gcloud checked the project as the key, not its own login.
+    // gcloud checked the project as the key, not its own login, before the
+    // account kept it.
     let log = std::fs::read_to_string(dir.join("gcloud.log")).unwrap();
-    assert!(log.contains(&format!("CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE={path}")));
+    let checked = file.with_extension("new");
+    assert!(log.contains(&format!(
+        "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE={}",
+        checked.display()
+    )));
     assert!(!log.contains("auth application-default login"));
     let storage = call(
         &dir,
@@ -821,99 +849,6 @@ esac
     assert!(!log.contains("someone-elses"), "{log}");
 }
 
-#[test]
-fn a_disposable_job_has_only_its_own_deletion_and_a_cloud_deadline() {
-    let dir = TempDir::new("adapter-job-end");
-    std::fs::create_dir_all(dir.join("home")).unwrap();
-    let gcloud = fake(&dir);
-    let account = serde_json::json!({"name":"gcp", "kind":"gcp", "place":"us-central1-a", "project":"my-project", "env":{}});
-    // A box's first boot, its deadline in, as the box module writes it.
-    let (files, commands) = link_cloud_contract::first_boot::deadline(14500);
-    let boot = link_cloud_contract::first_boot::with(
-        "#cloud-config\nwrite_files:\n  - path: /etc/lnk/kind.toml\n    owner: root:root\n    \
-         permissions: '0644'\n    content: |\n      kind = \"box\"\nruncmd:\n  - [chmod, '0755', /etc/lnk]\n",
-        &files,
-        &commands,
-    );
-    call(
-        &dir,
-        &gcloud,
-        "launch",
-        serde_json::json!({"account":account,"spec":{
-            "name":"job", "id":"k3v9q2x7m1ab", "size":"e2-small", "public_key":"ssh-ed25519 AAAA",
-            "user_data":boot, "deadline":"4h", "self_remove":true
-        }}),
-    );
-    let log = std::fs::read_to_string(dir.join("gcloud.log")).unwrap();
-    assert!(
-        log.contains("--permissions=compute.instances.delete --stage=GA"),
-        "{log}"
-    );
-    assert!(
-        log.contains(
-            "resource.name == 'projects/my-project/zones/us-central1-a/instances/lnk-k3v9q2x7m1ab'"
-        ),
-        "{log}"
-    );
-    assert!(
-        log.contains("--service-account lnk-job-k3v9q2x7m1ab@my-project.iam.gserviceaccount.com")
-    );
-    // The grant IAM refused while the account was new was tried again.
-    assert_eq!(
-        log.matches("projects add-iam-policy-binding my-project")
-            .count(),
-        2,
-        "{log}"
-    );
-    assert!(log.contains("--max-run-duration 14400s --instance-termination-action=DELETE"));
-    let init = std::fs::read_to_string(dir.join("first-boot")).unwrap();
-    assert!(init.contains("/etc/lnk/end.json"));
-    assert!(
-        init.contains(
-            "compute/v1/projects/my-project/zones/us-central1-a/instances/lnk-k3v9q2x7m1ab"
-        )
-    );
-    assert!(!init.contains("/sbin/poweroff"));
-    assert!(!init.contains("lnk-deadline"), "{init}");
-    // Every list item two spaces in, as the box module's: one out of step
-    // and cloud-init reads none of the file.
-    let items: Vec<&str> = init
-        .lines()
-        .filter(|l| l.trim_start().starts_with("- "))
-        .collect();
-    assert_eq!(items.len(), 3, "{init}");
-    assert!(items.iter().all(|l| l.starts_with("  - ")), "{init}");
-    let signed = call(
-        &dir,
-        &gcloud,
-        "upload-once",
-        serde_json::json!({"account":account,"bucket":"results","object":"job/output.tar","expires":"4h"}),
-    );
-    assert_eq!(
-        signed["upload"]["headers"]["x-goog-if-generation-match"],
-        "0"
-    );
-    let log = std::fs::read_to_string(dir.join("gcloud.log")).unwrap();
-    assert!(log.contains("--http-verb=PUT --headers=x-goog-if-generation-match=0"));
-    // A role already there, made by the project's setup, is read and
-    // never made again, so an account that may not make roles can launch.
-    call(
-        &dir,
-        &gcloud,
-        "launch",
-        serde_json::json!({"account":account,"spec":{
-            "name":"job2", "id":"m4n5p6q7r8st", "size":"e2-small", "public_key":"ssh-ed25519 AAAA",
-            "user_data":boot, "deadline":"4h", "self_remove":true
-        }}),
-    );
-    let log = std::fs::read_to_string(dir.join("gcloud.log")).unwrap();
-    assert_eq!(
-        log.matches("iam roles create lnkBoxEnd").count(),
-        1,
-        "{log}"
-    );
-}
-
 /// A credential override authenticates gcloud, but sign-url also needs
 /// the service-account file explicitly to select its signing implementation.
 #[test]
@@ -996,4 +931,22 @@ fn attachments_survive_replacement_and_repeated_removal() {
             && !log.contains("disks delete"),
         "{log}"
     );
+}
+
+/// gcloud only warns of a zone it couldn't reach: the adapter says the
+/// list isn't whole, so a machine it misses isn't taken for one never
+/// made.
+#[test]
+fn a_list_that_missed_a_zone_says_so() {
+    let dir = TempDir::new("adapter-partial");
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let gcloud = fake(&dir);
+    let account = serde_json::json!({"name": "gcp", "kind": "gcp", "place": "us-central1-a",
+        "project": "my-project", "env": {}});
+    let listed = |owner: &str| {
+        let request = serde_json::json!({"account": account, "owner": owner});
+        call(&dir, &gcloud, "list", request)
+    };
+    assert_eq!(listed("github-8")["partial"], true);
+    assert!(listed("github-7")["partial"].is_null());
 }

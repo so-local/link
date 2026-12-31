@@ -1,28 +1,30 @@
 //! Link MCP, the tool `[tool.mcp]` gives an agent: one call, `lnk`, which
 //! runs any Local Link command as the owner, outside the agent's sandbox,
-//! and asks nothing.
+//! and asks nothing until someone but the owner may have told the agent to
+//! run it.
 use link_agent::settings::Settings;
 
 /// The Link MCP module, `lnk-mcp`, which serves the tool.
 pub(crate) const MODULE: &str = "mcp";
 
-pub(crate) fn handed(agent: &Settings) -> Option<(String, String)> {
-    (agent.spec().ok()?.tool("mcp").enabled == Some(true))
-        .then(|| ("mcp".into(), format!("mcp-{}", agent.key())))
+pub(crate) fn handed(
+    agent: &Settings,
+    spec: &link_agent_spec::Resolved,
+) -> Option<(String, String)> {
+    (spec.tool("mcp").enabled == Some(true)).then(|| ("mcp".into(), format!("mcp-{}", agent.key())))
 }
 
 pub(crate) fn define(agent: &Settings) -> anyhow::Result<()> {
     let name = format!("mcp-{}", agent.key());
-    let Some(_) = handed(agent) else {
-        let _ = link_core::lnk()
-            .args(["sandbox", "tool", "remove", &name])
-            .output();
+    let Some(_) = handed(agent, &agent.spec()?) else {
+        // Its grant is gone whatever this does: nothing can call it.
+        crate::defined::remove(&name);
         return Ok(());
     };
     let program = crate::run_file::program(MODULE)?;
     let output = link_core::lnk()
         .env("LNK_INSTALLATION_DIR", link_files::try_installation_dir()?)
-        .args(registering(&name))
+        .args(registering(&name, "others"))
         .arg(program)
         .output()?;
     anyhow::ensure!(
@@ -30,37 +32,35 @@ pub(crate) fn define(agent: &Settings) -> anyhow::Result<()> {
         "registering the Link MCP tool failed: {}",
         link_format::clean(&String::from_utf8_lossy(&output.stderr))
     );
-    crate::confine::forget_defined_tools();
+    crate::defined::forget_listed();
     Ok(())
 }
 
-/// What `lnk sandbox tool add` is given to register Link MCP as `name`,
-/// before its program: its call asks nothing, as an administrator's
-/// commands don't.
-fn registering(name: &str) -> [&str; 9] {
-    [
-        "sandbox",
-        "tool",
-        "add",
-        name,
-        "--ask",
-        "none",
-        "--env",
-        "LNK_INSTALLATION_DIR",
-        "--",
-    ]
+/// What `lnk sandbox tool add` is given to register Link MCP or a namespace
+/// as `name`, before its program, asking as `ask` says: Link MCP's once
+/// someone but the owner may have told the agent to run a command
+/// (`others`), a namespace's never (`none`), since it checks each provider's
+/// policy. It's told its installation's folder, where the questions and
+/// grants of its calls are.
+pub(crate) fn registering(name: &str, ask: &str) -> Vec<String> {
+    let mut add = crate::defined::adding(name);
+    add.extend(["--ask", ask, "--env", "LNK_INSTALLATION_DIR", "--"].map(String::from));
+    add
 }
 
 #[cfg(test)]
 mod tests {
-    /// Link MCP is registered asking nothing, and its program serves with
-    /// no argument.
+    /// Link MCP is registered asking once someone else may have told the agent
+    /// to call it, told its installation, and its program serves with no
+    /// argument.
     #[test]
-    fn link_mcp_is_registered_asking_nothing() {
-        let args = super::registering("mcp-main");
+    fn link_mcp_is_registered_asking_for_others() {
+        let args = super::registering("mcp-main", "others");
         let ask = args.iter().position(|a| *a == "--ask").unwrap();
-        assert_eq!(args[ask + 1], "none");
-        assert_eq!(args.last(), Some(&"--"));
+        assert_eq!(args[ask + 1], "others");
+        let env = args.iter().position(|a| *a == "--env").unwrap();
+        assert_eq!(args[env + 1], "LNK_INSTALLATION_DIR");
+        assert_eq!(args.last().unwrap(), "--");
     }
 
     /// The harness cuts a call at the tool's `timeout`, and Link MCP kills

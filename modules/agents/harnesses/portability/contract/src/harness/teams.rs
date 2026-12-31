@@ -1,5 +1,5 @@
 //! What a team the agent is on tells its model ([`TeamPlace`]): its place
-//! on the team, its teammates and how to message them, the same for every
+//! on the team and its teammates, the same for every
 //! harness, and the team's shared folder, which each harness names as its
 //! own tools take it.
 //!
@@ -21,8 +21,7 @@ pub const HEADING: &str = "Your teams";
 
 impl TeamPlace {
     /// Its place on the team and its teammates, by name, agent ID and
-    /// purpose, and how to message them: a line, then a list and a line
-    /// when it has teammates. A message from a teammate names its agent
+    /// purpose: a line, then a list when it has teammates. A message from a teammate names its agent
     /// ID, which the list maps to its name.
     pub fn roster(&self) -> String {
         let purpose = |purpose: &Option<String>| match purpose {
@@ -48,12 +47,6 @@ impl TeamPlace {
                 purpose(&mate.purpose)
             ));
         }
-        text.push_str(&format!(
-            "Send them a message with agent__send, {} one's name or {} for all of them. \
-             It waits for each answer and gives it to you, so answer with it in the same turn: an answer later than that comes to you as a message from them, never from your owner.\n",
-            code("to"),
-            self.name
-        ));
         text
     }
 
@@ -80,10 +73,25 @@ impl TeamPlace {
         }
         (!reach.is_empty()).then(|| {
             format!(
-                "The team shares a folder: {}, and nothing else of it.\n",
-                reach.join("; ")
+                "The team shares a folder: {}, and nothing else of it. {}",
+                reach.join("; "),
+                self.folder_alike().unwrap_or_default()
             )
         })
+    }
+
+    /// What every member is told of the shared folder alike, whatever its
+    /// harness: the path to name its files by to a teammate, which each one's
+    /// tools take, and that Link Harness's own name for it is that folder.
+    /// None when the team has none.
+    pub fn folder_alike(&self) -> Option<String> {
+        let shared = code(format!("{}/", self.shared.as_ref()?.display()));
+        let own = code(format!("{}/{}/", super::team_paths(), self.name));
+        Some(format!(
+            "Every teammate, whatever its harness, and your owner find the shared folder at \
+             {shared}: name its files to them by their whole path there. A teammate may write \
+             {own} for that same folder: never make a folder of that name in it.\n"
+        ))
     }
 }
 

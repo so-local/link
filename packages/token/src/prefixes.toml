@@ -1,6 +1,6 @@
-# link-token's prefixes: what every secret IAM makes opens with, naming
-# its type in The IAM Model's words, never who holds it, so a person
-# reading one knows what it is and a secret scanner finds it. Read once
+# link-token's prefixes: what every generated secret opens with, naming
+# its type, never who holds it, so a person reading one knows what it is
+# and a secret scanner finds it. Read once
 # by `prefixes.rs`; whatever reads one strips its prefix in one place.
 
 # An access token: a standard JWT inside, `typ` `at+jwt`.

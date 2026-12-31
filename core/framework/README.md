@@ -9,7 +9,7 @@ updates, and removes modules, and checks their signed releases.
 
 ### Pages
 
-- [Module Installation](docs/more/modules/installation/README.md): `link-core` is the package that installs, upgrades and removes modules for `lnk`, and checks each program before it runs
+- [Module Installation](docs/more/modules/installation/README.md): The `link-core` package installs, upgrades and removes modules for `lnk`
   - [Outside Module Releases](docs/more/modules/installation/outside.md): A module from outside Link comes from its maker's own signed release, never from Link's
   - [Signed Releases](docs/more/modules/installation/releases.md): How a release is signed, who checks it, and what keeps an older one from coming back
 

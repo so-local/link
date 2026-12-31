@@ -10,6 +10,7 @@ use link_sandbox_client::{
 };
 use link_sandbox_contract::toolchains::Toolchain;
 mod approval;
+mod words;
 
 pub(super) enum Prepared {
     Unchanged,
@@ -61,36 +62,19 @@ impl Choice {
         }
     }
 
-    /// Its toolchains, each with what it is, for a person choosing.
+    /// Its toolchains, for a person choosing: what one is, or the names of
+    /// several, which the question after says more of.
     fn about(&self) -> Phrase {
-        let about: Vec<String> = self
-            .toolchains()
-            .iter()
-            .map(|toolchain| match toolchain.meaning() {
-                Some(meaning) => format!("{} ({meaning})", toolchain.word()),
-                None => toolchain.word().to_string(),
-            })
-            .collect();
-        phrase!("{}", Value::from(about.join("; ")))
+        let toolchains = self.toolchains();
+        let about = match toolchains.as_slice() {
+            [one] => one.meaning().unwrap_or(one.word()).to_string(),
+            several => {
+                let words: Vec<&str> = several.iter().map(|one| one.word()).collect();
+                words.join(", ")
+            }
+        };
+        phrase!("{}", Value::from(about))
     }
-}
-
-/// What `toolchains` let the agent run, each toolchain with the programs
-/// of its this machine has (`present`), for the proposal to name.
-fn runs(toolchains: &[Toolchain], present: impl Fn(&str) -> bool) -> String {
-    let named: Vec<String> = toolchains
-        .iter()
-        .map(|toolchain| {
-            let programs: Vec<&str> = link_sandbox_contract::toolchains::named(*toolchain)
-                .programs
-                .iter()
-                .map(String::as_str)
-                .filter(|program| present(program))
-                .collect();
-            format!("{} ({})", toolchain.word(), programs.join(", "))
-        })
-        .collect();
-    format!("It lets the agent run the toolchains {}.", named.join("; "))
 }
 
 /// The module that serves `tool`, for those that have one of their own.
@@ -100,6 +84,7 @@ fn module(tool: &str) -> Option<&'static str> {
         "file" => Some(run_file::FILE),
         "code" => Some(run_file::CODE),
         "scheduler" => Some(crate::scheduler::MODULE),
+        "notepad" => Some(crate::notepad::MODULE),
         _ => None,
     }
 }
@@ -149,7 +134,10 @@ pub(super) fn prepare(
                 .collect();
             out.ask(
                 Question::choose(
-                    sentence!("Which toolchains may {} start?", Name::new("tool", tool)),
+                    sentence!(
+                        "Which toolchains may the {} tool use?",
+                        Name::new("tool", tool)
+                    ),
                     options,
                 )
                 .default(0),
@@ -164,57 +152,42 @@ pub(super) fn prepare(
         return Ok(Prepared::Unchanged);
     }
     let flags = link_sandbox_client::flags::shown(&needed);
-    let runs = match needed.commands.as_ref() {
-        Some(commands) => match (&commands.toolchains, &commands.allow) {
-            (Some(toolchains), _) => runs(toolchains, present),
-            (None, Some(allow)) => format!("It lets the agent run {}.", allow.join(", ")),
-            (None, None) => String::new(),
-        },
-        None => String::new(),
-    };
     let mut replacement = sandbox.clone();
     replacement.spec = replacement.spec.join(&needed);
-    let approval = approval::GrantsApproval::new(agent, tool, &sandbox, &replacement)?;
+    let about = words::change(
+        agent,
+        &needed,
+        [&sandbox.text(&agent.name)?, &replacement.text(&agent.name)?],
+        present,
+    );
+    let approval = approval::GrantsApproval::new(&agent.name, sandbox, replacement);
     let question = Question::confirm(
         sentence!(
-            "Allow this sandbox access and add {}?",
+            "Allow this sandbox access and add the {} tool?",
             Name::new("tool", tool)
         ),
         false,
     )
     .flag("--yes")
-    .why(prose!(
-        "Adding this tool needs {} in {}.{} Its work folder is {}. {}.",
-        flags.as_str(),
-        Path::new(sandbox_file::path(&agent.name)),
-        match runs.is_empty() {
-            true => String::new(),
-            false => format!(" {runs}"),
-        },
-        Path::new(agent.files().join("work")),
-        approval.review().trim_end_matches('.').to_string()
-    ));
+    .about(about.clone());
     let approved = if yes {
         out.block(Note(sentence!(
-            "Approving the proposed sandbox access for {}: {}.",
+            "Approving the proposed sandbox access for the {} tool: {}.",
             Name::new("tool", tool),
             flags.as_str()
         )));
-        if !runs.is_empty() {
-            out.block(Note(Sentence::adopt(&runs)));
-        }
+        out.block(about);
         true
     } else {
         out.ask(question)?
     };
-    approval.decide(approved)?;
     if !approved {
         out.block(Note(sentence!(
             "The tool and its sandbox permissions are unchanged."
         )));
         return Ok(Prepared::Cancelled);
     }
-    approval.apply(agent, &sandbox, &replacement)?;
+    approval.save()?;
     Ok(Prepared::Changed)
 }
 
@@ -266,9 +239,11 @@ fn minimum(
                     "No configured language server is installed. Install a server listed by lnk agent spec show, then add code again."
                 )));
             }
+            // Any program allowed is each of them allowed already.
+            let any = sandbox.commands().is_some_and(|commands| commands.any());
             available
                 .into_iter()
-                .filter(|program| !allowed.contains(program))
+                .filter(|program| !any && !allowed.contains(program))
                 .collect()
         }
         _ => Vec::new(),
@@ -355,10 +330,6 @@ mod tests {
         let commands = run.commands.unwrap();
         assert_eq!(commands.toolchains.unwrap(), [Toolchain::Shell]);
         assert!(commands.allow.is_none() && run.internet.is_none());
-        // The proposal names each toolchain's programs this machine has,
-        // `date` among the shell's.
-        let said = runs(&[Toolchain::Shell], |program| program == "date");
-        assert_eq!(said, "It lets the agent run the toolchains shell (date).");
         let spec = link_agent_spec::parse("schema = 1\n[tool.code.servers.rust]\ncommand = [\"rust-analyzer\"]\nfiles = [\"rs\"]\nroots = [\"Cargo.toml\"]\n").unwrap();
         let code = minimum("code", &Sandbox::none(), &spec, &shell(), |program| {
             program == "rust-analyzer"
@@ -367,5 +338,21 @@ mod tests {
         assert_eq!(code.commands.unwrap().allow.unwrap(), ["rust-analyzer"]);
         assert!(code.internet.is_none() && code.files.is_none());
         assert!(minimum("code", &Sandbox::none(), &spec, &shell(), |_| false).is_err());
+    }
+
+    /// A sandbox file that allows any program, as Link's own does, allows a
+    /// language server already: adding `code` asks for nothing.
+    #[test]
+    fn code_asks_for_no_server_the_sandbox_allows_already() {
+        let code = |sandbox: &str| {
+            let sandbox = Sandbox::parse(sandbox).unwrap();
+            let spec = link_agent_spec::link();
+            minimum("code", &sandbox, &spec, &shell(), |_| true).unwrap()
+        };
+        assert!(code(link_agent_spec::LINK_SANDBOX).items().is_empty());
+        let any = "schema = 1\n[commands]\nallow = [\"*\"]\n";
+        assert!(code(any).items().is_empty());
+        let one = code("schema = 1\n[commands]\nallow = [\"sh\"]\n");
+        assert!(one.commands.unwrap().allow.is_some());
     }
 }

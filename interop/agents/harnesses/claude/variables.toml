@@ -6,7 +6,11 @@ description = "Claude Code's own folder, which Link sets in the harness's launch
 
 [defines.IS_SANDBOX]
 type = "string"
-description = "Set to 1 in Claude Code's launch, so it runs its mode that never asks inside Link's sandbox"
+description = "Set to 1 for Claude Code when Link's sandbox guards it, so it runs its mode that never asks; left unset when it runs in its own sandbox with --no-sandbox"
+
+[defines.CLAUDE_CODE_DISABLE_CRON]
+type = "string"
+description = "Set to 1 for Claude Code, whose own scheduled jobs are off, since Link's scheduler fires the agent's schedules"
 
 [[uses]]
 name = "LNK_AGENT"
@@ -25,7 +29,12 @@ context = "runtime"
 
 [[uses]]
 name = "IS_SANDBOX"
-access = ["forward"]
+access = ["set", "forward"]
+context = "runtime"
+
+[[uses]]
+name = "CLAUDE_CODE_DISABLE_CRON"
+access = ["set", "forward"]
 context = "runtime"
 
 [[uses]]

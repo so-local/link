@@ -1,0 +1,12 @@
+# Which bot a bot token names, as a cloud that holds the token and never
+# shows it learns (`describe --json`'s `identity`): Slack's `auth.test`,
+# the token in its Authorization header.
+url = "https://slack.com/api/auth.test"
+method = "POST"
+id = "/user_id"
+name = "/user"
+team = "/team_id"
+
+[header]
+name = "Authorization"
+value = "Bearer {secret}"

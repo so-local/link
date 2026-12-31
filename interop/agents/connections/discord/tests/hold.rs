@@ -64,6 +64,8 @@ struct Gateway {
     /// The message a bot's session missed while it was cut, sent on its
     /// resume.
     missed: Arc<Mutex<HashMap<String, Value>>>,
+    /// Each heartbeat: whose, and the last event it had read.
+    beats: Arc<Mutex<Vec<(String, u64)>>>,
 }
 
 async fn gateway_bot(State(gateway): State<Gateway>) -> Json<Value> {
@@ -81,7 +83,7 @@ fn text(v: Value) -> Message {
 
 async fn session(gateway: Gateway, path: String, mut ws: WebSocket) {
     let _ = ws
-        .send(text(json!({"op": 10, "d": {"heartbeat_interval": 45000}})))
+        .send(text(json!({"op": 10, "d": {"heartbeat_interval": 1000}})))
         .await;
     let hello = loop {
         let Some(Ok(Message::Text(frame))) = ws.recv().await else {
@@ -128,6 +130,14 @@ async fn session(gateway: Gateway, path: String, mut ws: WebSocket) {
     loop {
         tokio::select! {
             frame = ws.recv() => match frame {
+                Some(Ok(Message::Text(frame))) => {
+                    let event: Value = serde_json::from_str(frame.as_str()).unwrap();
+                    if event["op"] == 1 {
+                        let read = event["d"].as_u64().unwrap();
+                        gateway.beats.lock().unwrap().push((token.clone(), read));
+                        let _ = ws.send(text(json!({"op": 11}))).await;
+                    }
+                }
                 Some(Ok(_)) => {}
                 _ => {
                     gateway.closed.lock().unwrap().push(token);
@@ -230,6 +240,35 @@ async fn one_process_holds_many_bots_and_resumes_a_cut() {
         json!({"op": 0, "s": 2, "t": "MESSAGE_CREATE", "d": message("32")}),
     );
     assert_eq!(next(&mut held).await, update("b", "32"));
+
+    // More than may wait at once, none taken meanwhile: it reads no more
+    // of them than may wait, its connection stays up though what
+    // acknowledges its heartbeats is behind them, and every one is then
+    // written, in order.
+    for n in 0..300 {
+        let d = message(&format!("4{n}"));
+        push(
+            &gateway,
+            B,
+            json!({"op": 0, "s": n + 3, "t": "MESSAGE_CREATE", "d": d}),
+        );
+    }
+    let before = gateway.beats.lock().unwrap().len();
+    let beats = || {
+        let beats = gateway.beats.lock().unwrap();
+        let of_b = beats[before..].iter().filter(|(token, _)| token == B);
+        of_b.map(|(_, read)| *read).collect::<Vec<_>>()
+    };
+    link_test_kit::eventually_async("b's heartbeats", Duration::from_secs(20), || {
+        beats().len() >= 4
+    })
+    .await;
+    // Its own lines, all bots' and what the test holds: 64 each.
+    let read = beats().into_iter().max().unwrap();
+    assert!(read < 3 + 3 * 64 + 8, "it read {read} of 302");
+    for n in 0..300 {
+        assert_eq!(next(&mut held).await, update("b", &format!("4{n}")));
+    }
 
     // Let go of b: its connection closes.
     lines.send(HoldLine::Drop("b".into())).await.unwrap();

@@ -96,32 +96,8 @@ async fn connect(request: Request, out: &mut Out) -> Result<Connected, Report> {
         (bot, elsewhere)
     };
     let bot_name = Name::new("bot", format!("@{bot}"));
-    match elsewhere {
-        None => {}
-        Some(telegram::Elsewhere::Hooked) => {
-            return Err(Report::error(sentence!(
-                "The messages of {} are pushed to a webhook.",
-                bot_name
-            ))
-            .why(Sentence::adopt(telegram::HOOKED))
-            .exit(Exit::Usage)
-            .next(
-                cmd!("lnk agent move"),
-                phrase!("bring the agent back to this machine"),
-            ));
-        }
-        Some(telegram::Elsewhere::Polled) => {
-            return Err(Report::error(sentence!(
-                "Another program reads the messages of {}.",
-                bot_name
-            ))
-            .why(prose!(
-                "It is an agent on another machine, or a bot you run elsewhere: stop it first, or \
-                 make this agent a bot of its own with BotFather's /newbot."
-            ))
-            .exit(Exit::Usage)
-            .next(again(), phrase!("connect again once it is stopped")));
-        }
+    if let Some(elsewhere) = elsewhere {
+        return Err(read_elsewhere(elsewhere, &bot));
     }
     // Only someone who can see this terminal can claim the bot.
     let code = connection::pairing_code().within("making the pairing code")?;
@@ -136,9 +112,12 @@ async fn connect(request: Request, out: &mut Out) -> Result<Connected, Report> {
         &code,
         SystemTime::now() + wait,
     ));
-    let (owner, name) = telegram::owner(token, &code, wait)
-        .await
-        .map_err(|err| connection::failed("telegram", sentence!("The bot wasn't paired."), err))?;
+    let (owner, name) = telegram::owner(token, &code, wait).await.map_err(|err| {
+        match err.downcast_ref::<telegram::Elsewhere>() {
+            Some(elsewhere) => read_elsewhere(*elsewhere, &bot),
+            None => connection::failed("telegram", sentence!("The bot wasn't paired."), err),
+        }
+    })?;
     out.block(Note(sentence!(
         "Got it, {} (Telegram user {}). Only you can talk to {}.",
         Name::new("person", &name),
@@ -153,4 +132,35 @@ async fn connect(request: Request, out: &mut Out) -> Result<Connected, Report> {
             team: None,
         },
     })
+}
+
+/// The refusal of `bot`, whose messages something else reads: found when
+/// its token is checked, or while its pairing code is waited for.
+fn read_elsewhere(elsewhere: telegram::Elsewhere, bot: &str) -> Report {
+    let bot = Name::new("bot", format!("@{bot}"));
+    match elsewhere {
+        telegram::Elsewhere::Hooked => Report::error(sentence!(
+            "The messages of {} are pushed to a webhook.",
+            bot
+        ))
+        .why(Sentence::adopt(telegram::HOOKED))
+        .exit(Exit::Usage)
+        .next(
+            cmd!("lnk agent move"),
+            phrase!("bring the agent back to this machine"),
+        ),
+        telegram::Elsewhere::Polled => Report::error(sentence!(
+            "Another program reads the messages of {}.",
+            bot
+        ))
+        .why(prose!(
+            "It is an agent on another machine, or a bot you run elsewhere: stop it first, or \
+                     make this agent a bot of its own with BotFather's /newbot."
+        ))
+        .exit(Exit::Usage)
+        .next(
+            cmd!("lnk agent connect telegram"),
+            phrase!("connect again once it is stopped"),
+        ),
+    }
 }

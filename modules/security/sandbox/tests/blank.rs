@@ -205,6 +205,7 @@ fn a_blank_proxy_refuses_everything_until_it_is_bound_once() {
         name: "slot-1".into(),
         upstream: format!("socks5://127.0.0.1:{socks}"),
         reach: [model].into(),
+        quiet: None,
         routes,
         caller: Some(caller),
         url_secret: Some(SECRET.to_string().into()),
@@ -496,7 +497,7 @@ fn a_blank_proxy_takes_a_bind_from_its_binder_alone() {
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o711)).unwrap();
     // This program, where the other users run it.
     let me = root.join("binds");
-    link_test_kit::copy_program(&std::env::current_exe().unwrap(), &me).unwrap();
+    link_test_kit::copy_program(&link_secretive::process::program().unwrap(), &me).unwrap();
     let bind_as = |uid: u32, control: &Path| -> String {
         let output = Command::new("setpriv")
             .args([

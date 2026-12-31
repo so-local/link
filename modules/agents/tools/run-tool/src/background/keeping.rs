@@ -43,6 +43,14 @@ pub struct Record {
     pub files: PathBuf,
     /// The conversation that started it, told when it ends.
     pub thread: String,
+    /// The standing of the message whose turn started it, which its ending
+    /// is told with. A record that names none is a member's.
+    #[serde(default = "unnamed")]
+    pub standing: Standing,
+    /// The number of the call that started it, which its ending keeps: a
+    /// stop since then ends it too.
+    #[serde(default)]
+    pub number: Number,
     /// The hops of the call that started it.
     pub hops: u32,
     /// Its bridge's way in.
@@ -89,9 +97,39 @@ pub struct Record {
     /// is another file, read once the record catches up.
     #[serde(default)]
     pub output_file: u64,
+    /// Why its output stopped being kept while it ran on: what it printed
+    /// after that is lost.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unkept: Option<String>,
     /// Whether the agent was told how it ended.
     #[serde(default)]
     pub told: bool,
+    /// Why the agent's bridge didn't take its ending. Untold, it couldn't
+    /// be handed over at the last try, and is told again. Told, it's what
+    /// the bridge answered: marked told all the same, since the bridge may
+    /// have taken it before it refused, and would be told twice.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub told_error: Option<String>,
+}
+
+/// What a background command stands as when nothing says who started it:
+/// never its owner's.
+fn unnamed() -> Standing {
+    Standing::Member
+}
+
+/// The standing `meta` names for the message a call answers, for what the
+/// call starts to keep: a member's when it names none, and an error when
+/// what it names isn't a standing.
+pub fn standing_of(meta: &Value) -> anyhow::Result<Standing> {
+    match meta.get(STANDING_META) {
+        None | Some(Value::Null) => Ok(unnamed()),
+        Some(said) => serde_json::from_value(said.clone()).with_context(|| {
+            format!(
+                "this call's standing ({STANDING_META}) is owner, member or stranger, or left out"
+            )
+        }),
+    }
 }
 
 link_files::specification!(Record, include_str!("record.schema.toml"));
@@ -131,6 +169,13 @@ impl Record {
         }
     }
 
+    /// That some of its output is lost and why, or None when all was kept.
+    pub fn lost_output(&self) -> Option<String> {
+        self.unkept
+            .as_ref()
+            .map(|why| format!("Its output wasn't all kept: {why}"))
+    }
+
     /// Its output's size, all of it, dropped bytes included.
     pub fn bytes(&self) -> u64 {
         self.dropped + output_size(&self.files, &self.id).unwrap_or(0)
@@ -160,14 +205,13 @@ impl Record {
             self.line()
         );
         let total = self.bytes();
-        let end = read_output(self, total.saturating_sub(self.tail), self.tail).ok();
-        match end {
+        match read_output(self, total.saturating_sub(self.tail), self.tail) {
             // Its control characters (all but newlines and tabs) dropped:
             // the turn this starts reads it as text, never a terminal's
             // escapes. Fenced as a program's output, as `task__read`
             // fences it: it starts a turn, so it's never read as the
             // turn's instructions.
-            Some(read) if !read.text.is_empty() => {
+            Ok(read) if !read.text.is_empty() => {
                 let plain = read
                     .text
                     .chars()
@@ -184,8 +228,15 @@ impl Record {
                     read.to - read.from,
                 ));
                 text.push_str(&crate::grants(&plain, self.exit));
+                text.push_str(&crate::refused::hosts(&self.command, &plain));
+                text.push_str(&crate::refused::dot_files(&plain));
             }
-            _ => text.push_str("\n\nIt printed nothing."),
+            Ok(_) if self.unkept.is_none() => text.push_str("\n\nIt printed nothing."),
+            Ok(_) => {}
+            Err(err) => text.push_str(&format!("\n\nIts output can't be read: {err:#}")),
+        }
+        if let Some(lost) = self.lost_output() {
+            text.push_str(&format!("\n\n{lost}"));
         }
         text.push_str(&format!(
             "\n\nAll of it: task__read, or {}.",
@@ -244,7 +295,11 @@ pub fn load(state: &Path, id: &str) -> anyhow::Result<Record> {
 /// Writes `record` whole, then moves it in place.
 pub fn save(state: &Path, record: &Record) -> anyhow::Result<()> {
     let path = record_path(state, &record.id);
-    link_files::write_private(&path, &link_files::saved::print_json(record)?)
+    let json = link_files::saved::print_json(record)?;
+    // Into the folder that's there: one deleted with its agent is never
+    // made again.
+    link_files::nofollow::Dir::open(state)
+        .and_then(|folder| folder.write_whole(format!("{}.json", record.id).as_ref(), &json, 0o600))
         .with_context(|| format!("writing {}", path.display()))
 }
 

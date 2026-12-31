@@ -12,14 +12,23 @@ use link_scheduler_tool_contract::compaction;
 /// lnk-sandbox lists a harness's own call to no model: the calls it was
 /// made.
 async fn fake_scheduler() -> (String, Arc<Mutex<Vec<Value>>>) {
+    held_scheduler(tokio::sync::watch::channel(usize::MAX).1).await
+}
+
+/// The same, answering only as many calls as `open` says so far.
+pub(super) async fn held_scheduler(
+    open: tokio::sync::watch::Receiver<usize>,
+) -> (String, Arc<Mutex<Vec<Value>>>) {
     let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
     let app = Router::new()
         .route(
             "/_link/mcp/namespace-cron-main",
             post(
-                |State(calls): State<Arc<Mutex<Vec<Value>>>>,
+                move |State(calls): State<Arc<Mutex<Vec<Value>>>>,
                  headers: HeaderMap,
-                 Json(message): Json<Value>| async move {
+                 Json(message): Json<Value>| {
+                    let mut open = open.clone();
+                    async move {
                     let method = message["method"].as_str().unwrap_or_default();
                     if method == "initialize" {
                         let answer = json!({"jsonrpc": "2.0", "id": message["id"],
@@ -38,13 +47,19 @@ async fn fake_scheduler() -> (String, Arc<Mutex<Vec<Value>>>) {
                             "description": "List your jobs.",
                             "inputSchema": {"type": "object"}}]}),
                         "tools/call" => {
-                            calls.lock().unwrap().push(message["params"].clone());
+                            let nth = {
+                                let mut calls = calls.lock().unwrap();
+                                calls.push(message["params"].clone());
+                                calls.len()
+                            };
+                            open.wait_for(|open| *open >= nth).await.unwrap();
                             json!({"content": [{"type": "text", "text": "{}"}]})
                         }
                         _ => json!({}),
                     };
                     Json(json!({"jsonrpc": "2.0", "id": message["id"], "result": result}))
                         .into_response()
+                    }
                 },
             ),
         )
@@ -93,6 +108,9 @@ async fn a_quiet_conversation_compacts_before_its_last_message() {
         assert_eq!(call["name"], compaction::compaction().call);
         assert_eq!(call["arguments"]["after"], 55 * 60);
         assert_eq!(call["_meta"]["link.local/thread"], "telegram:42");
+        // The sandbox's bridge refuses a call that names no work.
+        assert!(call["_meta"]["link.local/number"].is_u64(), "{call}");
+        assert_eq!(call["_meta"]["link.local/owners"], true);
     }
 
     let asked = world.asked();
@@ -114,7 +132,18 @@ async fn a_quiet_conversation_compacts_before_its_last_message() {
     let folder = world.folder("telegram-42");
     let kept = summaries(&folder);
     assert_eq!(kept.len(), 1, "{kept:?}");
-    assert_eq!(kept[0]["text"], "Summary of 1, 2.");
+    // The answer to that request, whose conversation held messages 1 and
+    // 2, never 3.
+    assert_eq!(
+        kept[0]["text"],
+        format!("Summary of request {}.", asked.len())
+    );
+    let held = json!(sent[..sent.len() - 1]).to_string();
+    assert!(
+        held.contains("Message 1:") && held.contains("Message 2:"),
+        "{held}"
+    );
+    assert!(!held.contains("Message 3:"), "{held}");
     let events = common::events(&folder);
     let third = events
         .iter()
@@ -134,13 +163,62 @@ async fn a_quiet_conversation_compacts_before_its_last_message() {
 
     world.say(&thread, 4, 4).await;
     let last = world.asked().last().unwrap().clone();
-    let head = last["messages"][1]["content"].as_str().unwrap();
+    let head = last["messages"][0]["content"].as_str().unwrap();
     assert!(head.starts_with(SUMMARY_HEAD), "{head}");
     assert!(!head.contains("Message 1:"), "{head}");
     // When it compacted, for it to say if asked.
     let written = format!("(Written {}.)", kept[0]["at"].as_str().unwrap());
     assert!(head.contains(&written), "{head}");
     assert_eq!(calls.lock().unwrap().len(), 4);
+}
+
+/// The answer is told before the compaction is kept, however long the
+/// scheduler takes, and a message that comes meanwhile is answered once,
+/// in a turn of its own.
+#[tokio::test]
+async fn an_answer_is_told_before_its_conversations_compaction_is_kept() {
+    let (open, held) = tokio::sync::watch::channel(0);
+    let (scheduler, calls) = held_scheduler(held).await;
+    let own = "[window]\nsave_notes = false\n[connections]\ncompact_after = \"55m\"\n";
+    let env = vec![("LNK_TOOL_CRON".into(), scheduler)];
+    let world = world("quiet-told", own, env, 100_000).await;
+    let thread = Thread::new("telegram:42").unwrap();
+    let (pieces, _heard) = tokio::sync::mpsc::channel(64);
+    let (tell, told) = tokio::sync::oneshot::channel();
+    let message = Event::user("Hello.");
+    let turn = world.harness.ask_told(
+        &world.agent,
+        &thread,
+        message,
+        pieces,
+        None,
+        Some(Telling::new(tell, Default::default())),
+        None,
+    );
+    let (more, _heard) = tokio::sync::mpsc::channel(64);
+    let then = async {
+        let deadline = link_test_kit::wait::scaled(std::time::Duration::from_secs(10));
+        let answer = tokio::time::timeout(deadline, told)
+            .await
+            .expect("told while the scheduler holds its call")
+            .unwrap();
+        assert_eq!(answer.text, "Answer 1");
+        let next = world.harness.turn(&world.agent, &thread, "More.", more);
+        let opened = async {
+            link_test_kit::wait::eventually_async("the scheduler asked", deadline, || {
+                !calls.lock().unwrap().is_empty()
+            })
+            .await;
+            assert_eq!(world.asked().len(), 1, "it waits for its own turn");
+            open.send_replace(usize::MAX);
+        };
+        let (next, ()) = tokio::join!(next, opened);
+        assert_eq!(next.unwrap().text, "Answer 2");
+    };
+    let (turned, ()) = tokio::join!(turn, then);
+    turned.unwrap();
+    assert_eq!(world.asked().len(), 2, "each answered once");
+    assert_eq!(calls.lock().unwrap().len(), 2);
 }
 
 /// A turn keeps no compaction for a conversation of `lnk agent chat`'s
@@ -154,11 +232,11 @@ async fn only_a_chat_on_a_connection_keeps_one() {
     let link_on = "[connection.link]\ncompact_after = \"55m\"\n";
     let fixed = "[connections]\ncompact_after = \"55m\"\n";
     for (name, own, thread, keeps) in [
-        ("quiet-link", "", "link:main", false),
+        ("quiet-link", "", "chat:mainmainmain", false),
         ("quiet-task", fixed, "task-aaaaaaaaaaa1", false),
         ("quiet-never", never, "telegram:42", false),
         ("quiet-at-never", at_never, "telegram:42", false),
-        ("quiet-link-on", link_on, "link:main", true),
+        ("quiet-link-on", link_on, "chat:mainmainmain", true),
     ] {
         let (scheduler, calls) = fake_scheduler().await;
         let env = vec![("LNK_TOOL_CRON".into(), scheduler)];
@@ -203,7 +281,7 @@ async fn auto_keeps_none_while_rereading_is_cheaper() {
         "",
         env,
         Some(100_000),
-        "claude-opus-5-5",
+        "claude-opus-5-6",
         std::time::Duration::ZERO.into(),
         false,
     )

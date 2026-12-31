@@ -1,0 +1,25 @@
+# OpenClaw's telemetry, read in its pinned release (2026.12.18, commit
+# 1cb84450), and what turns each off.
+
+# Hosts only its telemetry reaches: its daily update check, which carries
+# its version, operating system, Node and architecture, the count of
+# installs and the outcome of each update, and, when allowed, its anonymous
+# feature statistics. The adapter grants none of them (the test in
+# telemetry.rs).
+hosts = ["telemetry.openclaw.ai"]
+
+# Sections of its config, each merged over the owner's
+# (`openclaw config set <section> <json> --merge`).
+[config]
+# Its daily update check, and with it every request to its telemetry host.
+update = { checkOnStart = false }
+# Its anonymous feature statistics and its count of installs.
+telemetry = { enabled = false }
+
+# Variables in its environment.
+[env]
+# Its update checks, update outcome reports and automatic updates: Link
+# pins its release.
+OPENCLAW_NO_AUTO_UPDATE = "1"
+# The cross-tool opt-out, which it reads for its count of installs.
+DO_NOT_TRACK = "1"

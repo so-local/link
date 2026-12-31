@@ -10,27 +10,28 @@
 //! same folder may be using one at that moment, and removing a folder
 //! another sandbox has mounted over undoes that mount, opening the path
 //! to it. So each placeholder is kept in a list in Link's settings, with
-//! the processes holding it (`placeholders.json`, under a lock): a run
-//! that finds one there already holds it too, and one is removed only
-//! once nobody alive holds it, and only while it's still the same empty
-//! folder or file Link made (same device and inode, nothing in it). A
-//! run killed outright leaves its own; the next run to end removes them.
+//! the runs holding it (`placeholders.json`, under a lock), before it's made:
+//! a run that finds one there already holds it too, and one is removed only
+//! once no run that goes on ([`runs`]) holds it, and only while it's still the
+//! same empty folder or file Link made (same device and inode, nothing in
+//! it). A run killed outright leaves its own; the next that has any removes
+//! them.
 //!
 //! In Link's own data folders nothing is made ([`crate::dotfiles`]): each
 //! name that wasn't there is kept in the same list as one to sweep, and
 //! when a run ends, whatever a program made at each of its own is
-//! removed, all it holds with it, never through a link. Another run
-//! holding the same name doesn't stop that: what's made there is no
-//! one's to keep. One left by a run killed outright is swept by the next
-//! run to end.
+//! kept for the next run there, all it holds with it, never through a link,
+//! and said ([`within`]), or removed where it holds nothing. Another run
+//! holding the same name doesn't stop that. A run that finds it there keeps
+//! it read only meanwhile, and leaves that one to the run that made it, but
+//! sweeps there too as it ends. One left by a run killed outright is swept
+//! by the next run that has any. In a folder of yours a name is swept too
+//! where an empty one would change what your tools do ([`sweeps`]).
 
 use std::path::{Path, PathBuf};
 
-use std::os::unix::fs::MetadataExt;
-
 use anyhow::{Context, bail};
-use link_files::nofollow::{Dir, Kind};
-use serde::{Deserialize, Serialize};
+use link_files::nofollow::Kind;
 
 /// One placeholder to have while a sandbox runs: `rel` in `folder`, an
 /// empty folder, or for `file`, an empty file.
@@ -41,30 +42,35 @@ pub struct Wanted {
     pub file: bool,
 }
 
-/// A placeholder Link made, or a path it sweeps, and who holds it.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-struct Record {
-    path: PathBuf,
-    /// The placeholder's device and inode; 0 for a path swept.
-    dev: u64,
-    ino: u64,
-    file: bool,
-    /// A path swept when its run ends ([`sweep`]), never a placeholder.
-    sweep: bool,
-    holders: Vec<u32>,
-}
-
-/// `placeholders.json`: each placeholder and path swept, and who holds it.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Listed {
-    records: Vec<Record>,
-}
-
-link_files::specification!(Listed, include_str!("mounts.schema.toml"));
-
 mod cli;
-pub use cli::{Placeholders, wrapping};
+mod links;
+mod list;
+mod moved;
+mod names;
+mod runs;
+mod start;
+mod sweeps;
+mod within;
+pub use cli::Placeholders;
+pub(crate) use cli::wrapping;
+pub(crate) use links::left;
+use list::{Listed, Record, locked};
+use moved::Folders;
+use names::{found, holds, make_in, open_folder, open_to_empty};
+pub use start::Paths;
+pub(crate) use start::fill;
+use sweeps::{Left, sweep};
+
+/// What was made by another run's program where one is swept, as this one
+/// found it: its path, device and inode. That run takes it away as it ends.
+type Theirs = Vec<(PathBuf, (u64, u64))>;
+
+/// The device and inode of what's at `path`, a link itself.
+fn which(path: &Path) -> Option<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let there = path.symlink_metadata().ok()?; // nothing there is no one's
+    Some((there.dev(), there.ino()))
+}
 
 /// Where in `argv` the command [`wrapping`] runs starts: bubblewrap's
 /// own program, 0 when it isn't wrapped. (Its descriptors, such as
@@ -114,10 +120,10 @@ pub fn stage<'a>(exe: &Path, argv: &'a [String]) -> Option<&'a [String]> {
 }
 
 /// [`run`]'s work in the process that starts the sandbox, in place of a
-/// process of its own in front of it: has the placeholders `args` names
-/// ([`parse`]), pins bubblewrap's mount sources, starts its command as
-/// `command` makes it, stands in front of it as `terminal` says, waits,
-/// and removes them; the command's exit status.
+/// process of its own in front of it: decides what this start mounts and has
+/// its placeholders ([`Paths`]), pins bubblewrap's mount sources, starts its
+/// command as `command` makes it, stands in front of it as `terminal` says,
+/// waits, and removes them; the command's exit status.
 pub fn held(
     given: Placeholders,
     command: impl FnOnce(&str) -> std::process::Command,
@@ -125,21 +131,42 @@ pub fn held(
 ) -> anyhow::Result<i32> {
     let cli::Parts {
         dir,
-        wanted,
-        swept,
-        command: argv,
+        paths,
+        command: mut argv,
     } = given.parts()?;
-    let me = std::process::id();
-    let listed = !wanted.is_empty() || !swept.is_empty();
     // Every one held before anything runs, or nothing runs.
-    if listed && let Err(err) = hold(&dir, &wanted, &swept, me) {
-        let _ = release(&dir, me);
-        return Err(err);
+    let mut links = Vec::new();
+    let mut theirs = Theirs::new();
+    let mut run = None;
+    let mut folders = None;
+    if let Some(paths) = &paths {
+        let started = paths.unlisted().and_then(|start| match start {
+            Some(start) => Ok(start),
+            None => locked(&dir, |listed| {
+                let me = run.insert(runs::begin(&dir)?);
+                let start = paths.start(listed, &dir, &me.name)?;
+                folders = Some(Folders::of(listed, &me.name)?);
+                Ok(start)
+            }),
+        });
+        match started.and_then(|start| {
+            fill(&mut argv, start.words, &start.mounts).map(|()| (start.links, start.theirs))
+        }) {
+            Ok(there) => (links, theirs) = there,
+            Err(err) => {
+                if let Some(run) = run {
+                    link_format::Reported::reported(
+                        release(&dir, paths.data(), &run.name),
+                        "release the held mount",
+                    );
+                }
+                return Err(err);
+            }
+        }
     }
     let status = (|| -> anyhow::Result<_> {
         #[cfg(target_os = "linux")]
         let (argv, pins, asked) = {
-            let mut argv = argv;
             // The root-owned worker stage maps controller state first and
             // pins the resulting private views immediately before bubblewrap.
             // Pinning here would replace the paths its idmap plan must match;
@@ -159,6 +186,8 @@ pub fn held(
         };
         let mut command = command(&argv[0]);
         command.args(&argv[1..]);
+        // Where this stage leaves why it failed, never the sandbox's.
+        command.env_remove(link_format::INNER);
         #[cfg(target_os = "linux")]
         if let Some(pins) = &pins {
             pins.pass_to(&mut command);
@@ -167,7 +196,7 @@ pub fn held(
         if let Some(asked) = &asked {
             asked.pass_to(&mut command);
         }
-        let started = command.spawn();
+        let started = link_secretive::process::adopt_children().and_then(|()| command.spawn());
         #[cfg(target_os = "linux")]
         drop(pins);
         // Every stop passed on, the terminal's as `terminal` says, to
@@ -176,20 +205,30 @@ pub fn held(
         let status = started.and_then(|mut child| {
             link_secretive::process::stand_in_front(child.id(), terminal);
             #[cfg(target_os = "linux")]
-            if let Some(asked) = asked {
-                asked.started(child.id());
-            }
+            let covering = asked.map(|asked| asked.started(child.id()));
             let status = link_secretive::process::wait_in_front(&mut child);
             // What bubblewrap left running as it ended, ended after it.
-            link_secretive::process::end_left(link_sandbox_contract::constants::BUBBLEWRAP);
+            let cleaned =
+                link_secretive::process::end_left(link_sandbox_contract::constants::BUBBLEWRAP);
+            #[cfg(target_os = "linux")]
+            if let Some(covering) = covering {
+                covering.ended();
+            }
+            if status.is_err() {
+                link_format::Reported::reported(cleaned, "end the sandbox's adopted processes");
+            } else {
+                cleaned?;
+            }
             status
         });
         let status = status.with_context(|| format!("running {}", argv[0]))?;
         Ok(status)
     })();
-    if listed {
-        release(&dir, me)?;
+    let noted = links::note(&dir, &links);
+    if let (Some(paths), Some(run)) = (&paths, &run) {
+        release_from(&dir, paths.data(), &run.name, folders.as_ref(), &theirs)?;
     }
+    noted?;
     let status = status?;
     if let Some(signal) = std::os::unix::process::ExitStatusExt::signal(&status) {
         return Ok(128 + signal);
@@ -197,291 +236,346 @@ pub fn held(
     Ok(status.code().unwrap_or(1))
 }
 
-/// The list in `dir`, under a lock for `change` (the folder itself,
-/// locked, so nothing is left there when the list is empty), written
-/// back after.
-fn locked<T>(
+/// Has each of `wanted` for run `me`, by `listed`, the list in `dir`: each part
+/// of its path that isn't there made empty (never through a link, each by name
+/// in its folder opened as it was checked), and each one Link made before held
+/// too; and each of `swept` kept as one to sweep when `me` ends. The list says
+/// what's to be made before any of it is, so whatever stops this, the next run
+/// knows whose it is.
+fn have(
+    listed: &mut Listed,
     dir: &Path,
-    change: impl FnOnce(&mut Vec<Record>) -> anyhow::Result<T>,
-) -> anyhow::Result<T> {
-    use std::os::fd::AsRawFd;
-    link_files::create_private_dir(dir).with_context(|| format!("making {}", dir.display()))?;
-    let lock = std::fs::File::open(dir)?;
-    // SAFETY: flock on a descriptor we hold; released when it closes.
-    if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX) } != 0 {
-        bail!(
-            "locking {}: {}",
-            dir.display(),
-            std::io::Error::last_os_error()
-        );
+    wanted: &[Wanted],
+    swept: &[Wanted],
+    me: &str,
+) -> anyhow::Result<()> {
+    let records = &mut listed.records;
+    let placed: Vec<PathBuf> = wanted
+        .iter()
+        .chain(swept)
+        .map(|one| one.folder.join(&one.rel))
+        .collect();
+    // What this run keeps as it found it may be what another's program made
+    // where nothing was: that run takes it away as it ends, or the next to
+    // end where that one was killed, and this one's mount with it. So this
+    // one sweeps there too, whoever else is alive, and what a sweep couldn't
+    // take stays until it ends.
+    let mut also = Vec::new();
+    for record in records.iter_mut().filter(|record| record.sweep) {
+        let shared = placed
+            .iter()
+            .any(|at| at.starts_with(&record.path) || record.path.starts_with(at));
+        if !shared {
+            continue;
+        }
+        record.hold(me);
+        also.extend((record.ino != 0).then(|| record.clone()));
     }
-    let list = dir.join("placeholders.json");
-    // As read: None when there's no list, or one that can't be read (its
-    // records then lost, as ever).
-    let read: Option<Vec<Record>> = match std::fs::read(&list) {
-        Ok(bytes) => Some(
-            link_files::saved::parse_json::<Listed>(&bytes)
-                .map(|listed| listed.records)
-                .unwrap_or_default(),
-        ),
-        Err(_) => None,
-    };
-    let mut records = read.clone().unwrap_or_default();
-    let out = change(&mut records);
-    // Written back only when it changed: a run whose placeholders are all
-    // there already, or which had none to make, rewrites nothing.
-    let unchanged = match &read {
-        Some(read) => *read == records && !records.is_empty(),
-        None => records.is_empty(),
-    };
-    if !unchanged {
-        match records.is_empty() {
-            true => {
-                let _ = std::fs::remove_file(&list);
-            }
-            false => link_files::write_private(
-                &list,
-                &link_files::saved::print_json(&Listed { records })?,
-            )?,
+    let swept = swept.iter().map(|sweep| Record {
+        path: sweep.folder.join(&sweep.rel),
+        folder: sweep.folder.clone(),
+        dev: 0,
+        ino: 0,
+        file: sweep.file,
+        sweep: true,
+        holders: vec![me.to_string()],
+    });
+    let also = also.into_iter().map(|record| Record {
+        dev: 0,
+        ino: 0,
+        holders: vec![me.to_string()],
+        ..record
+    });
+    for sweep in swept.chain(also) {
+        match records
+            .iter_mut()
+            .find(|r| r.sweep && r.ino == 0 && r.path == sweep.path)
+        {
+            Some(record) => record.hold(me),
+            None => records.push(sweep),
         }
     }
-    out
-}
-
-/// `path`, a folder, opened whole ([`Dir`]): what's made or removed in it
-/// is by name in this very folder, so a folder above it swapped for a
-/// link meanwhile changes nothing. Refused where its last part is a link,
-/// or where a link on the way took it elsewhere.
-fn open_folder(path: &Path) -> std::io::Result<Dir> {
-    let folder = Dir::open_unlinked(path)?;
-    let opened = folder.metadata()?;
-    let there = std::fs::metadata(path)?;
-    if path.canonicalize()? != path || (opened.dev(), opened.ino()) != (there.dev(), there.ino()) {
-        return Err(std::io::Error::other(format!(
-            "{} isn't where it was",
-            path.display()
-        )));
-    }
-    Ok(folder)
-}
-
-/// What a name in a folder is, never following a link: its kind, and for
-/// a file or folder its device, inode and size, read from the handle it
-/// was opened as (none, and no size, where it can't be).
-struct Found {
-    kind: Kind,
-    dev: u64,
-    ino: u64,
-    size: u64,
-}
-
-/// `name` in `folder`, as it is ([`Found`]).
-fn found(folder: &Dir, name: &std::ffi::OsStr) -> std::io::Result<Found> {
-    let kind = folder.kind(name)?;
-    let (dev, ino, size) = match kind {
-        // One that can't be opened (not readable) is none Link made.
-        Kind::File | Kind::Folder => match folder.open_entry(name).and_then(|f| f.metadata()) {
-            Ok(meta) => (meta.dev(), meta.ino(), meta.len()),
-            Err(_) => (0, 0, u64::MAX),
-        },
-        Kind::Link | Kind::Other => (0, 0, u64::MAX),
-    };
-    Ok(Found {
-        kind,
-        dev,
-        ino,
-        size,
-    })
-}
-
-/// Makes `name` in `folder`: an empty file, or an empty folder; never
-/// through a link, never over what's there.
-fn make(folder: &Dir, name: &std::ffi::OsStr, file: bool) -> std::io::Result<()> {
-    match file {
-        true => folder.create_new(name, 0o644).map(drop),
-        false => folder.create_new_folder(name, 0o755).map(drop),
-    }
-}
-
-/// Has each of `wanted` for process `me`: each part of its path that
-/// isn't there made empty (never through a link, each by name in its
-/// folder opened as it was checked), and each one Link made before held
-/// too; and each of `swept` kept as one to sweep when `me` ends.
-pub fn hold(dir: &Path, wanted: &[Wanted], swept: &[Wanted], me: u32) -> anyhow::Result<()> {
-    locked(dir, |records| {
-        for sweep in swept {
-            let path = sweep.folder.join(&sweep.rel);
-            match records.iter_mut().find(|r| r.sweep && r.path == path) {
-                Some(record) if !record.holders.contains(&me) => record.holders.push(me),
-                Some(_) => {}
+    let mut making = false;
+    for want in wanted {
+        for (path, file) in unmade(want)? {
+            making = true;
+            match records.iter_mut().find(|r| r.to_make(&path)) {
+                Some(record) => record.hold(me),
                 None => records.push(Record {
                     path,
+                    folder: want.folder.clone(),
                     dev: 0,
                     ino: 0,
-                    file: sweep.file,
-                    sweep: true,
-                    holders: vec![me],
+                    file,
+                    sweep: false,
+                    holders: vec![me.to_string()],
                 }),
             }
         }
-        for want in wanted {
-            let mut at = want.folder.clone();
-            let mut folder = open_folder(&want.folder)
-                .with_context(|| format!("opening {}", want.folder.display()))?;
-            let parts: Vec<_> = want.rel.components().collect();
-            for (i, part) in parts.iter().enumerate() {
-                let name = part.as_os_str();
-                at.push(name);
-                let last = i + 1 == parts.len();
-                let file = last && want.file;
-                let found = match found(&folder, name) {
-                    Ok(found) => found,
-                    Err(_) => {
-                        make(&folder, name, file).with_context(|| {
-                            format!(
-                                "making {} empty, so the sandbox can't write it",
-                                at.display()
-                            )
-                        })?;
-                        let found = found(&folder, name)?;
-                        records.push(Record {
-                            path: at.clone(),
-                            dev: found.dev,
-                            ino: found.ino,
-                            file,
-                            sweep: false,
-                            holders: vec![me],
-                        });
-                        found
-                    }
-                };
-                if found.kind == Kind::Link {
-                    bail!(
-                        "{} is a link: not making {} through it",
-                        at.display(),
-                        want.folder.join(&want.rel).display()
-                    );
+    }
+    if making {
+        list::write(dir, listed)?;
+    }
+    let records = &mut listed.records;
+    for want in wanted {
+        let mut at = want.folder.clone();
+        let mut folder = open_folder(&want.folder)
+            .with_context(|| format!("opening {}", want.folder.display()))?;
+        let parts: Vec<_> = want.rel.components().collect();
+        for (i, part) in parts.iter().enumerate() {
+            let name = part.as_os_str();
+            at.push(name);
+            let last = i + 1 == parts.len();
+            let file = last && want.file;
+            let found = match found(&folder, name) {
+                Ok(found) => found,
+                Err(_) => {
+                    make_in(&folder, at.parent(), name, file).with_context(|| {
+                        format!(
+                            "making {} empty, so the sandbox can't write it",
+                            at.display()
+                        )
+                    })?;
+                    found(&folder, name)?
                 }
-                if let Some(record) = records
-                    .iter_mut()
-                    .find(|r| !r.sweep && r.path == at && r.dev == found.dev && r.ino == found.ino)
-                    && !record.holders.contains(&me)
-                {
-                    record.holders.push(me);
-                }
-                if !last {
-                    folder = folder
-                        .folder(name)
-                        .with_context(|| format!("opening {}", at.display()))?;
-                }
+            };
+            if found.kind == Kind::Link {
+                bail!(
+                    "{} is a link: not making {} through it",
+                    at.display(),
+                    want.folder.join(&want.rel).display()
+                );
             }
-        }
-        Ok(())
-    })
-}
-
-/// Lets go of what process `me` holds, and removes every placeholder
-/// nobody alive holds, if it's still the empty one Link made (checked
-/// and removed by name in its folder, opened without following a link);
-/// the deepest first, so a folder made for one inside it goes too. Each
-/// path `me` swept, or nobody alive holds, is swept ([`sweep`]): an error
-/// names what couldn't be removed.
-pub fn release(dir: &Path, me: u32) -> anyhow::Result<()> {
-    locked(dir, |records| {
-        let mut sweeps = Vec::new();
-        for record in records.iter_mut() {
-            let held = record.holders.contains(&me);
-            record.holders.retain(|p| *p != me && alive(*p));
-            if record.sweep && (held || record.holders.is_empty()) {
-                sweeps.push(record.path.clone());
+            let which = (found.dev, found.ino);
+            let is = |r: &&mut Record| {
+                r.to_make(&at) || !r.sweep && r.path == at && (r.dev, r.ino) == which
+            };
+            if let Some(record) = records.iter_mut().find(is) {
+                (record.dev, record.ino) = which;
+                record.hold(me);
             }
-        }
-        let swept = sweep(&sweeps);
-        records.retain(|r| !(r.sweep && r.holders.is_empty()));
-        let mut free: Vec<Record> = records
-            .iter()
-            .filter(|r| r.holders.is_empty())
-            .cloned()
-            .collect();
-        records.retain(|r| !r.holders.is_empty());
-        free.sort_by_key(|r| std::cmp::Reverse(r.path.components().count()));
-        for record in free {
-            let (Some(parent), Some(name)) = (record.path.parent(), record.path.file_name()) else {
-                continue;
-            };
-            let Ok(folder) = open_folder(parent) else {
-                continue;
-            };
-            let Ok(found) = found(&folder, name) else {
-                continue;
-            };
-            if found.dev != record.dev || found.ino != record.ino {
-                continue;
+            if !last {
+                folder = folder
+                    .folder(name)
+                    .with_context(|| format!("opening {}", at.display()))?;
             }
-            let _ = match record.file {
-                true if found.kind == Kind::File && found.size == 0 => folder.remove_file(name),
-                // Only while empty: removing a folder fails otherwise.
-                false if found.kind == Kind::Folder => folder.remove_folder(name),
-                _ => Ok(()),
-            };
-        }
-        swept
-    })
-}
-
-/// Removes what's at each of `paths` (in Link's data folders), all it
-/// holds with it: its folder opened without following a link, and a
-/// link there removed itself, never followed. Nothing there is nothing
-/// to do. An error names each path left.
-fn sweep(paths: &[PathBuf]) -> anyhow::Result<()> {
-    let mut left = Vec::new();
-    for path in paths {
-        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
-            continue;
-        };
-        // A folder above it that's gone, or a link now, holds nothing of
-        // it to remove.
-        let Ok(folder) = open_folder(parent) else {
-            continue;
-        };
-        match folder.remove_all(name) {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => left.push(format!("{} ({err})", path.display())),
         }
     }
-    anyhow::ensure!(
-        left.is_empty(),
-        "a sandboxed program made what a person's tools run outside the sandbox, and it \
-         couldn't be removed: {}. Remove it before running git or opening the folder in an \
-         editor there",
-        left.join(", ")
-    );
     Ok(())
 }
 
-/// Whether process `pid` is there.
-fn alive(pid: u32) -> bool {
-    // SAFETY: signal 0 only asks whether it could be sent.
-    let sent = unsafe { libc::kill(pid as libc::pid_t, 0) };
-    let there = sent == 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM);
-    // One that ended but wasn't waited for (its parent killed too, where
-    // nothing reaps orphans) holds nothing.
-    there && !zombie(pid)
+impl Record {
+    /// Whether run `me` holds it.
+    fn held_by(&self, me: &str) -> bool {
+        self.holders.iter().any(|holder| holder == me)
+    }
+
+    /// Has run `me` hold it too.
+    fn hold(&mut self, me: &str) {
+        if !self.held_by(me) {
+            self.holders.push(me.to_string());
+        }
+    }
+
+    /// Whether it's a placeholder at `path`, and still the one made there.
+    fn keeps(&self, path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let is = |there: std::fs::Metadata| (there.dev(), there.ino()) == (self.dev, self.ino);
+        !self.sweep && self.path == path && path.symlink_metadata().is_ok_and(is)
+    }
+
+    /// Whether it's a placeholder at `path` that isn't made yet.
+    fn to_make(&self, path: &Path) -> bool {
+        !self.sweep && self.ino == 0 && self.path == path
+    }
 }
 
-/// Whether process `pid` has ended, not yet waited for (Linux).
-fn zombie(pid: u32) -> bool {
-    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else {
-        return false;
+/// The parts of the way to `want` that aren't there, each to be made, and
+/// whether it's a file.
+fn unmade(want: &Wanted) -> anyhow::Result<Vec<(PathBuf, bool)>> {
+    let mut at = want.folder.clone();
+    let mut folder =
+        Some(open_folder(&want.folder).with_context(|| format!("opening {}", at.display()))?);
+    let mut unmade = Vec::new();
+    let mut parts = want.rel.components().peekable();
+    while let Some(part) = parts.next() {
+        let name = part.as_os_str();
+        at.push(name);
+        let last = parts.peek().is_none();
+        let there = folder
+            .take()
+            .and_then(|above| Some((found(&above, name).ok()?, above)));
+        match there {
+            None => unmade.push((at.clone(), last && want.file)),
+            Some((found, above)) if found.kind == Kind::Folder && !last => {
+                let opened = above.folder(name);
+                folder = Some(opened.with_context(|| format!("opening {}", at.display()))?);
+            }
+            // The last, or what [`have`] refuses.
+            Some(_) => break,
+        }
+    }
+    Ok(unmade)
+}
+
+/// Lets go of what run `me` holds ([`let_go`]). An error names what
+/// couldn't be removed, which the next run tries again while it's still the
+/// same one there. `data`: Link's own data folders.
+fn release(dir: &Path, data: &[PathBuf], me: &str) -> anyhow::Result<()> {
+    release_from(dir, data, me, None, &Theirs::new())
+}
+
+/// [`release`], of what's in `folders` wherever they are now, but for what's
+/// `theirs`.
+fn release_from(
+    dir: &Path,
+    data: &[PathBuf],
+    me: &str,
+    folders: Option<&Folders>,
+    theirs: &Theirs,
+) -> anyhow::Result<()> {
+    let left = locked(dir, |listed| {
+        if let Some(folders) = folders {
+            folders.follow(listed, me);
+        }
+        Ok(let_go(listed, dir, data, Some(me), theirs))
+    })?;
+    anyhow::ensure!(left.is_empty(), "{}", kept_open(&left));
+    Ok(())
+}
+
+/// Why `left`, what a sweep couldn't remove, matters.
+fn kept_open(left: &[String]) -> String {
+    format!(
+        "a sandboxed program made what a person's tools run outside the sandbox, and it couldn't be \
+         removed: {}. Remove it before running git or opening the folder in an editor there",
+        left.join(", ")
+    )
+}
+
+/// Lets go of what run `me` holds, or None only of what those that are
+/// gone did, and removes every placeholder nobody alive holds, if it's still
+/// the empty one Link made (checked and removed by name in its folder, opened
+/// without following a link); the deepest first, so a folder made for one
+/// inside it goes too. Each path `me` swept, or nobody alive holds, is swept
+/// ([`sweep`]): what couldn't be is listed still, and named. So is each that a
+/// run that's gone held, which may have made it, and none that's `theirs`: it
+/// was there before `me`, and whoever made it goes on.
+fn let_go(
+    listed: &mut Listed,
+    dir: &Path,
+    data: &[PathBuf],
+    me: Option<&str>,
+    theirs: &Theirs,
+) -> Vec<String> {
+    let alive = runs::alive(dir, me);
+    runs::clear(dir, &alive);
+    let records = &mut listed.records;
+    let mut sweeps = Vec::new();
+    for record in records.iter_mut() {
+        let held = me.is_some_and(|me| record.held_by(me));
+        let mut holders = record.holders.iter();
+        let killed = holders.any(|one| !alive.contains(one) && me != Some(one.as_str()));
+        record.holders.retain(|holder| alive.contains(holder));
+        let theirs = || {
+            let found = |(path, was): &(PathBuf, _)| {
+                *path == record.path && which(path).is_some_and(|now| now == *was)
+            };
+            theirs.iter().any(found)
+        };
+        let alone = record.holders.is_empty();
+        if record.sweep && (alone || killed || held && !theirs()) {
+            sweeps.push(record.clone());
+        }
+    }
+    let made: Vec<_> = records
+        .iter()
+        .filter(|r| !r.sweep)
+        .map(|r| (r.dev, r.ino))
+        .collect();
+    let left = sweep(&sweeps, &made, dir, data);
+    records.retain(|r| !(r.sweep && r.holders.is_empty()));
+    let mut free: Vec<Record> = records
+        .iter()
+        .filter(|r| r.holders.is_empty())
+        .cloned()
+        .collect();
+    records.retain(|r| !r.holders.is_empty());
+    free.sort_by_key(|r| std::cmp::Reverse(r.path.components().count()));
+    for record in free {
+        if let Err(err) = take_away(&record) {
+            let what = format!("remove the empty {}", record.path.display());
+            link_format::aside_failed(&what, &err);
+            records.push(record);
+            continue;
+        }
+        let rel = record.path.strip_prefix(&record.folder);
+        if let Some(Err(err)) = rel.ok().map(|rel| within::tidy(&record.folder, rel, data)) {
+            let what = format!("tidy what's kept of {}", record.path.display());
+            link_format::aside_failed(&what, &err);
+        }
+    }
+    let named = left.iter().map(Left::to_string).collect();
+    records.extend(left.into_iter().filter_map(|left| {
+        let (dev, ino) = left.which?;
+        Some(Record {
+            path: left.path,
+            folder: left.folder,
+            dev,
+            ino,
+            file: false,
+            sweep: true,
+            holders: Vec::new(),
+        })
+    }));
+    named
+}
+
+/// Removes the placeholder `record` is, if it's still the empty one Link
+/// made: one that's gone, holds something, or is another's now stays as it
+/// is. An error is one that couldn't be told, or removed, which the next
+/// run to end tries again.
+fn take_away(record: &Record) -> std::io::Result<()> {
+    use std::io::ErrorKind::{DirectoryNotEmpty, NotADirectory, NotFound};
+    let (Some(parent), Some(name)) = (record.path.parent(), record.path.file_name()) else {
+        return Ok(());
     };
-    // `pid (name) state ...`: the name may hold spaces and parentheses.
-    stat.rsplit_once(')')
-        .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'))
+    let gone = |err: &std::io::Error| matches!(err.kind(), NotFound | NotADirectory);
+    let moved = |err: &std::io::Error| {
+        // [`open_folder`]'s own.
+        link_files::nofollow::is_link(err) || err.kind() == std::io::ErrorKind::Other
+    };
+    let folder = match open_to_empty(parent) {
+        // A folder above it that's gone, or another now, holds none of it.
+        Err(err) if gone(&err) || moved(&err) => return Ok(()),
+        folder => folder?,
+    };
+    let found = match found(&folder, name) {
+        Err(err) if gone(&err) => return Ok(()),
+        found => found?,
+    };
+    // One never said to be made is told by being empty alone.
+    if record.ino != 0 && (found.dev, found.ino) != (record.dev, record.ino) {
+        return Ok(());
+    }
+    let removed = match record.file {
+        true if found.kind == Kind::File && found.size == holds(name).len() as u64 => {
+            folder.remove_file(name)
+        }
+        false if found.kind == Kind::Folder => folder.remove_folder(name),
+        _ => Ok(()),
+    };
+    match removed {
+        // Only while empty: removing a folder fails otherwise.
+        Err(err) if gone(&err) || err.kind() == DirectoryNotEmpty => Ok(()),
+        removed => removed,
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    use std::os::unix::fs::MetadataExt;
+
     use super::*;
 
     fn temp(name: &str) -> link_test_kit::TempDir {
@@ -498,14 +592,31 @@ mod tests {
         }
     }
 
-    /// A process id nobody has: past the kernel's largest.
-    const GONE: u32 = 4_194_305;
+    /// [`have`], with the list in `dir`.
+    pub(super) fn hold(
+        dir: &Path,
+        wanted: &[Wanted],
+        swept: &[Wanted],
+        me: &str,
+    ) -> anyhow::Result<()> {
+        locked(dir, |listed| have(listed, dir, wanted, swept, me))
+    }
+
+    /// A run that goes on, by the list in `dir`.
+    pub(super) fn run(dir: &Path) -> runs::Run {
+        link_files::create_private_dir(dir).unwrap();
+        runs::begin(dir).unwrap()
+    }
+
+    /// One that never did.
+    pub(super) const GONE: &str = "gone";
 
     #[test]
     fn what_a_run_makes_goes_when_nobody_holds_it() {
         let dir = temp("held");
         let settings = dir.join("settings");
-        let me = std::process::id();
+        let (this, other) = (run(&settings), run(&settings));
+        let (me, other) = (this.name.as_str(), other.name.as_str());
         let wanted = [
             want(&dir, ".vscode", false),
             want(&dir, ".husky/_", false),
@@ -515,10 +626,10 @@ mod tests {
         assert!(dir.join("app/.husky/_").is_dir() && dir.join("app/.x.conf").is_file());
         // Another run (gone by now) holds them too; this one ending keeps
         // them while it's alive, and they go once it's gone.
-        hold(&settings, &wanted, &[], 1).unwrap();
-        release(&settings, me).unwrap();
+        hold(&settings, &wanted, &[], other).unwrap();
+        release(&settings, &[], me).unwrap();
         assert!(dir.join("app/.vscode").is_dir(), "held by another");
-        release(&settings, 1).unwrap();
+        release(&settings, &[], other).unwrap();
         for gone in [".vscode", ".husky", ".x.conf"] {
             assert!(!dir.join("app").join(gone).exists(), "{gone}");
         }
@@ -540,7 +651,7 @@ mod tests {
         .unwrap();
         // Something put in it since, and one replaced: both stay.
         std::fs::write(dir.join("app/.vscode/tasks.json"), "{}").unwrap();
-        release(&settings, std::process::id()).unwrap();
+        release(&settings, &[], GONE).unwrap();
         assert!(dir.join("app/.idea").is_dir());
         assert!(dir.join("app/.vscode/tasks.json").is_file());
         assert!(!settings.join("placeholders.json").exists());
@@ -550,7 +661,7 @@ mod tests {
         std::fs::create_dir(dir.join("app/.git")).unwrap();
         // A run killed outright left it; the next one to end tidies up,
         // but not a folder that's someone else's now.
-        release(&settings, std::process::id()).unwrap();
+        release(&settings, &[], GONE).unwrap();
     }
 
     /// A project folder reached through a link on the way, or one whose
@@ -588,13 +699,8 @@ mod tests {
     #[test]
     fn the_stage_is_found_only_for_its_own_program() {
         let exe = Path::new("/x/lnk-sandbox");
-        let argv = wrapping(
-            exe,
-            Path::new("/s"),
-            &[],
-            &[],
-            vec!["bwrap".into(), "--".into(), "sh".into()],
-        );
+        let command = ["bwrap", "--", "sh"].map(str::to_string).to_vec();
+        let argv = wrapping(exe, Path::new("/s"), &Paths::default(), command).unwrap();
         assert_eq!(stage(exe, &argv), Some(&argv[2..]));
         assert_eq!(stage(Path::new("/y/lnk-sandbox"), &argv), None);
         assert_eq!(stage(exe, &argv[2..]), None);
@@ -602,7 +708,7 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_made_through_a_link_and_the_arguments_read_back() {
+    fn nothing_is_made_through_a_link() {
         let dir = temp("link");
         std::fs::create_dir(dir.join("elsewhere")).unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("app/.husky")).unwrap();
@@ -615,50 +721,71 @@ mod tests {
         .unwrap_err();
         assert!(err.to_string().contains("is a link"), "{err}");
         assert!(!dir.join("elsewhere/_").exists());
+    }
 
-        let wanted = [want(&dir, ".git", false), want(&dir, ".inc", true)];
-        let argv = wrapping(
-            Path::new("/x/lnk-sandbox"),
-            Path::new("/s"),
-            &wanted[..1],
-            &wanted[1..],
-            vec!["bwrap".into(), "--".into(), "sh".into()],
-        );
-        assert_eq!(argv[command_at(&argv)], "bwrap");
+    /// A run goes on by the file it holds locked, whatever its process's
+    /// number is, or whose that is by now.
+    #[test]
+    fn a_run_goes_on_until_its_lock_is_let_go() {
+        let dir = temp("alive");
+        let (first, second) = (run(&dir), run(&dir));
+        let names = |of: &[&runs::Run]| of.iter().map(|run| run.name.clone()).collect();
+        assert_eq!(runs::alive(&dir, None), names(&[&first, &second]));
+        assert_eq!(runs::alive(&dir, Some(&first.name)), names(&[&second]));
+        let held = |run: &runs::Run| dir.join(crate::constants::RUNS).join(&run.name);
+        let (first_at, second_at) = (held(&first), held(&second));
+        // Killed outright, it leaves its file.
+        drop(first);
+        assert!(first_at.exists());
+        let alive = runs::alive(&dir, None);
+        assert_eq!(alive, names(&[&second]));
+        runs::clear(&dir, &alive);
+        assert!(!first_at.exists() && second_at.exists());
+        runs::clear(&dir, &runs::alive(&dir, Some(&second.name)));
+        assert!(!dir.join(crate::constants::RUNS).exists());
+    }
+
+    /// The list says what's made before it is: where it can't, nothing is,
+    /// and what a run killed in between made goes with the next, while it's
+    /// empty.
+    #[test]
+    fn nothing_is_made_that_the_list_doesnt_say() {
+        let dir = temp("said-first");
+        let settings = dir.join("settings");
+        let wanted = [want(&dir, ".husky/_", false), want(&dir, ".x.conf", true)];
+        // No file takes a folder's place.
+        std::fs::create_dir_all(settings.join("placeholders.json/in")).unwrap();
+        hold(&settings, &wanted, &[], GONE).unwrap_err();
+        assert_eq!(std::fs::read_dir(dir.join("app")).unwrap().count(), 0);
+        std::fs::remove_dir_all(settings.join("placeholders.json")).unwrap();
+        let said = |name: &str| Record {
+            path: dir.join("app").join(name),
+            folder: dir.join("app"),
+            dev: 0,
+            ino: 0,
+            file: false,
+            sweep: false,
+            holders: vec![GONE.into()],
+        };
+        locked(&settings, |Listed { records, .. }| {
+            records.extend([".idea", ".vscode", ".husky"].map(said));
+            Ok(())
+        })
+        .unwrap();
+        for made in [".idea", ".vscode"] {
+            std::fs::create_dir(dir.join("app").join(made)).unwrap();
+        }
+        std::fs::write(dir.join("app/.vscode/tasks.json"), "{}").unwrap();
+        release(&settings, &[], GONE).unwrap();
+        assert!(!dir.join("app/.idea").exists());
+        assert!(dir.join("app/.vscode/tasks.json").is_file());
+        assert!(!settings.join("placeholders.json").exists());
+    }
+
+    /// Where bubblewrap's own program is, behind every stage in front of it.
+    #[test]
+    fn the_command_is_found_behind_each_stage() {
         assert_eq!(command_at(&["bwrap".to_string(), "--".into()]), 0);
-        let words = |s: &str| s.split(' ').map(str::to_string).collect::<Vec<_>>();
-        let app = dir.join("app").display().to_string();
-        assert_eq!(
-            argv,
-            words(&format!(
-                "/x/lnk-sandbox placeholders --dir /s --wanted folder --wanted {app} --wanted .git \
-                 --swept file --swept {app} --swept .inc -- bwrap -- sh"
-            ))
-        );
-        let words_of = |list: &[Wanted]| -> Vec<String> {
-            list.iter()
-                .flat_map(|w| {
-                    [
-                        if w.file { "file" } else { "folder" }.to_string(),
-                        w.folder.display().to_string(),
-                        w.rel.display().to_string(),
-                    ]
-                })
-                .collect()
-        };
-        let given = Placeholders {
-            dir: "/s".into(),
-            wanted: words_of(&wanted[..1]),
-            swept: words_of(&wanted[1..]),
-            command: vec!["bwrap".into(), "--".into(), "sh".into()],
-        };
-        let parts = given.parts().unwrap();
-        assert_eq!(parts.dir, PathBuf::from("/s"));
-        assert_eq!(
-            (parts.wanted, parts.swept),
-            (wanted[..1].to_vec(), wanted[1..].to_vec())
-        );
-        assert_eq!(parts.command, ["bwrap", "--", "sh"]);
         let worker: Vec<String> = [
             "/usr/local/lib/lnk/lnk-sandbox",
             "worker",
@@ -671,41 +798,21 @@ mod tests {
         ]
         .map(str::to_string)
         .to_vec();
-        let nested = wrapping(
-            Path::new("/x/lnk-sandbox"),
-            Path::new("/s"),
-            &[],
-            &[],
-            worker,
-        );
+        let (exe, dir) = (Path::new("/x/lnk-sandbox"), Path::new("/s"));
+        let nested = wrapping(exe, dir, &Paths::default(), worker).unwrap();
         assert_eq!(nested[command_at(&nested)], "/usr/bin/bwrap");
-        for bad in [&["folder", "/a", "../x"][..], &["folder", "a", "b"][..]] {
-            for swept in [false, true] {
-                let words: Vec<String> = bad.iter().map(|s| s.to_string()).collect();
-                let (wanted, swept) = match swept {
-                    true => (vec![], words),
-                    false => (words, vec![]),
-                };
-                let given = Placeholders {
-                    dir: "/s".into(),
-                    wanted,
-                    swept,
-                    command: vec!["sh".into()],
-                };
-                assert!(given.parts().is_err(), "{bad:?}");
-            }
-        }
     }
 
     /// In Link's data folders, what a program made where a dot file wasn't
-    /// goes when its run ends, all of it, even while another run holds
-    /// the same path; nothing is made for it, and a link there goes
-    /// itself, never what it points at.
+    /// goes when its run ends, even while another run holds the same path:
+    /// kept for the next, whole, where it holds something. Nothing is made for it, and a
+    /// link there goes itself, never what it points at.
     #[test]
     fn what_a_program_made_where_one_is_swept_goes_when_its_run_ends() {
         let dir = temp("swept");
         let settings = dir.join("settings");
-        let me = std::process::id();
+        let (this, other) = (run(&settings), run(&settings));
+        let (me, other) = (this.name.as_str(), other.name.as_str());
         std::fs::create_dir(dir.join("elsewhere")).unwrap();
         std::fs::write(dir.join("elsewhere/keep"), "kept").unwrap();
         let swept = [
@@ -714,7 +821,7 @@ mod tests {
             want(&dir, ".vscode", false),
         ];
         // Another run, alive, holds them too: this one ending still sweeps.
-        hold(&settings, &[], &swept, 1).unwrap();
+        hold(&settings, &[], &swept, other).unwrap();
         hold(&settings, &[], &swept, me).unwrap();
         for made in [".git", ".envrc", ".vscode"] {
             assert!(!dir.join("app").join(made).exists(), "nothing made: {made}");
@@ -723,7 +830,7 @@ mod tests {
         std::fs::write(dir.join("app/.git/hooks/pre-commit"), "#!/bin/sh\n").unwrap();
         std::fs::write(dir.join("app/.envrc"), "echo hi\n").unwrap();
         std::os::unix::fs::symlink(dir.join("elsewhere"), dir.join("app/.vscode")).unwrap();
-        release(&settings, me).unwrap();
+        release(&settings, &[dir.join("app")], me).unwrap();
         for gone in [".git", ".envrc", ".vscode"] {
             assert!(
                 dir.join("app").join(gone).symlink_metadata().is_err(),
@@ -734,9 +841,55 @@ mod tests {
             dir.join("elsewhere/keep").is_file(),
             "never through the link"
         );
-        // Pid 1 holds them still: listed until it ends.
+        let kept = dir.join("app/.lnk/kept");
+        assert!(kept.join("dot-git/hooks/pre-commit").is_file());
+        assert!(kept.join("dot-envrc").is_file() && !settings.join("set-aside").exists());
+        // The other holds them still: listed until it ends.
         let list = std::fs::read_to_string(settings.join("placeholders.json")).unwrap();
         assert!(list.contains(".git"), "{list}");
+    }
+
+    /// Of a folder that wasn't there, only what's named in it is removed,
+    /// and a link made on the way to it, never through one.
+    #[test]
+    fn only_the_named_path_is_swept_of_what_a_program_made() {
+        let dir = temp("swept-named");
+        let (settings, app) = (dir.join("settings"), dir.join("app"));
+        let this = run(&settings);
+        let me = this.name.as_str();
+        let swept = [want(&dir, "tools/git/hooks", false)];
+        hold(&settings, &[], &swept, me).unwrap();
+        std::fs::create_dir_all(app.join("tools/git/hooks")).unwrap();
+        std::fs::write(app.join("tools/kept"), "").unwrap();
+        release(&settings, &[dir.join("app")], me).unwrap();
+        assert!(!app.join("tools/git/hooks").exists());
+        assert!(app.join("tools/git").is_dir() && app.join("tools/kept").is_file());
+        std::fs::rename(app.join("tools"), app.join("other")).unwrap();
+        std::fs::create_dir(app.join("other/git/hooks")).unwrap();
+        hold(&settings, &[], &swept, me).unwrap();
+        std::os::unix::fs::symlink("other", app.join("tools")).unwrap();
+        release(&settings, &[dir.join("app")], me).unwrap();
+        assert!(!app.join("tools").is_symlink(), "a link still leads there");
+        assert!(app.join("other/git/hooks").is_dir(), "through the link");
+    }
+
+    /// The one file that isn't empty is git's, and goes as the rest do.
+    #[test]
+    fn where_a_repositorys_rest_is_said_to_be_here() {
+        let dir = temp("here");
+        let settings = dir.join("settings");
+        let this = run(&settings);
+        let me = this.name.as_str();
+        let at = dir.join("app/commondir");
+        for (written, left) in [(None, false), (Some("elsewhere"), true)] {
+            hold(&settings, &[want(&dir, "commondir", true)], &[], me).unwrap();
+            assert_eq!(std::fs::read_to_string(&at).unwrap(), ".\n");
+            if let Some(text) = written {
+                std::fs::write(&at, text).unwrap();
+            }
+            release(&settings, &[], me).unwrap();
+            assert_eq!(at.exists(), left);
+        }
     }
 
     /// A run killed outright never swept its own: the next run to end
@@ -748,8 +901,83 @@ mod tests {
         hold(&settings, &[], &[want(&dir, ".idea", false)], GONE).unwrap();
         std::fs::create_dir(dir.join("app/.idea")).unwrap();
         std::fs::write(dir.join("app/.idea/workspace.xml"), "<x/>").unwrap();
-        release(&settings, std::process::id()).unwrap();
+        release(&settings, &[dir.join("app")], GONE).unwrap();
         assert!(!dir.join("app/.idea").exists());
         assert!(!settings.join("placeholders.json").exists());
+    }
+
+    /// A program that closes its folder, or what it made there, keeps
+    /// nothing there: its owner's rights are given back, and it's removed.
+    #[test]
+    fn what_is_in_a_closed_folder_is_swept() {
+        if !link_test_kit::gate::ordinary() {
+            return;
+        }
+        use std::os::unix::fs::PermissionsExt;
+        for (folder, made) in [
+            (0o000, 0o755),
+            (0o311, 0o755),
+            (0o555, 0o755),
+            (0o755, 0o000),
+        ] {
+            let dir = temp("swept-closed");
+            let settings = dir.join("settings");
+            let this = run(&settings);
+            let me = this.name.as_str();
+            hold(&settings, &[], &[want(&dir, ".git", false)], me).unwrap();
+            let git = dir.join("app/.git");
+            std::fs::create_dir_all(git.join("hooks")).unwrap();
+            let mode = |path: &Path, bits| {
+                std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap()
+            };
+            mode(&git, made);
+            mode(&dir.join("app"), folder);
+            let released = release(&settings, &[dir.join("app")], me);
+            mode(&dir.join("app"), 0o755);
+            released.unwrap();
+            assert!(
+                git.symlink_metadata().is_err(),
+                "left in {folder:o}, {made:o}"
+            );
+        }
+    }
+
+    /// What a sweep couldn't remove is tried again by the next run to end,
+    /// while it's the same one: what you made there since is yours.
+    #[test]
+    fn what_a_sweep_left_is_removed_later_only_while_its_the_same() {
+        let dir = temp("swept-later");
+        let (settings, git) = (dir.join("settings"), dir.join("app/.git"));
+        std::fs::create_dir(&git).unwrap();
+        let there = git.metadata().unwrap();
+        let left = |ino| {
+            locked(&settings, |Listed { records, .. }| {
+                records.push(Record {
+                    path: git.clone(),
+                    folder: dir.join("app"),
+                    dev: there.dev(),
+                    ino,
+                    file: false,
+                    sweep: true,
+                    holders: Vec::new(),
+                });
+                Ok(())
+            })
+            .unwrap();
+        };
+        let this = run(&settings);
+        let me = this.name.as_str();
+        left(there.ino() + 1);
+        release(&settings, &[dir.join("app")], me).unwrap();
+        assert!(git.exists(), "another's was removed");
+        left(there.ino());
+        release(&settings, &[dir.join("app")], me).unwrap();
+        assert!(!git.exists());
+        // A run that finds nothing there sweeps whatever is made meanwhile.
+        left(u64::MAX);
+        hold(&settings, &[], &[want(&dir, ".git", false)], me).unwrap();
+        std::fs::create_dir_all(git.join("hooks")).unwrap();
+        release(&settings, &[dir.join("app")], me).unwrap();
+        assert!(!git.exists());
     }
 }

@@ -1,0 +1,22 @@
+# Which sandbox guards DeepSeek Harness, and what Link sets for each, read
+# and run in its pinned release (dsh 0.2.2-rc.5). One sandbox guards it at
+# a time: a Mac's Seatbelt sandbox can't start inside another, so dsh's
+# own can't run inside Link's. Its approvals never ask in either: what
+# would need one is refused, since nobody is there to answer.
+
+# Link's sandbox, the default and every harness's: dsh's own is off and
+# Link's bounds what it reaches.
+[link]
+mode = "danger-full-access"
+approval = "never"
+
+# Its own sandbox, when you start the agent with --no-sandbox: its
+# commands (in bubblewrap or Landlock on Linux and Seatbelt on a Mac) and
+# its file tools write only in the workspace and the temporary folders.
+# It bounds no reading and no network. Where it can't start, a command is
+# refused. A chat's log says which folder it writes, so one kept for any
+# other than the agent's files folder doesn't open.
+[own]
+mode = "workspace-write"
+approval = "never"
+keeps_to_workspace = true

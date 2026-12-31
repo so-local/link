@@ -8,7 +8,7 @@ use link_harness_wire::evidence::{
 fn export(events: Vec<Event>) -> Session {
     session(
         &Agent::new("main").unwrap(),
-        &Thread::new("link:main").unwrap(),
+        &Thread::new("chat:mainmainmain").unwrap(),
         Snapshot {
             events,
             read: ReadState::Complete,
@@ -32,7 +32,6 @@ fn proposal(seq: u64) -> Event {
             Evidence::new(Record::Proposed(Proposal {
                 phase: Phase::Turn,
                 attempt: "attempt".into(),
-                work: None,
                 started_unix_ms: 0,
                 calls: vec![ProposedCall {
                     provider_id: "repeated".into(),
@@ -205,4 +204,40 @@ fn repeated_provider_ids_have_distinct_native_portable_ids() {
         manifest.events[0].evidence.as_ref().unwrap().record,
         proposal(1).evidence.unwrap().record
     );
+}
+
+/// A command goes out and comes back as one: a goal that ended stays
+/// ended, and the conversation is divided where it was reset.
+#[test]
+fn a_command_comes_back_as_a_command() {
+    let ran = |text: &str, failed| Event {
+        role: event::COMMAND.into(),
+        text: text.into(),
+        failed,
+        ..Event::default()
+    };
+    let ended = format!("{} it holds: all done", crate::goal::ENDED);
+    let events = vec![
+        Event::user(&crate::goal::set("tests pass")),
+        ran("/chat:goal --clear", false),
+        Event::user(&crate::goal::set("ship it")),
+        ran(&ended, false),
+        ran("/chat:reset", true),
+        ran("/chat:reset", false),
+        Event::user("hello"),
+    ];
+    let numbered = events
+        .into_iter()
+        .zip(1..)
+        .map(|(event, seq)| Event { seq, ..event });
+    let out = export(numbered.collect());
+    let back: Vec<Event> = super::super::carried(&out.updates)
+        .into_iter()
+        .map(|(event, _)| event)
+        .collect();
+    assert_eq!(crate::goal::current(&back), None);
+    let resets = back.iter().filter(|event| crate::commands::is_new(event));
+    assert_eq!(resets.count(), 1);
+    // As it's shown, and exported again, it is as it was.
+    assert_eq!(super::super::replayed(&back), out.updates);
 }

@@ -34,6 +34,13 @@ pub trait Folder: Send + 'static {
     fn duplicate(&self) -> std::io::Result<Self>
     where
         Self: Sized;
+
+    /// `line`, one event's, as a frame keeps it: as it is, unless its
+    /// store's events can't all be read back as they were written. Asked
+    /// only as a line is framed, never as one is appended.
+    fn framed<'a>(&self, line: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        std::borrow::Cow::Borrowed(line)
+    }
 }
 
 /// `events.zst` in `folder`, whole: none when it isn't there.
@@ -104,7 +111,7 @@ struct Framing {
     last: u64,
 }
 
-fn framing(lines: &[u8], last: u64) -> anyhow::Result<Framing> {
+fn framing(folder: &impl Folder, lines: &[u8], last: u64) -> anyhow::Result<Framing> {
     let mut framing = Framing {
         lines: Vec::with_capacity(lines.len()),
         end: 0,
@@ -115,9 +122,10 @@ fn framing(lines: &[u8], last: u64) -> anyhow::Result<Framing> {
             break;
         }
         framing.end += line.len();
-        let event: Value = serde_json::from_slice(line).context("reading an event")?;
+        let line = folder.framed(line);
+        let event: Value = serde_json::from_slice(&line).context("reading an event")?;
         if let Some(seq) = super::super::seq_of(&event).filter(|seq| *seq > framing.last) {
-            framing.lines.extend_from_slice(line);
+            framing.lines.extend_from_slice(&line);
             framing.last = seq;
         }
     }
@@ -154,7 +162,7 @@ pub fn appended(folder: &impl Folder, tail: &mut std::fs::File) {
 /// whose folds were lost.
 fn fold_now(folder: &impl Folder, tail: &std::fs::File, lines: &[u8]) -> anyhow::Result<()> {
     let (frames, whole) = whole_frames(folder)?;
-    let framed = framing(lines, last_in(&frames[..whole])?)?;
+    let framed = framing(folder, lines, last_in(&frames[..whole])?)?;
     let encoded = match framed.lines.is_empty() {
         true => Vec::new(),
         false => vec![encode(&framed.lines)?],
@@ -189,7 +197,7 @@ fn fold_aside(folder: &impl Folder, handed: Handed) -> anyhow::Result<()> {
         return Ok(());
     }
     let (frames, whole) = whole_frames(folder)?;
-    let framed = framing(&lines, last_in(&frames[..whole])?)?;
+    let framed = framing(folder, &lines, last_in(&frames[..whole])?)?;
     lock_fd(fd, libc::LOCK_UN)?;
     let mut written = Vec::new();
     if !framed.lines.is_empty() {
@@ -210,7 +218,7 @@ fn fold_aside(folder: &impl Folder, handed: Handed) -> anyhow::Result<()> {
         // left for the next append.
         false => Ok(()),
         true => (|| {
-            let rest = framing(&now[framed.end..], framed.last)?;
+            let rest = framing(folder, &now[framed.end..], framed.last)?;
             if !rest.lines.is_empty() {
                 written.push(encode(&rest.lines)?);
             }

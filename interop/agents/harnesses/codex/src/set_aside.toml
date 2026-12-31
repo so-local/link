@@ -1,0 +1,48 @@
+# Where it keeps instructions and skills of its own.
+instructions = [
+    "~/.lnk/data/harnesses/codex/codex/AGENTS.md",
+    "~/.lnk/data/harnesses/codex/codex/prompts",
+    "~/.lnk/data/harnesses/codex/codex/skills",
+    "~/.agents/skills",
+    "~/.lnk/data/harnesses/codex/codex/AGENTS.override.md",
+]
+
+# What stays in Codex's home as its agent leaves Link's sandbox; all else
+# there goes aside, its settings too, which Link writes again. Its folder is
+# `CODEX_HOME`. Its databases aren't here: it makes them again, and goes on
+# with a conversation from its log alone, as run in its pinned release.
+data = [
+    "~/.lnk/data/harnesses/codex/threads.json",
+    # Its conversations' logs.
+    "~/.lnk/data/harnesses/codex/codex/sessions",
+    "~/.lnk/data/harnesses/codex/codex/archived_sessions",
+    "~/.lnk/data/harnesses/codex/codex/memories",
+    "~/.lnk/data/harnesses/codex/codex/AGENTS.md",
+    # A skill's text: what's beside it can name a tool server to start.
+    "~/.lnk/data/harnesses/codex/codex/skills/*/SKILL.md",
+    "~/.agents/skills/*/SKILL.md",
+]
+
+# What it reads from the agent's files folder that runs a program or loosens
+# its own sandbox, as its configuration reference says.
+[[files]]
+what = "The folder's settings, hooks and rules for Codex"
+paths = ["./.codex"]
+
+[[files]]
+what = "Plugins of Codex's"
+paths = ["./.agents/plugins"]
+
+# As in its home: what's beside a skill's text can name a tool server. It
+# looks for skills six folders deep.
+[[files]]
+what = "What a skill says of itself to Codex, which can start a tool server"
+paths = [
+    "./.agents/skills/agents",
+    "./.agents/skills/*/agents",
+    "./.agents/skills/*/*/agents",
+    "./.agents/skills/*/*/*/agents",
+    "./.agents/skills/*/*/*/*/agents",
+    "./.agents/skills/*/*/*/*/*/agents",
+    "./.agents/skills/*/*/*/*/*/*/agents",
+]

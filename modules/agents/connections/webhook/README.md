@@ -9,7 +9,6 @@ The webhook module, `lnk-webhook-connection`, checks each post to an agent's own
 ### Pages
 
 - [Webhook Module](docs/agents/connections/webhook/README.md): The webhook module checks each post to your agent's webhooks
-  - [Webhook Module Guide](docs/agents/connections/webhook/guide.md): Configure the webhook validator before another application posts events to your agent
 
 ### More
 

@@ -28,6 +28,21 @@ pub struct Results {
     pub profile: Upload,
 }
 
+/// The most of an object `object-read` gives: a job's record is far
+/// smaller, and whoever holds its upload's link chooses its size.
+pub const READ_LIMIT: u64 = 8 * 1024 * 1024;
+
+/// Object `object`'s contents, read up to one byte past [`READ_LIMIT`]:
+/// refused past it.
+pub fn contents(object: &str, bytes: Vec<u8>) -> anyhow::Result<String> {
+    ensure!(
+        bytes.len() as u64 <= READ_LIMIT,
+        "the object {object} is over {} MB, more than is read at once",
+        READ_LIMIT / 1024 / 1024
+    );
+    String::from_utf8(bytes).map_err(|_| anyhow::anyhow!("the object {object} isn't text"))
+}
+
 /// An object path, never a flag, URL or parent traversal.
 pub fn check_object(object: &str) -> anyhow::Result<()> {
     ensure!(
@@ -49,7 +64,7 @@ pub fn check_object(object: &str) -> anyhow::Result<()> {
 
 /// UTC in the signing protocol's fixed format, using the platform's clock.
 pub fn timestamp(seconds: u64) -> anyhow::Result<String> {
-    let seconds = libc::time_t::try_from(seconds)?;
+    let seconds = seconds.try_into()?;
     let mut tm = std::mem::MaybeUninit::<libc::tm>::uninit();
     // SAFETY: both pointers refer to their declared types; gmtime_r initializes tm.
     let ptr = unsafe { libc::gmtime_r(&seconds, tm.as_mut_ptr()) };

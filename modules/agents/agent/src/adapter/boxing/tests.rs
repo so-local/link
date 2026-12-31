@@ -13,12 +13,15 @@ fn h() -> &'static Path {
 fn the_files_folder_is_written_as_the_sandbox_file_says() {
     let mut boxed = Boxed {
         name: "h".into(),
+        waits: false,
+        chosen: false,
         agent: "main".into(),
         identity: None,
         service: None,
         programs: None,
         profile: "main-h".into(),
         folders: None,
+        stores: Vec::new(),
         teams: Default::default(),
         port: None,
         block: settings::PORT_BLOCK,
@@ -189,9 +192,9 @@ fn dot_files_granted_reach_its_confinement() {
 }
 
 /// Its notes are in its prompt from the next message: the harness
-/// reads the folder memory writes them to, whichever folders it writes.
+/// reads the folder Notepad writes them to, whichever folders it writes.
 #[test]
-fn the_harness_reads_the_notes_memory_writes() {
+fn the_harness_reads_the_notes_notepad_writes() {
     let notes = std::path::Path::new("/nonexistent/agent")
         .join(link_harness_contract::harness::layout::NOTES);
     for write in [
@@ -233,12 +236,15 @@ fn an_agent_in_a_repository_is_sandboxed_as_its_file_says() {
     let text = sandbox.text("main").unwrap();
     let boxed = Boxed {
         name: "link".into(),
+        waits: false,
+        chosen: false,
         agent: "main".into(),
         identity: None,
         service: None,
         programs: None,
         profile: "main-link".into(),
         folders: Some(sandbox.folders()),
+        stores: Vec::new(),
         teams: Default::default(),
         port: None,
         block: settings::PORT_BLOCK,
@@ -424,4 +430,72 @@ fn a_harness_granted_git_runs_the_developer_tools_on_a_mac() {
         .confinement(spec, h(), "p", &[], &[], true, way)
         .unwrap();
     assert!(!confinement.developer_tools);
+}
+
+/// A home and its `tmp` are made only this user's, one already there made
+/// so again. The harness writes its home, so whatever else it left at
+/// `tmp` goes, never followed, and the agent starts: the folder a link
+/// named keeps its permissions and what's in it.
+#[test]
+fn a_homes_tmp_is_its_own_whatever_was_left_there() {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = |path: &Path| {
+        std::fs::symlink_metadata(path)
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+    };
+    let open = std::fs::Permissions::from_mode(0o755);
+    let root = link_test_kit::TempDir::new("home-tmp");
+    let home = root.join("harnesses/h");
+    let tmp = home.join("tmp");
+    make_home(&home).unwrap();
+    std::fs::set_permissions(&tmp, open.clone()).unwrap();
+    make_home(&home).unwrap();
+    assert_eq!((mode(&home), mode(&tmp)), (0o700, 0o700));
+
+    let yours = root.join("yours");
+    std::fs::create_dir(&yours).unwrap();
+    std::fs::write(yours.join("kept"), "yours").unwrap();
+    std::fs::set_permissions(&yours, open).unwrap();
+    let left: [(&str, &dyn Fn()); 4] = [
+        ("a link to a folder", &|| {
+            std::os::unix::fs::symlink(&yours, &tmp).unwrap()
+        }),
+        ("a link to nothing", &|| {
+            std::os::unix::fs::symlink(root.join("nowhere"), &tmp).unwrap()
+        }),
+        ("a file", &|| std::fs::write(&tmp, "x").unwrap()),
+        ("a folder with no permissions", &|| {
+            std::fs::create_dir(&tmp).unwrap();
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o000)).unwrap();
+        }),
+    ];
+    for (what, leave) in left {
+        match std::fs::symlink_metadata(&tmp).unwrap().is_dir() {
+            true => std::fs::remove_dir(&tmp).unwrap(),
+            false => std::fs::remove_file(&tmp).unwrap(),
+        }
+        leave();
+        make_home(&home).unwrap_or_else(|err| panic!("{what}: {err:#}"));
+        assert!(std::fs::symlink_metadata(&tmp).unwrap().is_dir(), "{what}");
+        assert_eq!(mode(&tmp), 0o700, "{what}");
+        assert_eq!(mode(&yours), 0o755, "{what}");
+        assert!(yours.join("kept").exists(), "{what}");
+    }
+    assert!(!root.join("nowhere").exists());
+}
+
+/// Its programs are told which sandbox is around the agent, both ways, so
+/// none takes it from a file the agent may write.
+#[test]
+fn its_programs_are_told_which_sandbox_is_around_it() {
+    for (sandbox, by) in [(true, "link"), (false, "harness")] {
+        let boxed = Boxed {
+            sandbox,
+            ..Boxed::for_tests()
+        };
+        assert_eq!(boxed.env()["LNK_SANDBOXED_BY"], by);
+    }
 }

@@ -1,6 +1,8 @@
 //! The jobs a call makes: a subagent (`task`), a schedule, the tools
 //! each gets, and their message.
 
+use link_agent_state_protocol::schedules::{ScheduleId, ScheduledOccurrence};
+
 use super::*;
 
 /// A subagent: a new conversation, now, its answer back here.
@@ -50,6 +52,10 @@ pub(super) fn task(
         ),
     };
     Ok(Job {
+        number: made.number,
+        owners: made.owners(),
+        made: made.call(id),
+        firing: None,
         occurrence: None,
         portable: None,
         id: id.to_string(),
@@ -60,6 +66,8 @@ pub(super) fn task(
         due: now(),
         cron: None,
         zone: None,
+        untimed: false,
+        origin: None,
         hops,
         created: now(),
         tries: 0,
@@ -67,22 +75,85 @@ pub(super) fn task(
         standing: made.standing()?,
         model,
         to: None,
-        parent: coordinator(made),
+        parent: coordinator(&tool.store, made),
         after: after(tool, made, arguments)?,
         description,
         outcome: None,
+        failed: None,
+        delayed: None,
     })
 }
 
 /// The task a call's conversation is, as its coordinator: the ID of
-/// `task-<id>`; none for the agent's own conversations. Read from where
-/// the call was made, never from what the model says.
-pub(super) fn coordinator(made: &Made) -> Option<String> {
-    made.thread
-        .as_deref()
-        .and_then(|thread| thread.strip_prefix("task-"))
-        .filter(|id| link_machine::machine::check_id(id).is_ok())
-        .map(str::to_string)
+/// `task-<id>`, or the subagent whose schedule is firing there; none for
+/// the agent's own conversations. Read from where the call was made,
+/// never from what the model says.
+pub(super) fn coordinator(store: &Store, made: &Made) -> Option<String> {
+    let thread = made.thread.as_deref()?;
+    match thread.strip_prefix("task-") {
+        Some(id) => Some(id.to_string()).filter(|id| link_machine::machine::check_id(id).is_ok()),
+        None => fired(store, made).and_then(|job| job.parent),
+    }
+}
+
+/// The chat a job made by a call comes from ([`Job::origin`]): its
+/// conversation or, a subagent's or a schedule's, the one that came from.
+pub(super) fn origin(store: &Store, made: &Made) -> Option<String> {
+    let thread = made.thread.as_deref()?;
+    let maker = match thread.strip_prefix("task-") {
+        Some(id) => store.find(id),
+        None => fired(store, made),
+    };
+    Some(
+        maker
+            .and_then(|job| job.origin)
+            .unwrap_or_else(|| thread.to_string()),
+    )
+}
+
+/// The schedule whose firing a call's conversation is
+/// (`schedule-<id>-<time>`), being fired or cancelled since.
+fn fired(store: &Store, made: &Made) -> Option<Job> {
+    let (id, _) = made
+        .thread
+        .as_deref()?
+        .strip_prefix("schedule-")?
+        .rsplit_once('-')?;
+    store
+        .firing()
+        .into_iter()
+        .chain(store.jobs())
+        .chain(store.ended_jobs())
+        .find(|job| job.id == id && job.kind == Kind::Schedule)
+}
+
+/// Whether the work a call's conversation belongs to goes on: false in a
+/// subagent's that was cancelled or failed, and in a firing of a schedule
+/// cancelled since, so neither starts anything more.
+pub(super) fn at_work(store: &Store, made: &Made) -> bool {
+    match fired(store, made) {
+        Some(job) => job.outcome.is_none(),
+        None => coordinator(store, made).is_none_or(|id| store.at_work(&id)),
+    }
+}
+
+/// The tools a schedule made in a call's conversation is kept to: those of
+/// the subagent it's in, or of the schedule firing there. None in the
+/// agent's own conversations, which a list would narrow for good. A
+/// schedule deleted since says nothing of its own, so what it makes keeps
+/// the tools its harness says it has.
+fn schedules_tools(store: &Store, made: &Made) -> Option<Vec<String>> {
+    let thread = made.thread.as_deref()?;
+    if thread.starts_with("task-") {
+        return made.tools.clone();
+    }
+    match fired(store, made) {
+        Some(job) => job.tools,
+        None => made
+            .tools
+            .clone()
+            .filter(|_| thread.starts_with("schedule-")),
+    }
 }
 
 /// The jobs a subagent waits on (`after`): each one of this
@@ -174,7 +245,7 @@ pub(super) fn schedule(
     let thread = made
         .thread
         .clone()
-        .context("a schedule is made in a conversation, the main chat unless the call names one")?;
+        .context("a schedule is made in a conversation, which the call names")?;
     let expression = arguments
         .get("cron")
         .and_then(Value::as_str)
@@ -236,7 +307,16 @@ pub(super) fn schedule(
         }
     };
     Ok(Job {
-        occurrence: None,
+        number: made.number,
+        // Its firings answer no message of the owner's.
+        owners: false,
+        made: made.call(id),
+        firing: None,
+        occurrence: Some(ScheduledOccurrence {
+            schedule: ScheduleId(format!("tool:{id}")),
+            revision: 1,
+            scheduled_at: due,
+        }),
         portable: None,
         id: id.to_string(),
         kind: Kind::Schedule,
@@ -246,22 +326,26 @@ pub(super) fn schedule(
         due,
         cron: recurring.then(|| expression.to_string()),
         zone,
+        untimed: false,
+        origin: None,
         hops,
         created: now(),
         tries: 0,
         // A subagent's conversation's tools, so a schedule it makes fires
         // with no more than it has. Another conversation's aren't kept: a
         // list narrows the conversation it fires in for good.
-        tools: coordinator(made).and(made.tools.clone()),
+        tools: schedules_tools(&tool.store, made),
         standing: made.standing()?,
         model: None,
         to: None,
         // A subagent's schedule goes with it: cancelling the subagent
         // cancels it.
-        parent: coordinator(made),
+        parent: coordinator(&tool.store, made),
         after: Vec::new(),
         description: None,
         outcome: None,
+        failed: None,
+        delayed: None,
     })
 }
 
@@ -283,7 +367,7 @@ fn minutes(n: u64) -> String {
 }
 
 /// Where `here` is for a schedule made in `thread`: its chat, for a
-/// conversation with one (`telegram:42`, `link:main`); for a subagent's,
+/// conversation with one (`telegram:42`, `chat:k7m2p9q4r8s3`); for a subagent's,
 /// the conversation that started it, its answer coming back there as
 /// the subagent's does. Refused for one with neither (a teammate's, a
 /// schedule's own), whose answer couldn't be delivered when it fires.
@@ -291,7 +375,7 @@ fn here(tool: &Tool, made: &Made, thread: &str) -> anyhow::Result<AnswerTo> {
     if thread.contains(':') {
         return Ok(AnswerTo::Chat);
     }
-    if let Some(id) = coordinator(made) {
+    if let Some(id) = coordinator(&tool.store, made) {
         let started = tool
             .store
             .jobs()
@@ -335,5 +419,21 @@ impl super::Made {
         self.standing.context(
             "this call's standing (link.local/standing) is owner, member or stranger, or left out",
         )
+    }
+
+    /// Whether the call answers a message of the owner's own: no sender
+    /// named, and the owner's standing.
+    pub(super) fn owners(&self) -> bool {
+        self.from_owner && self.standing == Some(Standing::Owner)
+    }
+
+    /// The call, as job `id` names what made it: none from a harness that
+    /// doesn't say its conversation and its own name.
+    pub(super) fn call(&self, id: &str) -> Option<link_connection_contract::acp::Made> {
+        Some(link_connection_contract::acp::Made {
+            thread: self.thread.clone()?,
+            call: self.call.clone()?,
+            job: id.into(),
+        })
     }
 }

@@ -147,7 +147,7 @@ fn a_watch_under_another_listener_still_runs() {
 /// loopback (an unkeyed forwarder, say) is never reached from one.
 #[test]
 fn only_the_localhost_ports_named_are_reached() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("localhost");
@@ -198,7 +198,7 @@ done 2>/dev/null"#;
 /// ended: its name, `run-<pid>`, is never a sandbox's again.
 #[test]
 fn a_runs_pause_goes_with_it() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::for_specs("paused-run");
@@ -275,7 +275,7 @@ fn a_runs_pause_goes_with_it() {
 /// what it carries to the runtime folder `show` reads.
 #[test]
 fn a_running_sandbox_is_shown() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("shown");
@@ -290,21 +290,39 @@ fn a_running_sandbox_is_shown() {
         "-c",
         "cat >/dev/null",
     ]);
+    let errors = world.root.join("shown.stderr");
     run.stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null());
+        .stderr(std::fs::File::create(&errors).unwrap());
     let mut running = link_test_kit::process::ChildGroup::spawn(&mut run).unwrap();
     let shown = link_test_kit::wait::eventually(
         "the running sandbox in lnk sandbox show --json",
         std::time::Duration::from_secs(10),
         || {
-            let out = world.lnk(&["show", "--json"]).output().ok()?;
-            let shown: serde_json::Value = serde_json::from_slice(&out.stdout).ok()?;
-            let listed = shown.as_array()?.iter().any(|t| {
-                t["sandbox"]
-                    .as_str()
-                    .is_some_and(|name| name.starts_with("run-"))
-            });
+            let status = running.try_status().unwrap();
+            assert!(
+                status.is_none(),
+                "the run ended before it was listed: {status:?}; {}",
+                std::fs::read_to_string(&errors).unwrap()
+            );
+            let out = world.lnk(&["show", "--json"]).output().unwrap();
+            assert!(
+                out.status.success(),
+                "show failed: {}; {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let shown: serde_json::Value = serde_json::from_slice(&out.stdout)
+                .unwrap_or_else(|err| panic!("show returned no JSON: {err}; {out:?}"));
+            let listed = shown
+                .as_array()
+                .unwrap_or_else(|| panic!("{shown}"))
+                .iter()
+                .any(|t| {
+                    t["sandbox"]
+                        .as_str()
+                        .is_some_and(|name| name.starts_with("run-"))
+                });
             listed.then_some(shown)
         },
     );
@@ -312,7 +330,11 @@ fn a_running_sandbox_is_shown() {
     let ended = link_test_kit::wait::eventually(
         "the run, its stdin closed",
         std::time::Duration::from_secs(10),
-        || running.try_status().ok().flatten(),
+        || running.try_status().unwrap(),
     );
-    assert!(ended.success(), "{shown}");
+    assert!(
+        ended.success(),
+        "{shown}; {ended}; {}",
+        std::fs::read_to_string(&errors).unwrap()
+    );
 }

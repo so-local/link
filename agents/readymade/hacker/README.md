@@ -14,8 +14,7 @@ says how to tell us.
 
 ## What Hacker Comes With
 
-Hacker runs on Link Harness. Its model is `claude-sonnet-5-5` on
-Anthropic, the current Sonnet, since each probe is a short program to
+Hacker runs on Link Harness. It recommends a medium intelligence model, since each probe is a short program to
 write and its output to read.
 
 - **Tools:** file, scheduler, run, and Link MCP, which reads Local Link's manual.
@@ -32,6 +31,8 @@ To bring it in from its archive file instead, download it and import it.
 Import checks the whole
 archive, asks whether to keep the name `hacker`, and places the agent in
 `~/Link/Agents/hacker/`, with its settings in `~/Link/Safe/Agents/hacker/`.
+An import leaves Link MCP off, since a file can come from anyone, and
+`lnk agent tool add mcp --agent hacker` adds it.
 
 ```sh
 lnk archive import link-hacker.tar.gz

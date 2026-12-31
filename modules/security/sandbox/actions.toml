@@ -4,6 +4,8 @@ schema = 1
 answer = { description = "Answer a question a sandbox waits on: allow its call once, or refuse it", effect = "insert" }
 bridge = { description = "Answer a sandbox's calls to its own routes on a socket, until none comes for a while", effect = "insert" }
 confine = { description = "Run a program under the sandbox's innermost walls", effect = "insert" }
+cover = { description = "Cover again what a sandbox hides or keeps read only when it's replaced", effect = "update" }
+describe = { description = "Say what a specification opens on this machine, running nothing", effect = "find" }
 dns-socket = { description = "Listen for DNS inside a sandbox's network and hand the sockets over", effect = "insert" }
 enter = { description = "Run an SSH session or command in a sandbox", effect = "insert" }
 learn = { description = "Run a command with every program open and list those to allow", effect = "insert" }
@@ -83,13 +85,20 @@ there, trying nothing from inside.
 """
 role = "secondary"
 output = "ended"
-next = ["sandbox.sandbox.run", "sandbox.sandbox.list", "sandbox.log.show", "sandbox.question.list", "sandbox.permission.list"]
-docs = "/tooling/sandbox/guide#sandbox-guide"
+next = ["sandbox.sandbox.run", "sandbox.sandbox.list", "sandbox.log.show", "sandbox.question.list", "sandbox.permission.list", "sandbox.sandbox.check"]
+fail = ["sandbox.sandbox.check", "sandbox.permission.list", "box.box.create"]
+docs = "/tooling/sandbox#sandbox"
 spec = "sandbox"
 
 [actions."sandbox.sandbox.check".args]
 dot-files-closed = { type = "array", items = { type = "string", x-link-path = true }, description = "A folder it writes whose dot files it must not (repeatable)", x-link-cli = { hidden = true } }
 dot-files-open = { type = "array", items = { type = "string", x-link-path = true }, description = "A folder it writes whose dot files it must write too (repeatable)", x-link-cli = { hidden = true } }
+file-writes = { type = "boolean", description = """
+For other `lnk` commands: read the folders a file asks to write, and those
+it keeps read only, as JSON on stdin (link_sandbox_client's FileWrites), and
+print those no file may, each with why
+(link_sandbox_client's WriteRefused)
+""", x-link-cli = { hidden = true } }
 policy = { type = "boolean", description = """
 For other `lnk` commands: read the confinement to check as JSON on stdin,
 {"confinement"} (link_core::sandbox's Wrap)
@@ -123,12 +132,16 @@ checks = ["confined_as_asked"]
 
 [actions."sandbox.sandbox.confine".args]
 argv = { type = "array", items = { type = "string" }, description = "The program it runs, after `--`", required = true, x-link-cli = { rest = true, last = true } }
+closed = { type = "array", items = { type = "string" }, description = "<device>:<number>:<path>: what the path may not show, or nothing runs (repeatable, Linux)" }
+covered-fd = { type = "integer", minimum = -2147483648, maximum = 2147483647, description = "Where it's told that what the sandbox hides is watched, which it waits for (Linux)" }
 exec = { type = "array", items = { type = "string", x-link-path = true }, description = "A program, or a folder of them, it may run (repeatable)" }
 file-wall = { type = "boolean", description = """
 Landlock's second file wall holds the grants again, beyond the mounts
 (Linux)
 """ }
+kept = { type = "array", items = { type = "string" }, description = "What must be read only, or nothing runs (repeatable, Linux)" }
 only = { type = "boolean", description = "Only the programs given with --exec run (Landlock)" }
+pinned = { type = "array", items = { type = "string" }, description = "<device>:<number>:<path>: what must be mounted at the path, or nothing runs (repeatable, Linux)" }
 read = { type = "array", items = { type = "string", x-link-path = true }, description = "A path the file wall lets it read (repeatable, with --file-wall)" }
 worker-dir = { type = "string", x-link-path = true, description = "The working folder, entered after dropping privilege (Linux)" }
 worker-group = { type = "array", items = { type = "integer", minimum = 0, maximum = 4294967295 }, description = "A fresh, unprivileged worker group (repeatable, Linux)" }
@@ -146,6 +159,24 @@ output = "ended"
 [actions."sandbox.sandbox.connect".args]
 host = { type = "string", description = "The host to reach", required = true, x-link-cli = { position = 1 } }
 port = { type = "integer", minimum = 0, maximum = 65535, description = "Its port", required = true, x-link-cli = { position = 2 } }
+
+[actions."sandbox.sandbox.cover"]
+description = """
+For a running sandbox (Linux): join its mounts, as its owner, and cover
+again each path on standard input that it hides or keeps read only, when
+what's there is replaced, until it ends
+"""
+role = "plumbing"
+output = "ended"
+
+[actions."sandbox.sandbox.describe"]
+description = """
+For other `lnk` commands: reads {"dir", "specs"} as JSON on stdin, each
+specification's text by a name, and prints what each opens on this machine,
+running nothing
+"""
+role = "plumbing"
+output = "ended"
 
 [actions."sandbox.sandbox.dns-socket"]
 description = """
@@ -169,6 +200,7 @@ the one place it writes; and a run as one, its command after `--`
 role = "plumbing"
 output = "ended"
 checks = ["entered_as_asked"]
+fail = ["sandbox.spec.show"]
 
 [actions."sandbox.sandbox.enter".args]
 command = { type = "array", items = { type = "string" }, description = "A run's command line, in place of the session's (SSH_ORIGINAL_COMMAND)", x-link-cli = { rest = true, last = true } }
@@ -191,7 +223,7 @@ takes an admin user. `lnk sandbox learn --spec app.toml -- npm test`
 role = "secondary"
 output = "ended"
 next = ["sandbox.sandbox.run"]
-fail = ["sandbox.sandbox.learn"]
+fail = ["sandbox.sandbox.learn", "sandbox.sandbox.check", "box.box.create"]
 docs = "/tooling/sandbox/wall#naming-a-refused-program"
 spec = "sandbox"
 
@@ -240,7 +272,7 @@ whether every wire is stopped (`lnk sandbox stop`).
 role = "secondary"
 output = "sandboxes"
 next = ["sandbox.sandbox.show", "sandbox.sandbox.start"]
-docs = "/tooling/sandbox/guide#stop-a-sandbox"
+docs = "/tooling/sandbox#stop-a-sandbox"
 
 [actions."sandbox.sandbox.list".args]
 json = { x-link-cli = { shared = "json" } }
@@ -276,6 +308,8 @@ output = "ended"
 [actions."sandbox.sandbox.mcp-namespace".args]
 file = { type = "string", x-link-path = true, description = "The host's private namespace definition", required = true, x-link-cli = { position = 1 } }
 by = { enum = ["model", "owner"], default = "model", description = "Who makes its calls: the model, through the program running it, or the owner, from their own command line, whose calls skip each argument's ask (--ask-if) though never a whole call's" }
+held = { type = "boolean", description = "Each call is held to the turn it's from before it comes, as a tool's route holds it. Without it, the namespace holds each itself" }
+vouches = { type = "boolean", description = "Only a harness that says truly whose turn each call is from could have made its calls, as the route they came on says. Without it, they're held to what Link's side recorded" }
 
 [actions."sandbox.sandbox.mcp-remote"]
 description = """
@@ -310,6 +344,7 @@ the wires; without one, it's forgotten
 """
 role = "plumbing"
 output = "ended"
+fail = ["sandbox.sandbox.on-stop"]
 
 [actions."sandbox.sandbox.on-stop".args]
 name = { type = "string", description = "What it's known by (letters, digits, dashes)", required = true, x-link-cli = { position = 1 } }
@@ -319,7 +354,7 @@ args = { type = "array", items = { type = "string" }, description = "`lnk`'s arg
 description = "List what a sandbox can be opened to: a specification's sections and flags"
 role = "secondary"
 output = "ended"
-next = ["sandbox.sandbox.run"]
+next = ["sandbox.sandbox.run", "sandbox.spec.show"]
 fail = ["sandbox.sandbox.check"]
 docs = "/tooling/sandbox/security/permission#list-the-permissions"
 
@@ -329,8 +364,7 @@ role = "plumbing"
 output = "ended"
 
 [actions."sandbox.sandbox.placeholders".args]
-wanted = { type = "array", items = { type = "string" }, description = "Placeholder kind, absolute project folder, and relative path, in triples, a flag each (repeatable)." }
-swept = { type = "array", items = { type = "string" }, description = "In Link's data folders, a dot file's kind, absolute folder, and relative path, in triples, a flag each, removed when the program ends if it made one (repeatable)." }
+paths = { type = "string", description = "What the sandbox's policy says of each path, as JSON: each start decides from it what to mount, hold and sweep (`wrap` writes it)." }
 command = { type = "array", items = { type = "string" }, description = "The wrapped program and its unchanged arguments after --.", required = true, x-link-cli = { rest = true, last = true } }
 dir = { type = "string", x-link-path = true, description = "The trusted sandbox settings folder that records held placeholders.", required = true }
 
@@ -408,6 +442,11 @@ wire = { type = "string", x-link-path = true, description = """
 The folder of the wire's log and stop flag, in Link's settings [default:
 found from HOME, which the program starting the sandbox may set to its own]
 """ }
+apart = { type = "string", x-link-path = true, description = """
+The folder that says what Link started to outlive a run, which its
+program's end leaves running [default: this user's, found from HOME, which
+the program may have of its own]
+""" }
 traffic = { type = "string", x-link-path = true, description = """
 The folder it writes what it carries to, for `lnk sandbox show` [default:
 this user's runtime folder, found from XDG_RUNTIME_DIR, which the program
@@ -462,8 +501,8 @@ nothing on this machine or its networks. A run grants no program until
 """
 role = "secondary"
 output = "ended"
-fail = ["sandbox.sandbox.learn", "sandbox.sandbox.check", "sandbox.sandbox.run"]
-docs = "/tooling/sandbox/guide#sandbox-guide"
+fail = ["sandbox.sandbox.learn", "sandbox.sandbox.check", "sandbox.sandbox.run", "box.box.create"]
+docs = "/tooling/sandbox#sandbox"
 spec = "sandbox"
 
 [actions."sandbox.sandbox.run".args]
@@ -492,7 +531,7 @@ With a name, that sandbox alone.
 role = "secondary"
 output = "carried"
 next = ["sandbox.sandbox.list", "sandbox.log.show"]
-docs = "/tooling/sandbox/guide#see-what-each-sandbox-sent"
+docs = "/tooling/sandbox#see-what-a-sandbox-reached"
 
 [actions."sandbox.sandbox.show".args]
 json = { x-link-cli = { shared = "json" } }
@@ -510,8 +549,9 @@ why).
 """
 role = "secondary"
 output = "ended"
-next = ["sandbox.sandbox.list"]
-docs = "/tooling/sandbox/guide#stop-a-sandbox"
+next = ["sandbox.sandbox.list", "agent.agent.start"]
+fail = ["box.user.list"]
+docs = "/tooling/sandbox#stop-a-sandbox"
 
 [actions."sandbox.sandbox.start".args]
 name = { type = "string", description = "Only this sandbox (`main-link`, `alice`; `lnk sandbox list` names them)", x-link-cli = { position = 1 } }
@@ -535,7 +575,8 @@ hosts or ports tried in turn, a cloud's metadata service asked for.
 role = "secondary"
 output = "ended"
 next = ["sandbox.sandbox.start", "sandbox.sandbox.list"]
-docs = "/tooling/sandbox/guide#stop-a-sandbox"
+fail = ["box.user.list"]
+docs = "/tooling/sandbox#stop-a-sandbox"
 
 [actions."sandbox.sandbox.stop".args]
 name = { type = "string", description = "Only this sandbox (`main-link`, `alice`; `lnk sandbox list` names them)", x-link-cli = { position = 1 } }
@@ -546,17 +587,18 @@ Add a tool: an MCP server that runs outside the sandbox
 
 For what the sandbox keeps out: your logins, the desktop, `gh` or `aws`
 signed in as you. It runs in / with your captured PATH and HOME,
-never in a sandbox. With --url, it's a server at a URL,
+never in a sandbox, so it runs no file an agent can write. With --url, it's a server at a URL,
 reached from here with its headers (a token), which no sandbox sees. A
 sandbox reaches it only when named (`lnk sandbox run --commands.toolchains shell
 --tools.names <name> -- <command>`), on its proxy, and every call
-asks you first but those --allow names. Adding a name again replaces it.
+asks you first but those --allow names. Adding a name again replaces it,
+and a secret renewed by --env keeps the other variables it was given.
 """
 role = "secondary"
 output = "ended"
 checks = ["one_server"]
-next = ["sandbox.sandbox.run", "sandbox.tool-call.list"]
-fail = ["sandbox.tool.list"]
+next = ["sandbox.sandbox.run", "sandbox.tool-call.list", "agent.permission.add"]
+fail = ["sandbox.tool.list", "sandbox.tool.remove", "secret.secret.create", "sandbox.tool.add"]
 docs = "/tooling/sandbox/reach#call-a-tool-that-runs-outside"
 
 [actions."sandbox.tool.add".args]
@@ -566,7 +608,11 @@ add = { type = "array", items = { type = "string" }, description = """
 A call that doesn't ask (repeatable): the server's own name for it, as
 `lnk sandbox tool-call list` lists them
 """ }
-ask = { enum = ["all", "none"], description = "Which calls ask you: all but those allowed, or none [default: all]" }
+ask = { enum = ["all", "none", "others", "owners"], description = """
+Which calls ask you: all but those allowed, none, or only once someone
+else may have told the agent to make them (others). A tool that itself
+refuses everyone else asks about your own then (owners) [default: all]
+""" }
 ask-if = { type = "array", items = { type = "string", pattern = "^[^.]+\\.[^.]+$" }, description = """
 A call that asks by one of its boolean arguments, <call>.<argument>
 (repeatable): asked unless that argument is given false, even when
@@ -577,11 +623,15 @@ With --ask-if, what lets a call it asks by through, in the words of
 whoever added the tool (an owner's setting): named when the call is
 refused with no one to answer, since --allow doesn't
 """ }
+keep-grants = { type = "boolean", description = "For a tool Link defines itself: leave what an earlier tool by the name was granted", x-link-cli = { hidden = true } }
 env = { type = "array", items = { type = "string" }, description = """
 A variable for its environment, NAME=value, or NAME for its value here
 (repeatable): `AWS_PROFILE`, `NODE_EXTRA_CA_CERTS`. A secret's name
-alone (`GITHUB_TOKEN`), never its value on the command line
+alone (`GITHUB_TOKEN`), never its value on the command line. A name not
+set here is your plain secret of that name (`lnk secret create`), given
+after your yes
 """ }
+yes = { x-link-cli = { shared = "yes" } }
 header-file = { type = "string", x-link-path = true, description = """
 With --url, a file of headers sent with each request, `Name: value` a
 line (`Authorization: Bearer <token>`), or `-` for standard input: never
@@ -637,8 +687,8 @@ output = "ended"
 
 [actions."sandbox.sandbox.try-exec".args]
 how = { type = "string", description = """
-The way to try: ldso, preload, memfd, memfd-proc, memfd-huge or
-written-proc
+The way to try: ldso, preload, memfd, memfd-proc, memfd-huge,
+written-proc or written-hidden
 """, required = true }
 lib = { type = "string", x-link-path = true, description = "A library to preload (for the preload way)" }
 loader = { type = "string", x-link-path = true, description = "The dynamic loader (for the ldso way)" }
@@ -664,6 +714,7 @@ checks = ["one_task"]
 [actions."sandbox.sandbox.workers".args]
 configure = { type = "boolean", description = "Root's configuration input, from the installer" }
 install = { type = "boolean", description = "Install the launcher for this box's controller" }
+packed = { type = "string", x-link-path = true, description = "Mark this box packed, as root: its sandboxes keep its slots' own users, and each writes in its slot in this folder" }
 uninstall = { type = "boolean", description = "Remove the launcher, its boot service and its sudoers rule, keeping the worker ID counter so no ID is ever reused" }
 deconfigure = { type = "boolean", description = "Root's half of --uninstall, from the uninstaller" }
 reap = { type = "boolean", description = "Clean interrupted worker identities, as root" }

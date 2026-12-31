@@ -15,6 +15,7 @@ owner = "packages/fetch"
 bytes.workspace = true
 futures-util.workspace = true
 link-secretive.workspace = true
+link-types.workspace = true
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 rustls.workspace = true
 serde.workspace = true

@@ -138,7 +138,7 @@ fn give_device() -> anyhow::Result<()> {
         file.to_str().within("its rule's path isn't text")?,
         DEVICE_RULE,
     ]);
-    let _ = std::fs::remove_dir_all(&made);
+    link_format::aside_unless_missing(&made, std::fs::remove_dir_all(&made));
     installed?;
     as_root(&["chgrp", DEVICE_GROUP, path])?;
     as_root(&["chmod", "0660", path])?;
@@ -187,9 +187,11 @@ fn unmade(err: anyhow::Error) -> Report {
         .next(cmd!("lnk secret keeper create"), phrase!("try again"))
 }
 
-/// Makes the keeper's user and its service, and starts it: then your
-/// secrets, kept in your own files until now, move to it. Done again, it
-/// puts this `lnk-secret` in the keeper's place and starts it again.
+/// Makes the keeper's user and its service, and starts it. It never takes
+/// the secrets in your own file: while that holds one, nothing is made
+/// ([`link_secret_contract::keeper::yours_held`]). Done again, it puts
+/// this `lnk-secret` in the keeper's place and starts it again, unless the
+/// one there is of a newer release ([`by_the_newer`]).
 pub fn make(out: &mut Out) -> Result<Done, Report> {
     if !cfg!(target_os = "linux") {
         return Err(Report::error(sentence!("The keeper is for Linux."))
@@ -230,11 +232,37 @@ pub fn make(out: &mut Out) -> Result<Done, Report> {
     ))
 }
 
+/// The keeper made by root's `copy` of a newer release than this one,
+/// which stays: every user of this machine calls it, and those who follow
+/// that release are answered by no older one.
+fn by_the_newer(out: &mut Out, copy: &Path) -> anyhow::Result<()> {
+    out.block(Note(sentence!(
+        "Root's {} is of a newer release than yours, so it stays and makes the keeper itself.",
+        Shown::new(copy)
+    )));
+    let status = link_secretive::process::command(copy)
+        .args(["keeper", "create"])
+        // Its outcome is this command's to say; why it failed is on stderr.
+        .stdout(std::process::Stdio::null())
+        .status()
+        .within(format!("running {}", copy.display()))?;
+    ensure!(
+        status.success(),
+        "{} keeper create failed ({status})",
+        copy.display()
+    );
+    Ok(())
+}
+
 #[expect(
     clippy::disallowed_methods,
     reason = "polls a starting keeper until it answers"
 )]
 fn steps(out: &mut Out) -> anyhow::Result<()> {
+    let installed_program = link_files::layout::System::SecretProgram.path();
+    if let Some(copy) = link_core::release::newer_copy(&installed_program) {
+        return by_the_newer(out, &copy);
+    }
     let user = keeper::KEEPER_USER;
     let store = link_files::layout::System::SecretStore.path();
     let store = store
@@ -245,7 +273,7 @@ fn steps(out: &mut Out) -> anyhow::Result<()> {
          password once.",
         Product::new(user)
     )));
-    if !keeper::here() {
+    if !keeper::here()? {
         as_root(&[
             "useradd",
             "--system",
@@ -283,9 +311,10 @@ fn steps(out: &mut Out) -> anyhow::Result<()> {
         true => sentence!("The keeper seals its store to this machine's TPM."),
         false => sentence!("No TPM was found, so the keeper uses its private files."),
     }));
-    let program = std::env::current_exe().within("finding lnk-secret")?;
+    let program = link_secretive::process::program().within("finding lnk-secret")?;
+    // Root's copy, putting back what's missing around itself ([`by_the_newer`]).
+    let in_place = std::fs::canonicalize(&installed_program).is_ok_and(|there| there == program);
     let program = program.to_str().within("lnk-secret's path isn't text")?;
-    let installed_program = link_files::layout::System::SecretProgram.path();
     let installed_program = installed_program
         .to_str()
         .expect("the installed keeper program path is text");
@@ -306,18 +335,20 @@ fn steps(out: &mut Out) -> anyhow::Result<()> {
             .to_str()
             .expect("the system program folder's path is text"),
     ])?;
-    as_root(&[
-        "install",
-        "-D",
-        "-o",
-        "root",
-        "-g",
-        "root",
-        "-m",
-        "755",
-        program,
-        installed_program,
-    ])?;
+    if !in_place {
+        as_root(&[
+            "install",
+            "-D",
+            "-o",
+            "root",
+            "-g",
+            "root",
+            "-m",
+            "755",
+            program,
+            installed_program,
+        ])?;
+    }
     let made = link_files::private_temp_dir("keeper").within("making a folder for its unit")?;
     let file = made.join(SERVICE);
     std::fs::write(&file, unit()).within("writing its unit")?;
@@ -332,7 +363,7 @@ fn steps(out: &mut Out) -> anyhow::Result<()> {
         file.to_str().within("its unit's path isn't text")?,
         UNIT,
     ]);
-    let _ = std::fs::remove_dir_all(&made);
+    link_format::aside_unless_missing(&made, std::fs::remove_dir_all(&made));
     installed?;
     as_root(&["systemctl", "daemon-reload"])?;
     as_root(&["systemctl", "enable", SERVICE])?;
@@ -363,28 +394,39 @@ pub fn unmake(out: &mut Out) -> Result<Done, Report> {
     }
     let program = link_files::layout::System::SecretProgram.path();
     let store = link_files::layout::System::SecretStore.path();
-    let made = Path::new(UNIT).exists() || program.exists() || keeper::here() || store.exists();
+    let here = keeper::here().map_err(unremoved)?;
+    let made = Path::new(UNIT).exists() || program.exists() || here || store.exists();
     if !made {
         return Ok(Done::success(sentence!("There's no keeper here.")));
     }
     // Your own folder in its store, which the keeper makes at your first
-    // call, goes first when it holds no secrets of yours: only then can an
-    // empty store tell that no one's secrets are kept.
+    // call that may keep one, goes first when it holds no secrets of yours:
+    // only then can an empty store tell that no one's secrets are kept.
     if secrets::list().is_ok_and(|kept| kept.is_empty()) {
         secrets::clear(&secrets::reach)
             .map_err(|err| crate::failed(sentence!("The keeper wasn't removed."), err))?;
     }
     // sudo asks for a password on the terminal, and its lines are its own.
     let _ = out.hand_over();
-    unsteps(out, &store, &program).map_err(|err| {
-        crate::failed(sentence!("The keeper wasn't removed."), err)
-            .next(cmd!("lnk secret list"), phrase!("see what it still keeps"))
-    })?;
+    unsteps(out, &store, &program).map_err(unremoved)?;
     Ok(Done::success(sentence!(
         "The keeper is gone from this machine: its service, its user and root's copy of {}.",
         Product::new("lnk-secret")
     ))
     .next(cmd!("lnk secret keeper create"), phrase!("make it again")))
+}
+
+/// A keeper that wasn't removed: one that still keeps secrets refused it
+/// (exit 3, which `lnk box image create` reads on a box as "it keeps
+/// some"), anything else failed it.
+fn unremoved(err: anyhow::Error) -> Report {
+    let kept = err.chain().any(|c| c.is::<link_format::Refused>());
+    let report = crate::failed(sentence!("The keeper wasn't removed."), err)
+        .next(cmd!("lnk secret list"), phrase!("see what it still keeps"));
+    match kept {
+        true => report.exit(Exit::Refused),
+        false => report,
+    }
 }
 
 /// What of the keeper is on this machine, which its removal takes.
@@ -431,12 +473,23 @@ fn unsteps(out: &mut Out, store: &Path, program: &Path) -> anyhow::Result<()> {
         store: store.exists(),
         unit: Path::new(UNIT).exists(),
         program: program.exists(),
-        user: keeper::here(),
+        user: keeper::here()?,
         rule: Path::new(DEVICE_RULE).exists(),
     };
     let store = store
         .to_str()
         .expect("the installed system store path is text");
+    // Each user's folder in it that keeps nothing goes first, by the keeper,
+    // which alone reads them. Where it can't, they count as kept.
+    if present.store && present.program {
+        let program = program
+            .to_str()
+            .expect("the installed keeper program path is text");
+        link_format::Reported::reported(
+            as_root(&[program, "keep", "--remove-unused"]),
+            "remove the stores that keep nothing",
+        );
+    }
     // Only an empty store's folder goes: while it keeps anyone's secrets,
     // nothing is changed.
     if present.store && as_root(&["rmdir", store]).is_err() {
@@ -453,7 +506,7 @@ fn unsteps(out: &mut Out, store: &Path, program: &Path) -> anyhow::Result<()> {
         // A group someone else removed already is no failure.
         match step[0] {
             "groupdel" => {
-                let _ = as_root(&step);
+                link_format::Reported::reported(as_root(&step), "undo a bootstrap step as root");
             }
             _ => as_root(&step)?,
         }
@@ -478,8 +531,9 @@ pub fn ask_first(out: &mut Out, yes: bool) -> Result<(), Report> {
     let first = !secrets::path().exists();
     if !cfg!(target_os = "linux")
         || !can_run()
-        || keeper::here()
         || !first
+        || keeper::here()
+            .map_err(|err| crate::failed(sentence!("The keeper could not be looked for."), err))?
         || crate::settings::keeper_refused().map_err(crate::unreadable)?
     {
         return Ok(());
@@ -597,8 +651,8 @@ fn serve(
                     let kept = kept?;
                     let given = routes.open(uid, &who, &call.given)?;
                     call.given = link_secretive::Secret::new(serde_json::to_string(&given)?);
-                    crate::bridge::handle(crate::bridge::Granted::Kept(kept), who, call, stream)
-                        .await
+                    let granted = crate::bridge::Granted::Kept { uid, store: kept };
+                    crate::bridge::handle(granted, who, call, stream).await
                 }
             },
         )
@@ -715,5 +769,15 @@ mod tests {
             [vec!["rm".to_string(), "-f".into(), program.into()]]
         );
         assert!(removal(Present::default(), program).is_empty());
+    }
+
+    /// A keeper that still keeps secrets refuses its removal, exit 3, so
+    /// a caller on another machine tells it from a removal that failed.
+    #[test]
+    fn a_keeper_that_keeps_secrets_refuses_its_removal() {
+        let kept = unremoved(link_format::refused(anyhow::anyhow!("still keeps secrets")));
+        assert_eq!(kept.exit, Exit::Refused);
+        let failed = unremoved(anyhow::anyhow!("sudo userdel lnk-secrets failed"));
+        assert_eq!(failed.exit, Exit::Failure);
     }
 }

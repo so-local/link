@@ -65,7 +65,9 @@ Before it changes anything, `save` runs a script over SSH that looks in
 `ubuntu`'s home folder, and refuses the box, listing what it found:
 `~/.git-credentials`, `~/.config/git/credentials`, a `~/.netrc` with a
 password, the GitHub CLI's login, an SSH private key (`~/.ssh/id_*` but
-`.pub`), and the AWS, gcloud, Azure, Docker and Kubernetes logins.
+`.pub`), and the AWS, gcloud, Azure, Docker and Kubernetes logins. A
+folder there it can't look into is named in a warning, with what the box
+said, and doesn't refuse the box.
 
 ### Package registries' tokens
 
@@ -78,11 +80,27 @@ environment, and isn't one.
 
 It asks the box's `lnk` what each of Link's modules there keeps (`lnk
 uninstall --parts --json`, each module's own answer), and refuses the
-box when any part's secret paths hold anything: a folder with anything
-in it, or a file that isn't empty. A part's secret paths are those it
+box when any part's secret paths hold a private entry besides
+folders, or name a file that isn't empty. Folders containing only empty
+folders carry no secret. A part's secret paths are those it
 names, else all of its paths, so a module that says nothing more is
 checked whole. Only Link's own modules are asked, as `lnk uninstall`
 asks them.
+
+#### Nonsecret Coordination Files
+
+A module can declare exact coordination files under its protected paths.
+Only a readable, empty regular file with one link and no symbolic link
+in its path is excluded from the scan. The agents' keyring declares its
+stable lock this way. Bindings and unexpected files still refuse the image,
+as do nonempty, unreadable, or linked coordination files. Nothing is removed.
+
+#### Changes While Checking
+
+The scan reads the protected directories after asking modules what they
+protect. It checks coordination files when encountered, then stops the box
+for capture. These steps do not freeze other writers between the check
+and the stop. Keep the box's files unchanged until it has stopped.
 
 ### What that refuses
 
@@ -91,9 +109,8 @@ logins, the SSH key), [`lnk storage`](../../../../../../storage/storage/docs/ser
 and `~/Link/Drive`, the agents' folders, settings and notes
 (`~/Link/Agents`, `~/.lnk/data/agents/move`) are refused wherever their
 module keeps them; [`lnk measure`](../../../../../../tooling/measure/docs/tooling/measure/README.md#measure)'s numbers aren't secrets. Its login
-(`relay`) is signed out instead, above. The keeper's store ([`lnk secret keeper delete`](../../../../../../security/secret/docs/config/secrets/keeper/README.md#remove-the-keeper) removes it, once it keeps no
-secrets) is refused too: it holds every user's secrets, sealed to the box's
-own TPM, which no other box can open.
+(`relay`) is signed out instead, above. The keeper's store goes with
+its keeper, below.
 
 ### A path it can't read
 
@@ -101,8 +118,9 @@ A box whose `lnk` doesn't answer is refused, and
 so is a path that isn't absolute or holds a control character. A secret
 path the box's user can't look into (a folder above it, or itself, not
 its to search or read) is taken as holding something, so a store a part
-keeps in another user's home, as a keeper of secrets does, refuses the
-box rather than passing unseen.
+keeps in another user's home refuses the box rather than passing unseen.
+A keeper of secrets that wouldn't go leaves its store there, which
+refuses the box too.
 
 ### No agents
 
@@ -119,7 +137,8 @@ homes, Link Safe, keys and secrets to every box made from it.
 
 ### It removes nothing
 
-The box is yours, and still in use. A secret anywhere else, under
+The box is yours, and still in use. Only its keeper of secrets goes,
+when it keeps nothing, and comes back. A secret anywhere else, under
 another name, or in another user's home (`root`'s) isn't looked for.
 
 ### Against a mistake
@@ -129,10 +148,39 @@ against the box's root: whatever root mounts over a store's path (an
 empty folder bound over it) hides the store from the check, and the
 image keeps what's under the mount.
 
+## Keeper of secrets
+
+What saving does with the box's keeper of secrets, the one store it
+removes rather than refuses.
+
+### Store sealed to the box
+
+Every Link box has a keeper of secrets, which its setup makes with `lnk
+secret keeper create`. The keeper's store holds every user's secrets,
+sealed to the box's own TPM (Trusted Platform Module), which no other
+box can open.
+
+### Keeper removed, then made again
+
+Before the scan, `save` asks the box's keeper to go with
+[`lnk secret keeper delete`](../../../../../../security/secret/docs/config/secrets/keeper/README.md#remove-the-keeper), which removes it only when it keeps no one's
+secrets. A keeper that keeps some refuses the box, naming that command,
+and stays. A keeper that kept nothing is gone from the disk saved, and
+[`lnk secret keeper create`](../../../../../../security/secret/docs/config/secrets/keeper/README.md#create-the-keeper) makes it again on the box once the box runs,
+saved or refused. Each box made from the image makes its own keeper at
+its setup, as every Link box does. A keeper that fails to go, or to be
+made again, is named with its exit code and what it said.
+
 ## A box from an image
 
 What a box made from an image you saved keeps of it, and what it gets
 of its own.
+
+### Its own keeper
+
+A box from an image runs the same setup as any box, and that setup ends
+with `lnk secret keeper create`. The image holds no keeper, so the box
+makes its own, with a store sealed to its own TPM.
 
 ### Its own identity
 

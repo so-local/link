@@ -1,7 +1,6 @@
 # Product Names
 
-Every name in title case that Local Link's docs, websites and messages
-use for the company and what it makes, with what each one means. A name
+**Product names are the Title Case names Local Link uses for the company and each thing the company makes.** A name
 means one thing everywhere, and a program's exact name, such as
 `lnk-file-tool`, goes in backticks beside it.
 

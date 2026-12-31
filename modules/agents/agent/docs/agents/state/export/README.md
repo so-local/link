@@ -1,6 +1,6 @@
 # Export Agent State
 
-Capture your agent's portable state for inspection without starting a model request. With an existing `main` agent on this machine, the command prints the machine-readable result, which you can save under `~/Link`, such as in `~/Link/agent-state.json`.
+**Capture your agent's portable state for inspection without starting a model request.** With an existing `main` agent on this machine, the command prints the machine-readable result, which you can save under `~/Link`, such as in `~/Link/agent-state.json`.
 
 ```sh
 lnk agent state export --agent main --json

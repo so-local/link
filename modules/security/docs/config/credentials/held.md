@@ -1,6 +1,6 @@
 # Held Credentials
 
-The credentials you hold for other services, such as a model provider's API key or a cloud account's keys, which Local Link keeps and uses but never mints. Each is a secret kept as [Secrets](../../../secret/docs/config/secrets/README.md#where-a-secret-is-kept) explains, and listed without its value.
+**Held credentials are the credentials you hold for other services, such as a model provider's API key.** Local Link keeps and uses held credentials, and never mints one. Each is a secret kept as [Secrets](../../../secret/docs/config/secrets/README.md#where-a-secret-is-kept) explains, and listed without its value.
 
 ```sh
 lnk secret list
@@ -28,7 +28,7 @@ key outside](../../../../agents/agent/docs/agents/models/agent/security.md#secre
 
 ### A connection's token
 
-From [`lnk agent connect`](../../../../agents/agent/docs/agents/connections/connect/README.md#choose-an-app): its variable, or asked for. It lives in your
+From [`lnk agent connect`](../../../../agents/connections/docs/agents/connections/README.md#connect-an-app): its variable, or asked for. It lives in your
 secrets as the agent's own, by its ID and the connection's field, as a model's key does, and
 the connection's bridge reads it, outside the sandbox.
 
@@ -47,8 +47,10 @@ settings, mode 600, and the watcher sends them to its endpoint alone.
 
 ### A cloud account's keys
 
-From [`lnk cloud connect`](../../../../cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account): they live in the Keychain, else
-`accounts.toml`, mode 600, and [`lnk box`](../../../../compute/box/docs/services/boxes/README.md#boxes) and [`lnk storage`](../../../../storage/storage/docs/services/storage/README.md#storage) read them.
+From [`lnk cloud connect`](../../../../cloud/cloud/docs/services/cloud/README.md#connect-a-cloud-account): they live in the Keychain, else
+`accounts.toml`, mode 600. A Google Cloud key or login is a file of its
+own in Link's settings, mode 600, on every system.
+[`lnk box`](../../../../compute/box/docs/services/boxes/README.md#boxes) and [`lnk storage`](../../../../storage/storage/docs/services/storage/README.md#storage) read them.
 
 ### A bucket's keys and encryption password
 

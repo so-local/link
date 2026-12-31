@@ -2,10 +2,20 @@
 //! for and written, and its lease let go.
 
 use super::*;
+use crate::waiting;
+use link_harness_contract::harness::tool_limits;
+
+/// Whoever waits for a turn's answer, told it once it's whole.
+pub(super) type Told = std::sync::Mutex<Option<Telling>>;
 
 /// The agent's answer to a message whose turn failed: its sender was told
 /// why, and the model reads it before the next message.
 const FAILED: &str = "(This turn failed before an answer; your owner was told why.)";
+
+/// What the chat is told of a turn that failed where nobody heard why: its
+/// caller went with an answer before, or went, or it began by itself.
+pub(super) const FAILED_UNHEARD: &str =
+    "I couldn't answer your last message. Please send it again.";
 
 /// What a turn says when its window, `window` tokens, is filled by the
 /// agent's instructions and tools, `fixed` tokens, and its answer's room:
@@ -23,36 +33,37 @@ pub(crate) fn too_small(smallest: Option<u32>, window: u32, own: u32, fixed: usi
 }
 
 impl Harness {
-    /// The turn, its lease taken as `holder`: `message` kept (none when
-    /// it's written already, or there's none), a crashed turn's calls
-    /// answered first, and answered. Its lease renewed while it runs,
-    /// and let go after. With `[turns] busy` steer, a message steered in
-    /// that the model didn't read gets another round, by this turn or
-    /// the next, looked for again once its lease is let go, so one
-    /// steered in as it ends is never left; one steered into a turn that
-    /// failed is left to whoever takes its lease once it lapses. A turn
-    /// that told its answer goes on for a message steered in before it
-    /// summarized, its later answer kept for the chat as one nobody
-    /// waited for; one that came while it summarized has a turn of its
-    /// own. Its measures kept whichever way it ends.
+    /// The turn, its lease taken as `holder`: begun, and each message it
+    /// takes answered, by `read`, what was read of its conversation. Its
+    /// lease renewed while it runs, and let go after. With `[turns] busy`
+    /// steer, a message steered in that the model didn't read gets another
+    /// turn, by this one or the next, looked for again once its lease is
+    /// let go, so one steered in as it ends is never left; one steered
+    /// into a turn that failed is left to whoever takes its lease once it
+    /// lapses. A turn that told its answer goes on for a message steered in
+    /// before it summarized; one that came while it summarized has a turn
+    /// of its own. Each answer goes to who waits for it as it's written, or
+    /// is kept for the chat ([`Self::heard_by`]). Its measures kept
+    /// whichever way it ends.
     pub(super) async fn run(
         &self,
         agent: &Agent,
         thread: &Thread,
         holder: &str,
-        message: Option<&Event>,
-        (pieces, told): (
-            &mpsc::Sender<String>,
-            &std::sync::Mutex<Option<tokio::sync::oneshot::Sender<Event>>>,
-        ),
+        read: Option<Read>,
+        caller: Caller<'_>,
         work: Work,
-    ) -> anyhow::Result<Event> {
-        let config = self.config(agent).unwrap_or_default();
+    ) -> anyhow::Result<Asked> {
+        let config = self.config(agent).unwrap_or_else(|err| {
+            crate::warn!(crate::said::in_chat(agent, thread) => "reading its settings, so Link's own are used: {err:#}");
+            Config::default()
+        });
         let (every, steer) = (config.lease().0, busy(&config) == Busy::Steer);
         let measures = self.measures.clone().filter(|_| work == Work::Answer);
         let measuring = measures.map(|path| {
             crate::measures::Measuring::new(path, self.store.clone(), agent.clone(), thread.clone())
         });
+        let pieces = caller.pieces;
         let watched;
         let pieces = match &measuring {
             Some(measuring) => {
@@ -61,117 +72,90 @@ impl Harness {
             }
             None => pieces,
         };
-        let own = AtomicU64::new(0);
-        let looked = AtomicU64::new(0);
-        // Gone on after it told its answer: its caller has gone.
-        let mut untold = false;
-        // Whether it may tell its answer before it ends (it summarizes
-        // after): once told, its caller has what it waited for.
-        let telling = told.lock().unwrap_or_else(|e| e.into_inner()).is_some();
         // Released however the turn ends, its future dropped too.
         let _released = Released(&self.compacting, agent, thread);
         // Counted held while it runs, so a stop lets it go.
         let _holds = self.holding.hold(agent, thread, holder);
-        let mut message = message;
-        let binding = match off_runtime(|| self.bind_work(agent, thread, holder, message)) {
-            Ok(binding) => binding,
-            Err(err) => {
-                let _ = off_runtime(|| self.store.end_turn(agent, thread, holder));
-                return Err(err);
-            }
-        };
-        let _work_guard = self
-            .interactions
-            .clone()
-            .zip(binding.as_ref().map(|b| b.token.clone()))
-            .map(super::interactions::WorkGuard);
-        let mut admit_queued = true;
+        let mut found = read;
+        // What the turn before this one answered, gone on for a message
+        // that joined it.
+        let mut before: Option<anyhow::Result<Event>> = None;
         let answered = loop {
-            own.store(0, Ordering::Relaxed);
-            looked.store(0, Ordering::Relaxed);
             let (cancel, cancelled) = watch::channel(false);
-            let interaction = self
-                .interactions
-                .clone()
-                .zip(binding.as_ref().map(|b| b.token.clone()));
-            let renewing = Renewing::start(
-                &self.store,
-                agent,
-                thread,
-                holder,
-                every,
-                cancel,
-                interaction,
-            );
+            let cancel = Arc::new(cancel);
+            let runs = self.stops.runs(agent, thread, cancel.clone());
+            let mut last = 0;
+            let beginning = off_runtime(|| {
+                let read = match found.take() {
+                    Some(read) => read,
+                    None => self.tail_read(agent, thread)?,
+                };
+                last = read.events.last().map_or(0, |event| event.seq);
+                self.begin(agent, thread, &runs, read, work)
+            });
+            let (begun, read) = match beginning {
+                Ok(beginning::Beginning::Turn(begun, read)) => (begun, read),
+                Ok(beginning::Beginning::Nothing(why)) => {
+                    drop(runs);
+                    // A message that came since it read found a turn
+                    // running, and was left to it.
+                    if self.let_go_after(agent, thread, holder, last) {
+                        if work == Work::Answer {
+                            continue;
+                        }
+                        self.answer_left(agent, thread, holder).await;
+                    }
+                    match (before, why) {
+                        (Some(before), _) => break before,
+                        (None, Some(why)) => return Ok(Asked::NotStarted(why)),
+                        (None, None) => return Ok(Asked::Steered),
+                    }
+                }
+                Err(err) => {
+                    self.end_lease(agent, thread, holder);
+                    return Err(err);
+                }
+            };
+            let renewing = Renewing::start(&self.store, agent, thread, holder, every, cancel);
             let turn = Turn {
-                admit_queued,
-                binding: binding.as_ref(),
-                attempt: holder,
+                begun: &begun,
                 work,
                 agent,
                 thread,
                 pieces,
                 cancelled,
-                own: &own,
-                looked: &looked,
                 measuring: measuring.as_ref(),
-                told,
+                caller: &caller,
                 whole: Default::default(),
+                unsummarized: Default::default(),
+                refit: Default::default(),
                 written: &self.written,
                 cache: Default::default(),
             };
             let (result, lost) = tokio::select! {
-                result = self.once(&turn, message.take()) => (result, false),
+                result = self.once(&turn, read) => (result, false),
                 why = renewing.lost() => (Err(why), true),
             };
             drop(renewing);
-            if let (Some(store), Some(binding)) = (&self.interactions, &binding) {
-                if result.is_ok()
-                    && off_runtime(|| store.waiting_inputs(binding.token.expose(), false))
-                        .is_ok_and(|pending| !pending.is_empty())
-                {
-                    admit_queued = false;
-                    continue;
-                }
-                // Its answer given, what's noted of the work after it (a
-                // full disk) never turns the answer into a failure.
-                let noted = off_runtime(|| {
-                    store.finish_work(
-                        binding.token.expose(),
-                        result
-                            .as_ref()
-                            .ok()
-                            .map(|e| format!("{}:{}", thread.name(), e.seq)),
-                    )
-                })
-                .and_then(|()| off_runtime(|| store.reenter_redirect(binding.token.expose())));
-                let redirected = match noted {
-                    Ok(redirected) => redirected,
-                    Err(err) if result.is_ok() => {
-                        crate::warn!(crate::said::in_chat(agent, thread) => "noting its work's end: {err:#}");
-                        false
-                    }
-                    Err(err) => return Err(err),
-                };
-                if redirected {
-                    admit_queued = true;
-                    continue;
-                }
+            drop(runs);
+            if let Err(err) = &result
+                && err.is::<beginning::Overtaken>()
+            {
+                // Whoever took it over answers.
+                self.compacting.release(agent, thread);
+                return Ok(Asked::Steered);
             }
             // A message steered in after the last the model read; failed,
-            // after its own.
+            // or a summary, which says none, after it began.
             let after = match &result {
-                Ok(answer) => answer.seen,
-                Err(_) => own.load(Ordering::Relaxed),
+                Ok(answer) => answer.seen.max(begun.at),
+                Err(_) => begun.at,
             };
-            let newer = |after: u64| {
-                steer
-                    && after > 0
-                    && off_runtime(|| self.store.read_from(agent, thread, after + 1))
-                        .is_ok_and(|newer| newer.iter().any(|e| e.role == event::USER))
-            };
-            let waiting = newer(after);
-            if result.is_err() && waiting {
+            let ended = *turn.cancelled.borrow();
+            let since = self.since(agent, thread, begun.at);
+            let joined =
+                steer && self.joined(agent, thread, since.as_deref().unwrap_or_default(), after);
+            if result.is_err() && joined {
                 // Its lease left to lapse: whoever takes it next answers.
                 self.compacting.release(agent, thread);
                 break result;
@@ -179,65 +163,121 @@ impl Harness {
             // Failed, its lease still its own: its message is answered by
             // the failure, which its sender is told, so the next turn
             // asks the model with the message it's sent alone.
-            if result.is_err() && !lost {
-                let _ = off_runtime(|| self.write_failed(agent, thread));
+            if let Err(err) = &result
+                && !lost
+                && !ended
+            {
+                if caller.told() {
+                    crate::warn!(crate::said::in_chat(agent, thread) => "going on after its answer: {err:#}");
+                }
+                if let Err(err) = off_runtime(|| self.write_failed(&turn)) {
+                    crate::warn!(crate::said::in_chat(agent, thread) => "writing the failed turn: {err:#}");
+                }
             }
-            let _ = off_runtime(|| self.store.end_turn(agent, thread, holder));
-            // A message from here on finds no turn running.
-            self.compacting.release(agent, thread);
+            if !lost && let Some(since) = since {
+                link_format::Reported::reported(
+                    off_runtime(|| self.leave(agent, thread, &begun, since, (after, ended))),
+                    "note what the turn left",
+                );
+            }
             // One steered in after the look above, before the lease was
             // let go, found this turn running and was left to it: looked
             // for again, now that a message finds none.
-            let waiting = waiting || newer(after);
-            // A turn that told its answer answers what was steered in
-            // before it summarized, whose sender left it to this turn;
-            // what came while it summarized waits for a turn of its own,
-            // whose caller is there to hear it, and that turn answers
-            // everything before it too.
-            let handed = telling && told.lock().unwrap_or_else(|e| e.into_inner()).is_none();
-            let again = waiting
-                && !(handed && newer(looked.load(Ordering::Relaxed)))
-                && off_runtime(|| self.store.take_turn(agent, thread, holder))
-                    .is_ok_and(|t| t != Took::Held);
+            let again = match joined || !steer {
+                true => {
+                    self.end_lease(agent, thread, holder);
+                    joined && self.take_again(agent, thread, holder)
+                }
+                false => self.let_go_after(agent, thread, holder, after),
+            };
             if !again {
                 break result;
             }
-            untold |= handed;
-            if let (Some(store), Some(binding)) = (&self.interactions, &binding) {
-                off_runtime(|| store.continue_work(binding.token.expose()))?;
-                admit_queued = true;
+            if work != Work::Answer {
+                self.answer_left(agent, thread, holder).await;
+                break result;
             }
+            before = Some(result);
         };
         if let Some(measuring) = measuring {
             measuring.end(answered.is_err());
         }
-        // Its caller went with the answer it told: this one is kept for
-        // the chat, as an answer nobody waited for is.
-        if untold
-            && let Ok(answer) = &answered
-            && answer.is_answer()
-        {
-            off_runtime(|| self.untaken(agent, thread, answer.seq));
+        answered.map(|answer| Asked::Answered(Box::new(answer)))
+    }
+
+    /// Lets go of `holder`'s lease on `thread`, and tells whoever waits for
+    /// its turn to end. A message from here on finds no turn running.
+    pub(super) fn end_lease(&self, agent: &Agent, thread: &Thread, holder: &str) {
+        link_format::Reported::reported(
+            off_runtime(|| self.store.end_turn(agent, thread, holder)),
+            "end the turn",
+        );
+        self.compacting.release(agent, thread);
+    }
+
+    /// [`Self::end_lease`], and whether `holder` has it again, for a
+    /// message that came after event `last` while it was held: its sender
+    /// may have left it to the turn it found.
+    pub(super) fn let_go_after(
+        &self,
+        agent: &Agent,
+        thread: &Thread,
+        holder: &str,
+        last: u64,
+    ) -> bool {
+        self.end_lease(agent, thread, holder);
+        let since = self.since(agent, thread, last).unwrap_or_default();
+        self.joined(agent, thread, &since, last) && self.take_again(agent, thread, holder)
+    }
+
+    /// Answers what waits in `thread`, whose lease `holder` has, for a
+    /// sender who left it: its answer is kept for the chat.
+    pub(super) async fn answer_left(&self, agent: &Agent, thread: &Thread, holder: &str) {
+        let (pieces, _) = mpsc::channel(1);
+        let told = std::sync::Mutex::new(None);
+        let nobody = Caller::new(&pieces, &told, false);
+        let ran = Box::pin(self.run(agent, thread, holder, None, nobody, Work::Answer)).await;
+        if let Err(err) = ran {
+            crate::warn!(crate::said::in_chat(agent, thread) => "finishing its turn: {err:#}");
         }
-        answered
+    }
+
+    fn take_again(&self, agent: &Agent, thread: &Thread, holder: &str) -> bool {
+        off_runtime(|| self.store.take_turn(agent, thread, holder)).is_ok_and(|t| t != Took::Held)
     }
 
     /// Writes that the turn failed, as the agent's answer to every message
-    /// still to answer ([`FAILED`]): kept, and shown to the model.
-    fn write_failed(&self, agent: &Agent, thread: &Thread) -> anyhow::Result<()> {
+    /// still to answer, up to one that joined it whose sender waits, who has
+    /// a turn of its own: kept, with where its window starts if a refused
+    /// prompt moved that, and shown to the model. The chat is told it only
+    /// where the turn's caller isn't there to be told why.
+    fn write_failed(&self, turn: &Turn<'_>) -> anyhow::Result<()> {
+        let (agent, thread, caller) = (turn.agent, turn.thread, turn.caller);
         let mut events = self.tail(agent, thread)?;
-        if !waiting(&events) {
+        let seen = events
+            .iter()
+            .find(|e| e.seq > turn.begun.at && self.senders.wait_for(agent, thread, e))
+            .map_or_else(|| events.last().map_or(0, |e| e.seq), |e| e.seq - 1);
+        let read = events.partition_point(|e| e.seq <= seen);
+        if waiting::waiting(&events[..read]).is_empty() {
             return Ok(());
         }
         let mut failed = Event {
             role: event::ASSISTANT.into(),
-            text: FAILED.into(),
+            text: match caller.hears() {
+                true => FAILED,
+                false => FAILED_UNHEARD,
+            }
+            .into(),
             failed: true,
             at: event::now(),
-            seen: events.last().map_or(0, |e| e.seq),
+            seen,
+            window: turn.refit.mark(),
             ..Event::default()
         };
-        self.append_next(agent, thread, &mut failed, &mut events)
+        self.append_by(agent, thread, turn.begun, &mut failed, &mut events)?;
+        self.heard_by((agent, thread), caller, &failed, &events);
+        Ok(())
     }
 
     /// The conversation's events from where its window's mark goes on (all
@@ -249,11 +289,22 @@ impl Harness {
 
     /// [`Self::tail`], as a [`Read`].
     pub(super) fn tail_read(&self, agent: &Agent, thread: &Thread) -> anyhow::Result<Read> {
-        let first = self
+        // Its last events, which say where: for a short conversation,
+        // they're all there is.
+        let mut last = self
             .store
-            .mark(agent, thread)
-            .map_or(1, |mark| mark.first());
-        let events = self.store.read_from(agent, thread, first)?;
+            .last_events(agent, thread, crate::store::MARK_EVENTS)?;
+        let mark = last.iter().rev().find_map(|event| event.window.as_ref());
+        let first = match mark {
+            Some(mark) => mark.first(),
+            None if last.first().is_none_or(|event| event.seq <= 1) => 1,
+            // Further back: a long run of calls.
+            None => (self.store.mark(agent, thread)).map_or(1, |mark| mark.first()),
+        };
+        let events = match last.first().is_none_or(|event| event.seq <= first) {
+            true => last.split_off(last.partition_point(|event| event.seq < first)),
+            false => self.store.read_from(agent, thread, first)?,
+        };
         // Read from the first, it's all there is, none included.
         match events.first().map_or(first == 1, |e| e.seq == first) {
             true => Ok(Read {
@@ -285,11 +336,11 @@ impl Harness {
 
     /// One turn, its lease held: its settings, instructions and tools,
     /// then its rounds.
-    async fn once(&self, turn: &Turn<'_>, message: Option<&Event>) -> anyhow::Result<Event> {
+    async fn once(&self, turn: &Turn<'_>, read: Read) -> anyhow::Result<Event> {
         let agent = turn.agent;
         // As the conversation it's of chose: its model, effort and fast,
-        // from a read the turn's window reuses.
-        let (config, read) = self.conversing_read(agent, turn.thread)?;
+        // from what it read as it began, which its window reuses.
+        let (config, read) = self.conversing_with(agent, turn.thread, read)?;
         // The agent's tools, or those its conversation was narrowed to; a
         // session with one only to call it, memory's kept for the turns
         // after until idle, the rest ended with the turn.
@@ -303,7 +354,7 @@ impl Harness {
         // Ended as any turn's, if it can't be read.
         let answered = match self.instructions(agent, turn.thread, &config, &toolbox) {
             Ok(instructions) => {
-                self.answer(turn, message, &config, &instructions, &toolbox, &read)
+                self.answer(turn, &config, &instructions, &toolbox, &read)
                     .await
             }
             Err(err) => Err(err),
@@ -334,14 +385,54 @@ impl Harness {
         self.keep_lists(agent);
     }
 
-    /// `agent`'s tools, opened for a turn: what the last process listed
-    /// read once, for a tool that fails to list its tools now.
-    pub(super) async fn toolbox(&self, agent: &Agent, config: &Config) -> Toolbox<'_> {
+    /// Begins `agent`'s tools' starts and waits for none, for a harness
+    /// bound because a message is about to come: its first turn joins
+    /// the starts under way.
+    pub fn start_tools(&self, agent: &Agent) {
+        let config = match self.config(agent) {
+            Ok(config) => config,
+            Err(err) => return crate::warn!("starting the tools: {err:#}"),
+        };
+        self.read_lists(agent, &config);
+        crate::tools::start_ahead(
+            &self.tools_client,
+            (&self.listed, &self.kept),
+            agent,
+            self.agents.tools(agent),
+            self.start_limit,
+            &config.opinions(),
+        );
+    }
+
+    /// Asks `agent`'s model's provider for its list, so the first turn
+    /// finds the way there open and its key already checked. The list
+    /// itself is dropped, and a failure is the turn's to meet and say.
+    pub async fn reach_model(&self, agent: &Agent) {
+        let asked = match self.config(agent) {
+            Ok(config) => crate::model::listed(&self.client, &config.model).await,
+            Err(err) => Err(err),
+        };
+        if let Err(err) = asked {
+            crate::warn!(crate::said::Ids::agent(agent.id()) => "reaching its model ahead: {err:#}");
+        }
+    }
+
+    /// What the last process listed of `agent`'s tools, read once.
+    fn read_lists(&self, agent: &Agent, config: &Config) {
         let servers = self.agents.tools(agent);
         if !servers.is_empty() && !self.listed.read(agent) {
             let kept = off_runtime(|| self.store.tool_lists(agent));
-            self.listed.read_kept(agent, kept, servers);
+            self.listed
+                .read_kept(agent, kept, servers, &config.tool_marks);
         }
+    }
+
+    /// `agent`'s tools, opened for a turn: what the last process listed
+    /// read once, for a tool that would list the same now, or fails to.
+    pub(super) async fn toolbox(&self, agent: &Agent, config: &Config) -> Toolbox<'_> {
+        let servers = self.agents.tools(agent);
+        self.read_lists(agent, config);
+        let room = self.tools_room(config).await;
         let mut toolbox = Toolbox::open(
             &self.tools_client,
             (&self.listed, &self.kept),
@@ -349,10 +440,45 @@ impl Harness {
             servers,
             (self.open_timeout, self.start_limit),
             config.opinions(),
+            // Every model the turn may be asked of takes them.
+            (
+                std::iter::once(&config.model)
+                    .chain(&config.fallback)
+                    .map(|model| tool_limits::request_max(&model.provider))
+                    .min()
+                    .unwrap_or(tool_limits::TOOLS_MAX),
+                room,
+            ),
         )
         .await;
         toolbox.register_reads(&config.read_sources);
         toolbox
+    }
+
+    /// The bytes of tools the model is offered: a quarter of its window,
+    /// at about four bytes a token, within [`crate::tools::OFFERED_MAX`] and
+    /// never under [`crate::tools::OFFERED_LEAST`], so a small model keeps room
+    /// for the conversation. All of the former for a window nobody
+    /// described.
+    async fn tools_room(&self, config: &Config) -> usize {
+        let opinions = config.opinions();
+        let window = opinions.window.clone().unwrap_or_default();
+        let known = limits::known(config.model_facts.as_ref(), &config.model);
+        let limits = self
+            .reported
+            .of(
+                &self.client,
+                &config.model,
+                known.as_ref(),
+                window.unknown.unwrap_or(1024),
+            )
+            .await
+            .within(&opinions, &config.model.provider, &config.links());
+        match limits.source {
+            limits::Source::Known => (limits.window as usize)
+                .clamp(crate::tools::OFFERED_LEAST, crate::tools::OFFERED_MAX),
+            _ => crate::tools::OFFERED_MAX,
+        }
     }
 
     /// `agent`'s tools' lists, kept for the next process when a tool
@@ -395,6 +521,7 @@ impl Harness {
             .await;
         let limits = own.within(&opinions, &config.model.provider, &config.links());
         let turns = opinions.turns.clone().unwrap_or_default();
+        let rounds = turns.rounds.unwrap_or(1) as usize;
         let fixed = window::text_tokens(instructions)
             + toolbox
                 .offered()
@@ -460,6 +587,10 @@ impl Harness {
             answer: limits.answer,
             window: limits.window,
             price: limits.price,
+            offers: known
+                .as_ref()
+                .map(|k| k.facts.cache.clone())
+                .unwrap_or_default(),
             above: known.map(|k| k.facts.above).unwrap_or_default(),
             thinking: model::Think {
                 thinks: limits.thinks,
@@ -470,9 +601,12 @@ impl Harness {
                 && config.model.named().is_some_and(|name| {
                     link_model_contract::chat::offers_fast(&config.model.provider, &name)
                 }),
-            rounds: turns.rounds.unwrap_or(1) as usize,
-            calls: turns.calls.unwrap_or(1) as usize,
+            rounds,
+            others_rounds: (turns.others_rounds).map_or(rounds, |most| rounds.min(most as usize)),
+            goals: crate::goal::limits(&opinions),
+            at_once: turns.calls.unwrap_or(1) as usize,
             steer: turns.busy == Some(Busy::Steer),
+            quiet: idle::quiet_after(thread, config, toolbox).is_some(),
             compact,
             second: match crate::fallback::Second::of(config, &self.reported, &self.client).await {
                 // Sent its own model's section in place of the first's.
@@ -502,13 +636,12 @@ impl Harness {
     }
 
     /// The turn, with its settings, instructions and tools: as
-    /// [`Self::prepare`] asks it, `message` written first, and answered,
+    /// [`Self::prepare`] asks it, and answered,
     /// or, for `work` [`Work::Compact`], what's before the owner's last
     /// message summarized.
     async fn answer(
         &self,
         turn: &Turn<'_>,
-        message: Option<&Event>,
         config: &Config,
         prompt: &crate::prompt::Prompt,
         toolbox: &Toolbox<'_>,
@@ -526,22 +659,21 @@ impl Harness {
             .prepare(agent, thread, config, prompt, toolbox, Some(read))
             .await?;
         let _ = turn.cache.set(ask.cache.clone());
-        off_runtime(|| self.finish(agent, thread, &mut events))?;
+        // One that waited since before the conversation its chat is on
+        // began is read in this one, where the turn took it.
+        let missing: Vec<Event> = read
+            .events
+            .iter()
+            .filter(|e| e.queued && e.seq >= turn.begun.least())
+            .filter(|e| !events.iter().any(|event| event.seq == e.seq))
+            .cloned()
+            .collect();
+        events.splice(0..0, missing);
         // Where this turn's events start, for its measures.
         if let Some(measuring) = turn.measuring {
-            measuring.starts(next_seq(&events));
+            measuring.starts(turn.begun.at + 1);
         }
-        if let Some(message) = message {
-            let mut said = message.clone();
-            off_runtime(|| self.append_next(agent, thread, &mut said, &mut events))?;
-        }
-        if let Some(last) = events.last() {
-            let _ = turn
-                .own
-                .compare_exchange(0, last.seq, Ordering::Relaxed, Ordering::Relaxed);
-        }
-        self.take_inputs(turn, &mut events, true)?;
-        if turn.work == Work::Compact {
+        if turn.work != Work::Answer {
             let mark = mark.or_else(|| events.first().map(|first| window::Mark::at(first, budget)));
             return self.compact_now(turn, &ask, toolbox, events, mark).await;
         }
@@ -549,7 +681,7 @@ impl Harness {
             anyhow::bail!("nothing to answer");
         };
         let mark = mark.unwrap_or_else(|| window::Mark::at(first, budget));
-        self.rounds(turn, &ask, toolbox, events, mark, kept).await
+        self.rounds(turn, &ask, toolbox, events, (mark, kept)).await
     }
 
     /// What a turn needs of `thread`'s events: from its window's start,
@@ -575,11 +707,7 @@ impl Harness {
         {
             let first = match mark.answered {
                 0 => 1,
-                answered => mark.seq.min(answered),
-            };
-            let first = match mark.summary {
-                0 => first,
-                summary => first.min(summary),
+                _ => mark.first(),
             };
             let events = read_from(first)?;
             let theirs = events.first().is_some_and(|e| e.seq == first)
@@ -592,7 +720,10 @@ impl Harness {
                     || events
                         .iter()
                         .any(|e| e.seq == mark.summary && e.role == event::SUMMARY));
-            if theirs {
+            // One that holds no answer that ended a turn may leave out a
+            // message still to answer, which this turn's calls stand on.
+            let whole = first == 1 || events.iter().any(waiting::finished);
+            if theirs && whole {
                 return Ok((events, Some(mark.clone()), mark));
             }
         }

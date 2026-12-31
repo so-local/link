@@ -38,7 +38,7 @@ json = { x-link-cli = { shared = "json" } }
 output = "capacity"
 description = "Show this execution's CPU, memory and filesystem capacity, including usable container limits. Missing observations stay unknown."
 role = "primary"
-docs = "/tooling/measure/guide#inspect-machine-capacity"
+docs = "/tooling/measure#check-machine-capacity"
 next = ["measure.measure.list"]
 fail = ["measure.measure.list"]
 
@@ -56,7 +56,7 @@ set`), kept on this machine
 as well, if you named one (`lnk measure export set`).
 """
 role = "primary"
-docs = "/tooling/measure/guide#keep-watching"
+docs = "/tooling/measure#start-the-watcher"
 next = ["measure.measure.list", "measure.measure.get", "measure.measure.stop"]
 fail = ["measure.measure.watch", "measure.measure.get", "core.core.upgrade"]
 
@@ -68,7 +68,7 @@ json = { x-link-cli = { shared = "json" } }
 output = "core.report"
 description = "Stop watching in the background; what it kept stays"
 role = "secondary"
-docs = "/tooling/measure/guide#keep-watching"
+docs = "/tooling/measure#start-the-watcher"
 next = ["measure.measure.start"]
 fail = ["measure.measure.list"]
 
@@ -108,7 +108,7 @@ Set how often the watcher looks, and how long it keeps what it saw, then
 show them all: yours, and Link's where you set none
 """
 role = "primary"
-docs = "/tooling/measure/guide#change-its-settings"
+docs = "/tooling/measure#change-your-settings"
 output = "core.report"
 checks = ["set_flags"]
 next = ["measure.measure.get", "measure.export.set"]
@@ -130,7 +130,7 @@ Show how often the watcher looks, how long it keeps what it saw, and
 where else it sends it: yours, and Link's where you set none
 """
 role = "primary"
-docs = "/tooling/measure/guide#show-its-settings"
+docs = "/tooling/measure#show-your-settings"
 output = "core.report"
 next = ["measure.measure.set", "measure.export.set"]
 fail = ["measure.measure.set"]

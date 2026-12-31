@@ -149,6 +149,7 @@ async fn failed_dispatch_recording_blocks_send_and_mismatched_replies_remain_unk
         &servers,
         (tools::OPEN_TIMEOUT, tools::start_limit()),
         link_agent_spec::link(),
+        (128, 256 << 10),
     )
     .await;
     let call = link_harness::event::Call {

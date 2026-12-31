@@ -140,10 +140,18 @@ fn up_runs_the_harness_in_the_sandbox() {
             .env("XDG_RUNTIME_DIR", link_test_kit::env::made_runtime(&home))
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
             .env("LNK_EXE", &core)
-            .env("ANTHROPIC_API_KEY", "sk-ant-test-key");
+            .env("ANTHROPIC_API_KEY", "sk-ant-test-key")
+            .env("HTTPS_PROXY", crate::common::UNREACHED)
+            .env("NO_PROXY", "");
         command
     };
-    let mut up = lnk(&["start", "--foreground", "--run.files"]);
+    let mut up = lnk(&[
+        "start",
+        "--model.service",
+        "anthropic",
+        "--foreground",
+        "--run.files",
+    ]);
     up.arg(&files);
     if !sandboxed {
         up.arg("--no-sandbox");
@@ -334,8 +342,8 @@ fn up_runs_the_harness_in_the_sandbox() {
     let saved = std::fs::read_to_string(home.join("Link/Safe/Agents/main/agent.toml")).unwrap();
     assert!(saved.contains("harness = \"fake\""), "{saved}");
 
-    // A trace outside its box: `lnk agent show` lists it, `lnk agent delete`
-    // removes it with the box, and leaves the files.
+    // A trace outside its box, which may be the person's own install: show
+    // lists it, and --yes names it and leaves it, as it does the files.
     std::fs::create_dir_all(home.join(".fake/state")).unwrap();
     let show = lnk(&["harness", "show", "--harness", "fake"])
         .output()
@@ -360,7 +368,9 @@ fn up_runs_the_harness_in_the_sandbox() {
         "{}",
         String::from_utf8_lossy(&removed.stderr)
     );
-    assert!(!boxed.exists() && !home.join(".fake").exists());
+    let text = String::from_utf8_lossy(&removed.stderr);
+    assert!(text.contains("~/.fake"), "{text}");
+    assert!(!boxed.exists() && home.join(".fake/state").is_dir());
     assert_eq!(read(&files.join("out")), "working\n");
 }
 
@@ -475,8 +485,7 @@ fn up_uses_a_local_model_without_a_key() {
         })
     );
 
-    // A hosted provider's key set on an agent with a local model is
-    // never ignored: without a terminal to ask, it's said, with how.
+    // An available hosted key leaves the saved local selection in place.
     let start = |args: &[&str], key: Option<&str>| {
         let mut command = Command::new(env!("CARGO_BIN_EXE_lnk-agent"));
         command
@@ -486,7 +495,9 @@ fn up_uses_a_local_model_without_a_key() {
             .env("HOME", &home)
             .env("XDG_RUNTIME_DIR", link_test_kit::env::made_runtime(&home))
             .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
-            .env("LNK_EXE", &lnk);
+            .env("LNK_EXE", &lnk)
+            .env("HTTPS_PROXY", crate::common::UNREACHED)
+            .env("NO_PROXY", "");
         if let Some(key) = key {
             command.env("ANTHROPIC_API_KEY", key);
         }
@@ -504,24 +515,25 @@ fn up_uses_a_local_model_without_a_key() {
     };
     let (said, model) = start(&[], Some("sk-ant-from-env"));
     assert!(
-        said.contains("ANTHROPIC_API_KEY is set, but your agent thinks with qwen3:8b"),
+        !said.contains("Which model service") && !said.contains("What is your Anthropic"),
         "{said}"
     );
     assert_eq!(model["name"], "qwen3:8b");
+    assert_eq!(model["provider"], "ollama");
     // A hosted model by name takes its provider's variable...
     let (_, model) = start(
-        &["--model.default", "claude-sonnet-5-5"],
+        &["--model.default", "anthropic/claude-sonnet-5-6"],
         Some("sk-ant-from-env"),
     );
     assert_eq!(model["provider"], "anthropic");
-    assert_eq!(model["name"], "claude-sonnet-5-5");
+    assert_eq!(model["name"], "claude-sonnet-5-6");
     assert_eq!(model["api_key"], "sk-ant-from-env");
     // ... and another of the same provider, the key it kept.
-    let (_, model) = start(&["--model.default", "claude-haiku-5-5"], None);
+    let (_, model) = start(&["--model.default", "anthropic/claude-haiku-5-5"], None);
     assert_eq!(model["name"], "claude-haiku-5-5");
     assert_eq!(model["api_key"], "sk-ant-from-env");
     // ... and `--model` alone is the same flag as `--model.default`.
-    let (_, model) = start(&["--model", "claude-haiku-5-5"], None);
+    let (_, model) = start(&["--model", "anthropic/claude-haiku-5-5"], None);
     assert_eq!(model["name"], "claude-haiku-5-5");
 }
 
@@ -554,7 +566,14 @@ esac
     crate::common::write_adapter(&bin.join("lnk-fake"), adapter).unwrap();
     let core = core_with_sandbox(&bin);
     let mut up = Command::new(env!("CARGO_BIN_EXE_lnk-agent"))
-        .args(["start", "--foreground", "--no-sandbox", "--run.files"])
+        .args([
+            "start",
+            "--model.service",
+            "anthropic",
+            "--foreground",
+            "--no-sandbox",
+            "--run.files",
+        ])
         .arg(&files)
         .env_clear()
         .env("HOME", &home)
@@ -563,6 +582,8 @@ esac
         .env("LNK_EXE", &core)
         .env("LNK_SERVICES", "off")
         .env("ANTHROPIC_API_KEY", "sk-ant-test-key")
+        .env("HTTPS_PROXY", crate::common::UNREACHED)
+        .env("NO_PROXY", "")
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .spawn()
@@ -599,7 +620,7 @@ fn a_memory_engine_goes_with_its_session() {
         // killed. PID 1 in a container may leave a dead engine as a zombie,
         // for which signal 0 still succeeds. Keep subreaping out of the
         // concurrently running tests in this process.
-        let mut child = Command::new(std::env::current_exe().unwrap());
+        let mut child = Command::new(link_secretive::process::program().unwrap());
         child
             .args(["--exact", "up::a_memory_engine_goes_with_its_session"])
             .env(REAPER, "1");
@@ -734,7 +755,7 @@ fn a_wrong_word_or_flag_says_what_is_wrong() {
         (output.status.success(), said)
     };
     for (args, says) in [
-        (&["gossip"][..], "unrecognized subcommand 'gossip'"),
+        (&["gossip"][..], " gossip."),
         (
             &["delete", "main", "--agent", "work"],
             "--agent isn't one of this command's arguments",
@@ -786,6 +807,8 @@ esac
             .env("LNK_EXE", &core)
             .env("LNK_SERVICES", "off")
             .env("ANTHROPIC_API_KEY", "sk-ant-test-key")
+            .env("HTTPS_PROXY", crate::common::UNREACHED)
+            .env("NO_PROXY", "")
             .stdin(std::process::Stdio::null())
             .output()
             .unwrap()
@@ -794,6 +817,8 @@ esac
     let files = home.join("Link/Agents/main/home");
     let out = lnk(&[
         "start",
+        "--model.service",
+        "anthropic",
         "--no-sandbox",
         "--run.files",
         files.to_str().unwrap(),
@@ -845,7 +870,13 @@ esac
     crate::common::write_adapter(&bin.join("lnk-fake"), adapter).unwrap();
     let core = core_with_sandbox(&bin);
     let out = Command::new(env!("CARGO_BIN_EXE_lnk-agent"))
-        .args(["start", "--foreground", "--run.files"])
+        .args([
+            "start",
+            "--model.service",
+            "anthropic",
+            "--foreground",
+            "--run.files",
+        ])
         .arg(linked.join("Link/Agents/main/home"))
         .env_clear()
         .env("HOME", &linked)
@@ -854,6 +885,8 @@ esac
         .env("LNK_EXE", &core)
         .env("LNK_SERVICES", "off")
         .env("ANTHROPIC_API_KEY", "sk-ant-test-key")
+        .env("HTTPS_PROXY", crate::common::UNREACHED)
+        .env("NO_PROXY", "")
         .stdin(std::process::Stdio::null())
         .output()
         .unwrap();

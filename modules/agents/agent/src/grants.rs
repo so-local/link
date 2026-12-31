@@ -134,6 +134,11 @@ pub fn path(name: &str) -> anyhow::Result<PathBuf> {
     Ok(dir().join(format!("{name}.toml")))
 }
 
+/// Every harness's file here, in order.
+pub fn paths() -> anyhow::Result<Vec<PathBuf>> {
+    crate::settings::toml_files(&dir())
+}
+
 /// Whether harness `name` has grants of its own here (a file); never for
 /// a name that can't be a harness's.
 pub fn exists(name: &str) -> bool {
@@ -194,11 +199,16 @@ impl Grants {
         Self::load(name).unwrap_or_default()
     }
 
-    /// [`Grants::load`], or for a file it can't read, said on stderr and
-    /// taken as none, so `deny`, `ask` and `remove` still work and write it
-    /// anew, never wider than it was.
+    /// [`Grants::load`], or none, as [`Grants::or_warn`] says.
     pub fn load_or_warn(name: &str) -> Self {
-        match Self::load(name) {
+        Self::or_warn(name, Self::load(name))
+    }
+
+    /// Harness `name`'s as [`Grants::load`] `read` them, or for a file it
+    /// couldn't, said on stderr and taken as none, so `deny`, `ask` and `remove` still work and write it
+    /// anew, never wider than it was.
+    pub fn or_warn(name: &str, read: anyhow::Result<Self>) -> Self {
+        match read {
             Ok(grants) => grants,
             Err(err) => {
                 link_format::aside(
@@ -234,7 +244,7 @@ impl Grants {
                 if !spec.on(os)?.internet.is_none_or(|i| i.per_minute.is_none()) {
                     return Err(link_format::refused(anyhow!(
                         "a harness's grants hold no limit of calls: it's the agent's own, lnk agent \
-                         allow --internet.per_minute"
+                         permission add --internet.per_minute"
                     )));
                 }
             }
@@ -266,12 +276,12 @@ impl Grants {
     }
 
     /// Writes them as harness `name`'s, only the user's.
-    pub fn save(&self, name: &str) -> anyhow::Result<()> {
+    pub(crate) fn save(&self, name: &str) -> anyhow::Result<()> {
         let path = path(name)?;
         let text = format!(
             "# What {name} said it needs on this machine and you allowed, for every agent \
              that runs it: a sandbox's spec, its risks, and what you answered.\n# lnk agent \
-             harness permissions --harness {name} shows it; lnk agent harness-permission remove --harness \
+             harness-permission list --harness {name} shows it; lnk agent harness-permission remove --harness \
              {name} with a spec's flags, or a risk, takes one back.\n\n{}",
             link_files::saved::print(self)?
         );
@@ -279,9 +289,52 @@ impl Grants {
             .within(format!("writing {}", path.display()))
     }
 
-    /// Deletes harness `name`'s file; whether there was one.
+    /// Changes harness `name`'s as `change` says: given them as they are
+    /// now, or why they can't be read, it answers those to save, or none,
+    /// and what it has to say. Read, changed and saved under their lock,
+    /// so no copy read earlier is ever saved. `agents`, those on it, lose
+    /// what these no longer grant ([`crate::losses::losing`]).
+    pub fn change<T, E: From<anyhow::Error>>(
+        name: &str,
+        agents: &[String],
+        change: impl FnOnce(anyhow::Result<Self>) -> Result<(Option<Self>, T), E>,
+    ) -> Result<T, E> {
+        let _lock = crate::losses::lock_grants(name, &path(name)?)?;
+        let read = Self::load(name);
+        let before = read.as_ref().ok().cloned();
+        let (after, said) = change(read)?;
+        if let Some(after) = after {
+            after.check()?;
+            let takes = match before {
+                Some(before) => {
+                    !after.spec.covers(&before.spec, Os::here())?
+                        || !after.risks.is_superset(&before.risks)
+                }
+                None => true,
+            };
+            match takes {
+                true => crate::losses::losing(agents, || after.save(name))?,
+                false => after.save(name)?,
+            }
+        }
+        Ok(said)
+    }
+
+    /// Adds `more` to harness `name`'s: every grant, risk and answer.
+    pub fn add(name: &str, more: &Grants) -> anyhow::Result<()> {
+        Self::change(name, &[], |read| {
+            let before = read?;
+            let mut grants = before.clone();
+            grants.union(more);
+            Ok(((grants != before).then_some(grants), ()))
+        })
+    }
+
+    /// Deletes harness `name`'s file; whether there was one. Under their
+    /// lock, so a change that read them earlier never writes them back.
     pub fn remove(name: &str) -> anyhow::Result<bool> {
         let path = path(name)?;
+        let _lock = crate::losses::lock_grants(name, &path)?;
         match std::fs::remove_file(&path) {
             Ok(()) => Ok(true),
             Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -444,6 +497,36 @@ mod tests {
         grants("[files]\nread = [\"~\", \"~/Link/Drive\"]\n")
             .check()
             .unwrap();
+    }
+
+    /// Grants deleted while a change to them is under way stay deleted: the
+    /// deletion waits for the change, which would else save what it read.
+    #[test]
+    fn grants_deleted_during_a_change_stay_deleted() {
+        if !crate::settings::tests::own_config() {
+            return;
+        }
+        let name = "deleted-meanwhile";
+        let more = || Grants {
+            spec: spec("[network]\nmode = \"host\"\n"),
+            ..Grants::default()
+        };
+        Grants::change(name, &[], |_| anyhow::Ok((Some(more()), ()))).unwrap();
+        let (done, deleted) = std::sync::mpsc::channel();
+        let deleting = Grants::change(name, &[], |_| {
+            let deleting = std::thread::spawn(move || {
+                let removed = Grants::remove(name);
+                done.send(()).unwrap();
+                removed
+            });
+            // Unlocked, it's done by now, before the save.
+            let unlocked = deleted.recv_timeout(std::time::Duration::from_millis(300));
+            anyhow::Ok((Some(more()), (deleting, unlocked.is_ok())))
+        });
+        let (deleting, unlocked) = deleting.unwrap();
+        assert!(deleting.join().unwrap().unwrap(), "nothing was there");
+        assert!(!unlocked, "the deletion didn't wait for the change");
+        assert!(!exists(name), "the change wrote them back");
     }
 
     #[test]

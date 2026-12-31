@@ -5,7 +5,7 @@ Every function the `mcp` module's program offers a model once an agent's harness
 
 ## `lnk`
 
-Run a Local Link command as the owner, outside the sandbox: `command` is what follows `lnk` on a command line, such as `agent list` or `agent create gardener --from vibe-coder`. Start with `man` or `--help`. Give a command's standard input, such as a secret's value, in `stdin`.
+Run a Local Link command as the owner, outside the sandbox: `command` is what follows `lnk` on a command line, such as `agent list` or `agent create gardener --from vibe-coder`. `man` reads Local Link's manual, and `<command> --help` shows a command's flags. Give a command's standard input, such as a secret's value, in `stdin`.
 
 It is always offered. It changes state (`readOnlyHint` false), only adds (`destructiveHint` false), and changes more each time it's called (`idempotentHint` false). It reaches beyond the machine (`openWorldHint` true). Its call's title shows `command`. It takes `command`, string, required: The command line after `lnk`, split as a shell splits words, with no shell. It takes `stdin`, string: What the command reads on its standard input, if anything.
 
@@ -13,7 +13,7 @@ It is always offered. It changes state (`readOnlyHint` false), only adds (`destr
 ```json
 {
   "name": "lnk",
-  "description": "Run a Local Link command as the owner, outside the sandbox: `command` is what follows `lnk` on a command line, such as `agent list` or `agent create gardener --from vibe-coder`. Start with `man` or `--help`. Give a command's standard input, such as a secret's value, in `stdin`.",
+  "description": "Run a Local Link command as the owner, outside the sandbox: `command` is what follows `lnk` on a command line, such as `agent list` or `agent create gardener --from vibe-coder`. `man` reads Local Link's manual, and `<command> --help` shows a command's flags. Give a command's standard input, such as a secret's value, in `stdin`.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {

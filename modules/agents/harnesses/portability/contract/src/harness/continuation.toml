@@ -1,4 +1,10 @@
 max_bytes = 32768
-unknown_window = 8192
+# What OpenClaw takes a model to hold when nothing says.
+unknown_window = 32768
 window_fraction = 4
-record_overhead = 128
+record_overhead = 192
+# However long the message beside it, what's remembered may take one part in
+# this many of the budget.
+memory_fraction = 4
+# Less of a note or a message than this many bytes says too little to give.
+least_part = 512

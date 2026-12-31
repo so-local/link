@@ -8,7 +8,7 @@ pub(super) fn hermes_home() -> PathBuf {
 }
 
 /// [`hermes_home`] in home `home`.
-fn hermes_home_in(home: &std::path::Path) -> PathBuf {
+pub(super) fn hermes_home_in(home: &std::path::Path) -> PathBuf {
     home.join(".hermes")
 }
 
@@ -44,28 +44,24 @@ pub(super) fn uninstall(args: &link_core::uninstall::Flags) -> Result<Done, Repo
 /// the harness module lists.
 fn held(homes: &[(String, PathBuf)]) -> Vec<link_core::uninstall::Held> {
     use link_core::uninstall::Held;
-    let mut held = Vec::new();
-    for (agent, home) in homes {
-        let env = super::configuring::link_env_in(&hermes_home_in(home));
-        if env.is_file() {
-            let kept = format!("{} (only yours)", env.display());
-            held.push(Held {
-                what: link_core::uninstall::CredentialKind::HarnessToken.into(),
-                of: format!("{agent}'s Hermes endpoint (ENDPOINT_KEY)"),
-                kept,
-                may: format!(
-                    "Calls {agent}'s Hermes on this machine through its endpoint: chats with it as you"
-                ),
-            });
-        }
-    }
-    held
+    let file = |home: &std::path::Path| super::configuring::link_env_in(&hermes_home_in(home));
+    harness::home_files::holding(homes, file, super::configuring::ENDPOINT_KEY)
+        .into_iter()
+        .map(|(agent, env)| Held {
+            what: link_core::uninstall::CredentialKind::HarnessToken.into(),
+            of: format!("{agent}'s Hermes endpoint (ENDPOINT_KEY)"),
+            kept: format!("{} (only yours)", env.display()),
+            may: format!(
+                "Calls {agent}'s Hermes on this machine through its endpoint: chats with it as you"
+            ),
+        })
+        .collect()
 }
 
 /// Copies this program into the home, unless it's there as it is: the
 /// sandbox runs programs only from there.
 fn copy_self() -> anyhow::Result<()> {
-    let me = std::env::current_exe().within("finding this program")?;
+    let me = link_secretive::process::program().within("finding this program")?;
     let to = super::installed();
     if std::fs::read(&to).ok() == Some(std::fs::read(&me)?) {
         return Ok(());
@@ -138,7 +134,7 @@ pub(super) fn install(out: &mut Out) -> Result<Done, Report> {
     // in its home, where a root user's install would otherwise go to
     // /usr/local, outside the sandbox's home and shared by every agent.
     let code = programs_root().join(&crate::workarounds::CONFIG.code);
-    let env = installer_env(&programs_root());
+    let env = installer_env(&programs_root())?;
     let env: Vec<_> = env
         .iter()
         .map(|(name, folder)| (name.as_str(), folder.as_os_str()))
@@ -178,55 +174,79 @@ pub(super) fn install(out: &mut Out) -> Result<Done, Report> {
     Ok(Done::shown())
 }
 
-/// Where the tools Hermes's installer runs put what they download, all in
-/// the staged payload at `root`: the one folder its install may run what it
-/// writes in, published read-only with the rest. Left to uv's default, the
-/// Python that starts its package manager would land in the agent's home,
-/// which no run may execute from.
-fn installer_env(root: &std::path::Path) -> Vec<(String, PathBuf)> {
+/// Where the tools Hermes's installer runs put what they download and their
+/// locks, all in the staged payload at `root`: the one folder its install
+/// may run what it writes in, published read-only with the rest. Left to
+/// uv's default, the Python that starts its package manager would land in
+/// the agent's home, which no run may execute from. Each folder is made
+/// first: pnpm passes over a runtime folder that isn't there, for one in
+/// `/tmp` that the sandbox refuses.
+fn installer_env(root: &std::path::Path) -> anyhow::Result<Vec<(String, PathBuf)>> {
     crate::workarounds::CONFIG
         .installer_folders
         .iter()
-        .map(|(name, folder)| (name.clone(), root.join(folder)))
+        .map(|(name, folder)| {
+            let folder = root.join(folder);
+            link_files::create_private_dir(&folder)
+                .within(format!("creating {}", folder.display()))?;
+            Ok((name.clone(), folder))
+        })
         .collect()
 }
 
 /// All supported extras are installed before publication, independent of
 /// which provider the agent first configures. PM state belongs to staging.
-fn features_command(root: &std::path::Path) -> Command {
+fn features_command(root: &std::path::Path) -> anyhow::Result<Command> {
     let mut pm =
         link_secretive::process::command(launcher_in(&root.join(&crate::workarounds::CONFIG.code)));
-    pm.env("HERMES_HOME", root);
+    pm.env("HERMES_HOME", root).envs(installer_env(root)?);
     crate::workarounds::runtime(&mut pm);
     pm.args(["pm", "install"]);
     for feature in &crate::workarounds::CONFIG.extras {
         pm.args(["--extra", feature]);
     }
-    pm
+    Ok(pm)
 }
 
 fn install_features() -> anyhow::Result<()> {
-    let mut pm = features_command(&programs_root());
-    harness::run_quiet(harness::trusting_machine_cas(&mut pm, harness::SYSTEM_CAS))
-        .within("installing Hermes's packages for its model and channels")
+    let mut pm = features_command(&programs_root())?;
+    harness::watching_memory("Hermes", || {
+        harness::run_quiet(harness::trusting_machine_cas(&mut pm, harness::SYSTEM_CAS))
+    })
+    .within("installing Hermes's packages for its model and channels")
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// pnpm keeps its locks in `XDG_RUNTIME_DIR` only where that folder
+    /// exists, and otherwise in `/tmp`, which the install may not write.
     #[test]
-    fn uv_installs_its_python_in_the_staged_payload() {
+    fn its_installers_tools_keep_to_folders_made_in_the_staged_payload() {
         let root = link_test_kit::TempDir::new("hermes-installer-env");
-        let env = installer_env(&root);
+        let env = installer_env(&root).unwrap();
         assert_eq!(
             env,
-            [(
-                "UV_PYTHON_INSTALL_DIR".to_owned(),
-                root.join("bootstrap-python")
-            )]
+            [
+                (
+                    "UV_PYTHON_INSTALL_DIR".to_owned(),
+                    root.join("bootstrap-python")
+                ),
+                ("XDG_RUNTIME_DIR".to_owned(), root.join("installer-locks")),
+            ]
         );
-        assert!(env.iter().all(|(_, folder)| folder.starts_with(&*root)));
+        assert!(env.iter().all(|(_, folder)| folder.is_dir()));
+        // The packages it adds after run the same tools.
+        let command = features_command(&root).unwrap();
+        for (name, folder) in &env {
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(n, value)| n == name.as_str() && value == Some(folder.as_os_str())),
+                "{name}"
+            );
+        }
     }
 
     #[test]
@@ -235,7 +255,7 @@ mod tests {
         // carries channels. Anthropic must be staged even for another provider.
         assert_eq!(crate::workarounds::CONFIG.extras, ["anthropic"]);
         let root = link_test_kit::TempDir::new("hermes-staged-extras");
-        let command = features_command(&root);
+        let command = features_command(&root).unwrap();
         assert_eq!(
             command.get_program(),
             launcher_in(&root.join(&crate::workarounds::CONFIG.code))

@@ -13,6 +13,7 @@ required = ["name", "account", "kind", "place", "id", "size", "state", "created"
 additionalProperties = false
 properties.name = { type = "string", description = "Its name" }
 properties.account = { type = "string", description = "The cloud account it's in" }
+properties.cloud_account = { type = "string", description = "The cloud's own account that made it, when known: an AWS account's number, a Google Cloud project's ID" }
 properties.kind = { type = "string", description = "Its cloud's kind (`aws`, `gcp`)" }
 properties.place = { type = "string", description = "Its region or zone" }
 properties.id = { type = "string", description = "Its cloud's instance ID, which a box made again under the name doesn't have" }
@@ -23,7 +24,7 @@ properties.state = { type = "string", description = "`running`, `stopped`, ..." 
 properties.created = { type = "integer", minimum = 0, description = "When this computer made it, in Unix seconds; 0 for one found in a cloud" }
 properties.found = { type = "string", description = "`here`, or `cloud` for one found just now by its tags" }
 properties.stopped_by_cloud = { type = "boolean", description = "A spot box its cloud stopped, as its adapter says" }
-properties.tags = { type = "object", additionalProperties = { type = "string" }, description = "Its tags in its cloud" }
+properties.tags = { type = "object", additionalProperties = { type = "string" }, description = "Its tags in its cloud, or, as this computer knows it, the `link_tags` it was made with here" }
 properties.price = "price"
 properties.deadline = { type = "integer", minimum = 0, description = "When it ends itself, in Unix seconds" }
 
@@ -223,8 +224,8 @@ a job made does."""
 shape = "core.duration"
 examples = ["4h"]
 description = """
-How long the box lives, from one second through seven days, such
-as `30m`, `4h` or `7d`. Left out, it lives until it's deleted."""
+How long the box lives, any length from one second, such as `30m`,
+`4h` or `30d`. Left out, it lives until it's deleted."""
 
 [box.properties.name]
 type = "string"
@@ -337,16 +338,18 @@ type = "string"
 examples = ["eu-west-2"]
 description = """
 Where the box is made: a cloud's region, or on Google Cloud a zone
-in it, in a cloud's own table only. `--zone` with `--cloud` sets
-the named cloud's. Left out, the account's."""
+in it, in a cloud's own table only, or as a flag where the command
+names the cloud. `--zone` with `--cloud` sets the named cloud's.
+Left out, the account's."""
 
 [machine.properties.size]
 type = "string"
 examples = ["t3.large"]
 description = """
-A machine type, such as `t3.large`, in a cloud's own table only, in
-place of `cpus`, `memory` and `gpus`, which it has built in. Left
-out, the smallest that fits is picked."""
+A machine type, such as `t3.large`, in a cloud's own table only, or
+as a flag where the command names the cloud, in place of `cpus`,
+`memory` and `gpus`, which it has built in. Left out, the smallest
+that fits is picked."""
 
 [gpus]
 description = "How many GPUs: a count, `1`, or at least min, at most max, of a model, `{ min = 1, max = 2, model = \"nvidia-l4\" }`"

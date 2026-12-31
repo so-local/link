@@ -4,3 +4,8 @@ schema = 1
 name = "PATH"
 access = ["read"]
 context = "runtime"
+
+[[uses]]
+name = "PLAYWRIGHT_BROWSERS_PATH"
+access = ["read"]
+context = "runtime"

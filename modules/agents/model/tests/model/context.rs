@@ -57,7 +57,7 @@ fn route(body: &'static str, answers: usize) -> (String, std::thread::JoinHandle
 fn a_namespace_answer_is_fields_for_a_person_and_json_with_json() {
     let home = TempDir::new("model-usage");
     let (url, serving) = route(
-        r#"{"requests":12,"unmetered":2,"tokens":{"input":3400,"output":560,"cached":100}}"#,
+        r#"{"requests":12,"unmetered":2,"tokens":{"uncached":3300,"cache_read":100,"cache_write":{"5m":20},"output":540,"thinking":20}}"#,
         2,
     );
     let usage = |json: bool| {
@@ -77,14 +77,16 @@ fn a_namespace_answer_is_fields_for_a_person_and_json_with_json() {
         "12",
         "Unmetered",
         "Tokens",
-        "Input",
-        "3400",
-        "Cached",
+        "Uncached",
+        "3300",
+        "Cache read",
+        "Thinking",
     ] {
         assert!(said.contains(shown), "{shown}: {said}");
     }
     let json: serde_json::Value = serde_json::from_str(&usage(true)).unwrap();
-    assert_eq!(json["tokens"]["output"], 560);
+    assert_eq!(json["tokens"]["output"], 540);
+    assert_eq!(json["tokens"]["cache_write"]["5m"], 20);
     serving.join().unwrap();
 }
 
@@ -106,7 +108,7 @@ fn namespace_inspection_without_a_model_requests_its_selected_model() {
                 break;
             }
         }
-        let body = r#"{"name":"qa-selected-model","context":4096}"#;
+        let body = r#"{"name":"test-selected-model","context":4096}"#;
         write!(
             &stream,
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -121,7 +123,7 @@ fn namespace_inspection_without_a_model_requests_its_selected_model() {
         .unwrap();
     assert!(output.status.success(), "{output:?}");
     let shown: link_model_contract::show::Shown = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(shown.name, "qa-selected-model");
+    assert_eq!(shown.name, "test-selected-model");
     assert_eq!(shown.context, Some(4096));
     serving.join().unwrap();
 }

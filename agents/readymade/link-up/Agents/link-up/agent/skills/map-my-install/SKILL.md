@@ -67,10 +67,9 @@ on this computer, never from the manual's defaults.
 
 - `~/...`: <each unmade path, with what makes it> makes it when first
   used. Every path whose MADE column isn't `yes` goes
-  here, not under Link's Files, and so does every file path `lnk secret
-  list` shows after "Kept" (an agent's own credential, which its start
-  makes, and this installation's sealing secret), since the list shows
-  a path before its file is there.
+  here, not under Link's Files, and so does an agent's own credential
+  that `lnk secret list` shows after "Kept": its start makes it, and its
+  stop removes it.
 
 ## Back Up
 

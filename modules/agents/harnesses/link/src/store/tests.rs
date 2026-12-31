@@ -2,6 +2,8 @@
 
 mod copies;
 mod folders;
+#[cfg(target_os = "macos")]
+mod lasting;
 mod log;
 mod prompt;
 mod schemas;

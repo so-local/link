@@ -2,8 +2,8 @@
 
 > Save and Reuse Your Box Images
 
-Save a configured box as an image, then reuse its disk in new boxes in the
-same cloud account. You need a connected cloud account and an existing box.
+**Save a configured box as an image, then reuse its disk in new boxes in the
+same cloud account.** You need a connected cloud account and an existing box.
 Your provider bills you for the image's stored disk.
 
 ## Create an Image
@@ -62,6 +62,12 @@ an image while you still want to make boxes with the same installed files.
 lnk box image delete work aws
 lnk box image delete work gcp
 ```
+
+### What a Deleted Image Left
+
+On AWS, an image deregistered in the console leaves its copy of the disk,
+which is still billed and in no list of images. `lnk box image delete`
+with that image's name finds what it left, and deletes it after asking.
 
 ## Choose an Image Source
 

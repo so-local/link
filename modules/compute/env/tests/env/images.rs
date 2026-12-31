@@ -1,6 +1,8 @@
 //! Building an environment's image, within its limits.
 use link_env_fixture::*;
 
+mod stopped;
+
 /// An image is a box's: `lnk env image create --here` is refused on a
 /// computer before anything runs, naming `lnk env image create <cloud>`; on a box
 /// (what `/etc/lnk/kind.toml` says, here a stand-in), the stages saved
@@ -74,6 +76,15 @@ fn an_image_is_built_here_on_a_box_alone() {
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(world.read("home/stages"), "system\ndeps\n");
     assert_eq!(world.read("as-root"), root_stage(&world));
+    // The root stage is handed its inputs' folder by name, where the
+    // module keeps the file and its inputs.
+    assert_eq!(
+        world.read("root-inputs"),
+        format!(
+            "{}\n",
+            world.dir.join("home/.lnk/safe/envs/envs/app").display()
+        )
+    );
     assert_eq!(world.read("home/app/README"), "cloned\n");
     // Nothing of a cloud's: no box made, none saved from here.
     assert_eq!(world.read("lnk.log"), "lnk env here\n");
@@ -96,7 +107,7 @@ fn setup_runs_the_build_stages_and_saves_no_image() {
     }
     let world = World::new("setup");
     let env = world.env_arg();
-    let out = world.run(&["env", "setup", "--spec", &env, "--here"]);
+    let out = world.run(&["env", "setup", "--spec", &env, "--here", "--yes"]);
     assert!(!out.status.success());
     assert!(
         text(&out.stderr).contains("stage system runs as root, which happens on a box alone"),
@@ -109,7 +120,7 @@ fn setup_runs_the_build_stages_and_saves_no_image() {
 
     // Here, on a box.
     let out = world
-        .command(&["env", "setup", "--spec", &env, "--here"])
+        .command(&["env", "setup", "--spec", &env, "--here", "--yes"])
         .env("LNK_TEST_MACHINE_KIND", world.dir.join("box/kind.toml"))
         .output()
         .unwrap();
@@ -121,7 +132,7 @@ fn setup_runs_the_build_stages_and_saves_no_image() {
     // A box by its name, over SSH.
     std::fs::create_dir_all(world.dir.join("boxes.d/web-1/home")).unwrap();
     std::fs::write(world.dir.join("boxes"), "web-1\n").unwrap();
-    let out = world.run(&["env", "setup", "--spec", &env, "--on", "web-1"]);
+    let out = world.run(&["env", "setup", "--spec", &env, "--on", "web-1", "--yes"]);
     assert!(out.status.success(), "{}", text(&out.stderr));
     assert_eq!(world.read("boxes.d/web-1/home/stages"), "system\ndeps\n");
     let log = world.read("lnk.log");
@@ -133,7 +144,7 @@ fn setup_runs_the_build_stages_and_saves_no_image() {
     std::fs::write(world.dir.join("boxes.d/web-1/home/stages"), "").unwrap();
     let text_of_env = std::fs::read_to_string(&world.env).unwrap();
     std::fs::write(&world.env, format!("os = \"ubuntu-22.04\"\n{text_of_env}")).unwrap();
-    let out = world.run(&["env", "setup", "--spec", &env, "--on", "web-1"]);
+    let out = world.run(&["env", "setup", "--spec", &env, "--on", "web-1", "--yes"]);
     assert!(!out.status.success());
     assert!(
         text(&out.stderr).contains("is for ubuntu-22.04, and this box is ubuntu-24.04"),
@@ -221,7 +232,7 @@ fn a_start_builds_the_image_once_then_starts_from_it() {
     let stream = world.read("stream-app-1");
     assert!(stream.contains(r#""given":{"about""#), "{stream}");
     // Its service, a background service running `lnk env serve`.
-    let unit = world.read("boxes.d/app-1/home/.config/systemd/user/lnk-env-app-db.service");
+    let unit = world.read("boxes.d/app-1/home/.config/systemd/user/lnk-env-app.db.service");
     assert!(
         unit.contains(r#""env" "serve""#) && unit.contains(r#"envs/app/env.toml" "db""#),
         "{unit}"
@@ -284,6 +295,165 @@ fn a_start_builds_the_image_once_then_starts_from_it() {
     assert_eq!(world.read("lnk.log").matches("box image create").count(), 2);
 }
 
+/// Builds the image of `world`'s environment in `aws`: what it said, and
+/// whether it passed.
+fn build(world: &World) -> (bool, String) {
+    let env = world.env_arg();
+    let out = world.run(&[
+        "env", "image", "create", "--cloud", "aws", "--spec", &env, "--yes",
+    ]);
+    (out.status.success(), text(&out.stdout) + &text(&out.stderr))
+}
+
+/// A box made for a build but never set up is removed with the build,
+/// and one its cloud never made is no warning.
+#[test]
+fn a_build_whose_box_fails_its_setup_leaves_no_box() {
+    let world = World::new("build-create-fails");
+    let machine = format!("app-image-{}", &hash_of(&world)[..6]);
+    std::fs::write(world.dir.join("fail-after-create"), "").unwrap();
+    let (passed, said) = build(&world);
+    assert!(!passed && said.contains("SSH setup refused"), "{said}");
+    assert_eq!(world.read("boxes"), "", "the box still runs: {said}");
+    assert_eq!(world.read("removed"), format!("{machine}\n"));
+
+    std::fs::write(world.dir.join("fail-create"), "").unwrap();
+    let (passed, said) = build(&world);
+    assert!(!passed && said.contains("launch refused"), "{said}");
+    assert!(!said.contains("Couldn't delete"), "{said}");
+    assert_eq!(world.read("removed"), format!("{machine}\n"));
+}
+
+/// The build of `image` held, as one under way holds it: where the child,
+/// given its own runtime folder, asks for it.
+fn hold_build(world: &World, image: &str) -> std::fs::File {
+    let home = world.dir.join("home");
+    link_files::lock_file(
+        &link_files::lock_path_in(
+            &link_test_kit::env::runtime(&home)
+                .join(&link_files::layout::LAYOUT.runtime_root.folder),
+            &home.join(format!(".lnk/safe/envs/building-{image}")),
+        )
+        .unwrap(),
+    )
+    .unwrap()
+}
+
+/// Every box a stopped build of this environment left is removed by its
+/// next build, whatever its name and the environment's content then. One
+/// whose build runs, another environment's, and one with no tag stay.
+#[test]
+fn a_build_removes_every_box_its_environments_stopped_builds_left() {
+    if !box_identity() {
+        return;
+    }
+    let world = World::new("build-leftovers");
+    let image = format!("app-image-{}", &hash_of(&world)[..6]);
+    let second = format!("{image}-2");
+    let boxes = [
+        (second.as_str(), Some(image.as_str())),
+        ("app-image-0a1b2c", Some("app-image-0a1b2c")),
+        ("app-image-0d1e2f", Some("app-image-0d1e2f")),
+        ("app-image-3a4b5c", None),
+        ("my-app-image-0a1b2c", Some("my-app-image-0a1b2c")),
+        ("app-image-x-1", Some("app-image-x-image-0a1b2c")),
+    ];
+    for (name, tag) in boxes {
+        if let Some(tag) = tag {
+            std::fs::write(
+                world.dir.join(format!("tags-{name}")),
+                format!("\"lnk-image-build\":\"{tag}\""),
+            )
+            .unwrap();
+        }
+    }
+    let names = |of: &[&str]| {
+        of.iter()
+            .map(|name| format!("{name}\n"))
+            .collect::<String>()
+    };
+    std::fs::write(world.dir.join("boxes"), names(&boxes.map(|(name, _)| name))).unwrap();
+    let under_way = hold_build(&world, "app-image-0d1e2f");
+
+    let (passed, said) = build(&world);
+    assert!(passed, "{said}");
+    let others = ["app-image-3a4b5c", "my-app-image-0a1b2c", "app-image-x-1"];
+    assert_eq!(
+        world.read("boxes"),
+        names(&[&["app-image-0d1e2f"], &others[..]].concat())
+    );
+    assert_eq!(
+        world.read("removed"),
+        names(&[&second, "app-image-0a1b2c", &image])
+    );
+
+    // That build stopped too, its box is the next one's to remove.
+    drop(under_way);
+    let (passed, said) = build(&world);
+    assert!(passed, "{said}");
+    assert_eq!(world.read("boxes"), names(&others));
+}
+
+/// A build killed before it removed its box leaves it there with no one
+/// building: the next build of that image removes it, by the tag the
+/// first gave it, and makes its own.
+#[test]
+fn a_build_removes_the_box_a_killed_one_left() {
+    if !box_identity() {
+        return;
+    }
+    let world = World::new("build-killed");
+    let machine = format!("app-image-{}", &hash_of(&world)[..6]);
+    // Killed as its box is asked for, which its cloud makes all the same.
+    std::fs::write(
+        world.dir.join("on-create"),
+        "kill -9 $(ps -o ppid= -p $PPID)\n",
+    )
+    .unwrap();
+    let (passed, said) = build(&world);
+    assert!(!passed, "{said}");
+    link_test_kit::wait::eventually(
+        "the box the killed build asked for",
+        std::time::Duration::from_secs(20),
+        || (world.read("boxes") == format!("{machine}\n")).then_some(()),
+    );
+    assert_eq!(world.read("removed"), "");
+    std::fs::remove_file(world.dir.join("on-create")).unwrap();
+
+    let (passed, said) = build(&world);
+    assert!(passed, "{said}");
+    assert!(!said.contains("under way"), "no one builds it: {said}");
+    assert_eq!(world.read("boxes"), "");
+    let log = world.read("lnk.log");
+    let made = format!("box create --cloud aws --name {machine} ");
+    let calls: Vec<&str> = log
+        .lines()
+        .filter(|l| l.contains(&made) || l.contains("box delete"))
+        .map(|l| match l.contains("box delete") {
+            true => "delete",
+            false => "create",
+        })
+        .collect();
+    assert_eq!(calls, ["create", "delete", "create", "delete"], "{log}");
+}
+
+/// A box under the build's name with no build's tag is someone's: made
+/// by hand here, or by another computer, whose tags this one's list never
+/// has. It stays as it is, and the image is built on a box of another name.
+#[test]
+fn a_build_never_removes_a_box_it_did_not_make() {
+    if !box_identity() {
+        return;
+    }
+    let world = World::new("build-not-its-own");
+    let machine = format!("app-image-{}", &hash_of(&world)[..6]);
+    std::fs::write(world.dir.join("boxes"), format!("{machine}\n")).unwrap();
+    let (passed, said) = build(&world);
+    assert!(passed, "{said}");
+    assert_eq!(world.read("boxes"), format!("{machine}\n"));
+    assert_eq!(world.read("removed"), format!("{machine}-2\n"));
+}
+
 /// Starts at once of an environment with no image yet build it once: one
 /// that finds another's build of it under way waits for that build, then
 /// starts from its image, asking for no box of its own to build on.
@@ -295,17 +465,7 @@ fn a_start_waits_for_a_build_under_way_and_builds_none() {
     let machine = format!("app-image-{}", &hash[..6]);
     // Another start's build: its box, and the build held.
     std::fs::write(world.dir.join("boxes"), format!("{machine}\n")).unwrap();
-    // Held where the child, given its own runtime folder, asks for it.
-    let home = world.dir.join("home");
-    let held = link_files::lock_file(
-        &link_files::lock_path_in(
-            &link_test_kit::env::runtime(&home)
-                .join(&link_files::layout::LAYOUT.runtime_root.folder),
-            &home.join(format!(".lnk/safe/envs/building-{machine}")),
-        )
-        .unwrap(),
-    )
-    .unwrap();
+    let held = hold_build(&world, &machine);
     let stderr = std::fs::File::create(world.dir.join("stderr")).unwrap();
     let mut child = world
         .command(&[
@@ -548,4 +708,101 @@ fn root_stage(world: &World) -> String {
         "/usr/bin/env PATH={} sh -c echo system >> stages\n",
         world.path()
     )
+}
+
+/// A setup says what each sandbox specification opens and what runs as
+/// root before anything runs, and asks: with no one to answer it's
+/// refused, and nothing runs. `--yes` answers, and it's asked again only
+/// once a specification opens something else.
+#[test]
+fn a_setup_asks_again_when_its_sandbox_opens_something_else() {
+    let world = World::new("setup-asks");
+    let file = FILE.replace("user = \"root\"", "sandbox = \"deps.toml\"");
+    std::fs::write(&world.env, file).unwrap();
+    let setup = |more: &[&str]| {
+        let env = world.env_arg();
+        let words = ["env", "setup", "--spec", env.as_str(), "--here"];
+        let out = world
+            .command(&[words.as_slice(), more].concat())
+            .env("LNK_EXE", world.bin.join("lnk"))
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        (out.status.success(), text(&out.stderr) + &text(&out.stdout))
+    };
+    let (passed, said) = setup(&[]);
+    assert!(!passed && said.contains("--yes"), "{said}");
+    assert_eq!(world.read("home/stages"), "");
+    let (passed, said) = setup(&["--yes"]);
+    assert!(passed, "{said}");
+    // The same file again asks nothing.
+    let (passed, said) = setup(&[]);
+    assert!(passed, "{said}");
+    let ran = world.read("home/stages");
+    std::fs::write(
+        world.dir.join("project/deps.toml"),
+        "schema = 1\nname = \"s\"\nversion = 1\n[files]\nread = [\"/opt\"]\n[internet]\nhosts = [\"example.com\"]\n",
+    )
+    .unwrap();
+    let (passed, said) = setup(&[]);
+    assert!(!passed, "{said}");
+    assert!(
+        said.contains("reads /opt") && said.contains("example.com"),
+        "{said}"
+    );
+    assert_eq!(world.read("home/stages"), ran);
+    let (passed, said) = setup(&["--yes"]);
+    assert!(passed, "{said}");
+}
+
+/// A box set up by its name may hold other agents: before a stage runs
+/// there as root, a question names the box and the stage, every time.
+/// With no one to ask, or a no, nothing runs, as root or otherwise.
+#[test]
+fn a_setup_on_a_box_asks_before_anything_runs_as_root() {
+    if !box_identity() {
+        return;
+    }
+    let world = World::new("setup-root");
+    let env = world.env_arg();
+    std::fs::create_dir_all(world.dir.join("boxes.d/web-1/home")).unwrap();
+    std::fs::write(world.dir.join("boxes"), "web-1\n").unwrap();
+    let words = ["env", "setup", "--spec", env.as_str(), "--on", "web-1"];
+    let ran = || world.read("boxes.d/web-1/as-root") + &world.read("boxes.d/web-1/home/stages");
+    let unasked = || {
+        let out = world.command(&words).stdin(Stdio::null()).output().unwrap();
+        let said = text(&out.stderr) + &text(&out.stdout);
+        assert!(!out.status.success(), "{said}");
+        for told in ["echo system", "root", "web-1", "other agents", "--yes"] {
+            assert!(said.contains(told), "{told}: {said}");
+        }
+    };
+    let answered = |answer: &str| {
+        let mut terminal = link_test_kit::terminal::Terminal::open().unwrap();
+        terminal.types(&[answer]).unwrap();
+        let status = world
+            .command(&words)
+            .stdin(terminal.stdio().unwrap())
+            .stdout(terminal.stdio().unwrap())
+            .stderr(terminal.stdio().unwrap())
+            .status()
+            .unwrap();
+        (
+            status.success(),
+            terminal.said(std::time::Duration::from_secs(30)),
+        )
+    };
+    unasked();
+    assert_eq!(ran(), "");
+    let (passed, said) = answered("n");
+    assert!(!passed, "{said}");
+    assert_eq!(ran(), "");
+    let (passed, said) = answered("y");
+    assert!(passed, "{said}");
+    assert!(world.read("boxes.d/web-1/as-root").contains("echo system"));
+    assert_eq!(world.read("boxes.d/web-1/home/stages"), "system\ndeps\n");
+    // A yes is for that run alone.
+    let before = ran();
+    unasked();
+    assert_eq!(ran(), before);
 }

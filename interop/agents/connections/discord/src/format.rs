@@ -167,4 +167,19 @@ mod tests {
             assert!(piece.starts_with("```rust\n") && piece.ends_with("\n```"));
         }
     }
+
+    /// Every character of a question reaches the owner, whatever markup it
+    /// holds and however many messages it takes.
+    #[test]
+    fn a_question_is_shown_whole() {
+        use link_connection_contract::questions;
+        for review in questions::fake::reviews() {
+            let asked = questions::fake::asked(&review);
+            let messages: Vec<_> = pieces(&questions::markdown(&asked))
+                .iter()
+                .map(|message| (message.clone(), questions::fake::fenced(message)))
+                .collect();
+            questions::fake::shown_whole(&asked, &messages);
+        }
+    }
 }

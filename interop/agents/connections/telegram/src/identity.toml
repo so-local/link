@@ -1,0 +1,7 @@
+# Which bot a token names, as a cloud that holds the token and never shows
+# it learns (`describe --json`'s `identity`): Telegram's `getMe`, the token
+# in its path.
+url = "https://api.telegram.org/bot{secret}/getMe"
+method = "GET"
+id = "/result/id"
+name = "/result/username"

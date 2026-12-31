@@ -21,6 +21,15 @@ use serde::{Deserialize, Serialize};
 /// declared in the store contract's `types.toml`.
 pub use crate::declared::Storage;
 
+/// What an error of `place` says where agent `agent`'s chats were kept
+/// before, and new ones aren't: it may be gone, and how to go on then.
+pub fn unanswered(place: &str, agent: &str) -> String {
+    format!(
+        "{place}, where {agent}'s chats were kept before, didn't answer; if it's gone for good, \
+         lnk agent chat-place remove {place} --agent {agent} goes on without it"
+    )
+}
+
 /// One of an agent's collections.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -105,8 +114,14 @@ pub const FILE: &str = "file";
 /// A SQLite file on this machine, its driver `lnk-sqlite-store`.
 pub const SQLITE: &str = "sqlite";
 
+/// The file [`SQLITE`]'s driver keeps everything in, in an agent's `chats/`.
+pub const DATABASE: &str = "events.sqlite";
+
+/// The agent's bucket, its driver `lnk-bucket-store`.
+pub const BUCKET: &str = "bucket";
+
 /// Link's own places: the agent's folder, a SQLite file, and its bucket.
-pub const LINK_PLACES: [&str; 3] = [FILE, SQLITE, "bucket"];
+pub const LINK_PLACES: [&str; 3] = [FILE, SQLITE, BUCKET];
 
 /// The places of Link's that keep `collection`: all of them, but SQLite
 /// for Home.
@@ -254,6 +269,10 @@ impl Places {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StorageAt {
     pub places: Places,
+    /// The other places its machine kept its conversations at: one stays
+    /// where it was begun, so each is still asked for them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chats: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub socket: Option<PathBuf>,
 }
@@ -398,7 +417,7 @@ mod tests {
         assert_eq!(Collection::of_path("work/notes.md"), None);
         assert_eq!(Collection::of_path("home/x"), None);
         assert_eq!(
-            Collection::of_path("chats/link-work/events.jsonl"),
+            Collection::of_path("chats/chat-workworkwork/events.jsonl"),
             Some(Collection::Conversations)
         );
         // A driver's `memory/` is memory's; what the agent sees as

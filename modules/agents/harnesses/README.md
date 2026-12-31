@@ -9,7 +9,6 @@ Harnesses are the programs that run your agents. Local Link comes with Link Harn
 ### Pages
 
 - [Harnesses](docs/agents/harnesses/README.md): A harness is the program that runs your agent
-  - [Harnesses Guide](docs/agents/harnesses/guide.md): What Link does for whichever harness runs your agent, what each one needs, and how to add one from outside Link
 
 ### Modules
 

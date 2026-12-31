@@ -54,6 +54,7 @@ pub mod call;
 #[cfg(any(test, feature = "conformance"))]
 pub mod conformance;
 pub mod grants;
+pub mod meta;
 pub mod serve;
 pub mod stream;
 pub mod take;
@@ -66,20 +67,21 @@ use serde::{Deserialize, Serialize};
 pub use link_secretive::Secret;
 
 pub use call::{
-    BUSY_TRIES, answer_of, call, call_async, call_at, read_answer, read_answer_async,
+    BUSY_TRIES, answer_of, busy_wait, call, call_async, call_at, read_answer, read_answer_async,
     read_line_async, retrying, write_line_async,
 };
-pub use serve::{Limits, serve, serve_streams, serve_with};
+pub use serve::{LOOK_EVERY, LOOK_TRIES, Limits, serve, serve_streams, serve_with};
 pub use take::{take, take_async};
 
 /// How long a connection has, from its challenge, to prove who's
 /// calling: the whole exchange up to its [`Proven`], however it's sent.
 pub const PROOF_WAIT: Duration = Duration::from_secs(5);
 
-/// The most connections one peer (the user at a connection's other end,
-/// as the system names it) holds proving who's calling, apart from the
-/// proved calls a bridge's [`Limits`] count. Its next closes its own
-/// oldest, answered that the bridge is busy, never another peer's.
+/// The connections proving who's calling that one peer (the user at a
+/// connection's other end, as the system names it) always has room for,
+/// apart from the proved calls a bridge's [`Limits`] count. It holds more
+/// while there's room of [`PROVING`]: on a machine where every agent runs
+/// as one user, that's all of them.
 pub const PEER_PROVING: usize = 4;
 
 /// The most peers a bridge keeps room for, proving at once: each of them
@@ -89,8 +91,8 @@ pub const PEER_PROVING: usize = 4;
 pub const PEERS: usize = 16;
 
 /// The most connections a bridge holds that haven't proved who's calling
-/// yet, of every peer: past these, a new peer's connection is answered
-/// that the bridge is busy.
+/// yet, of every peer: the next closes the oldest of whoever holds the
+/// most, answered that the bridge is busy.
 pub const PROVING: usize = PEERS * PEER_PROVING;
 
 // Every one of the most peers holding its share leaves the last its own.
@@ -218,6 +220,9 @@ pub enum Why {
     /// file written since it was read): nothing was done; read it again,
     /// then call.
     Conflict,
+    /// The call can't be done as things are now, which someone was told:
+    /// nothing was done, and it may be made again later.
+    Held,
 }
 
 impl Why {
@@ -233,6 +238,16 @@ impl Failure {
             error: error.into(),
             why,
         }
+    }
+
+    /// [`Failure::of`] a call that was taken: never busy, which says that
+    /// nothing was done, where what it called was.
+    pub(crate) fn of_taken(err: anyhow::Error) -> Self {
+        let mut failure = Self::of(err);
+        if failure.why == Why::Busy {
+            failure.why = Why::Failed;
+        }
+        failure
     }
 
     /// `err` as a bridge answers it: the failure it is, if it's one, else
@@ -332,6 +347,17 @@ pub trait Keys: Send + Sync {
         self.key_of(identity)
     }
 
+    /// [`Keys::key_of`], or [`Keys::key_of_peer`] of `peer` when one is
+    /// named, telling a key that isn't there from one it couldn't read:
+    /// for keys read from files, which a machine out of descriptors can't
+    /// open for a moment. One in memory is always read.
+    fn look_up(&self, identity: &Identity, peer: Option<u32>) -> anyhow::Result<Option<Secret>> {
+        Ok(match peer {
+            Some(peer) => self.key_of_peer(identity, peer),
+            None => self.key_of(identity),
+        })
+    }
+
     /// The service the binding that answers for `identity` holds, which
     /// a call naming none acts as: none where it holds none, or where
     /// this place keeps no bindings of its own.
@@ -347,6 +373,10 @@ struct PeerKeys {
 impl Keys for PeerKeys {
     fn key_of(&self, identity: &Identity) -> Option<Secret> {
         self.keys.key_of_peer(identity, self.peer)
+    }
+
+    fn look_up(&self, identity: &Identity, _: Option<u32>) -> anyhow::Result<Option<Secret>> {
+        self.keys.look_up(identity, Some(self.peer))
     }
 
     fn service_of(&self, identity: &Identity) -> Option<String> {
@@ -389,6 +419,14 @@ impl<A: Keys, B: Keys> Keys for Both<A, B> {
         (key == other).then_some(key)
     }
 
+    fn look_up(&self, identity: &Identity, peer: Option<u32>) -> anyhow::Result<Option<Secret>> {
+        let Some(key) = self.0.look_up(identity, peer)? else {
+            return Ok(None);
+        };
+        let other = self.1.look_up(identity, peer)?;
+        Ok((other.as_ref() == Some(&key)).then_some(key))
+    }
+
     fn service_of(&self, identity: &Identity) -> Option<String> {
         self.0
             .service_of(identity)
@@ -403,6 +441,10 @@ impl<K: Keys + ?Sized> Keys for std::sync::Arc<K> {
 
     fn key_of_peer(&self, identity: &Identity, peer: u32) -> Option<Secret> {
         self.as_ref().key_of_peer(identity, peer)
+    }
+
+    fn look_up(&self, identity: &Identity, peer: Option<u32>) -> anyhow::Result<Option<Secret>> {
+        self.as_ref().look_up(identity, peer)
     }
 
     fn service_of(&self, identity: &Identity) -> Option<String> {
@@ -444,8 +486,9 @@ fn plain(text: &str) -> bool {
 }
 
 /// Who `call` is from, once its proof of `challenge` is checked against
-/// `keys`: its ID and owner, no teams (a proof doesn't cover them).
-fn checked(challenge: &str, call: &Proven, keys: &dyn Keys) -> Result<Identity, Failure> {
+/// `keys`: its ID and owner, no teams (a proof doesn't cover them), and the
+/// key it proved.
+fn checked(challenge: &str, call: &Proven, keys: &dyn Keys) -> Result<(Identity, Secret), Failure> {
     let refused = |error: String| Failure::new(Why::Refused, error);
     if let Err(older) = PROTOCOL.accept("the caller", call.protocol) {
         return Err(refused(format!("{older}: the call isn't taken")));
@@ -457,7 +500,14 @@ fn checked(challenge: &str, call: &Proven, keys: &dyn Keys) -> Result<Identity, 
             "who's calling isn't an agent's ID and owner: the call isn't taken".into(),
         ));
     }
-    let Some(key) = keys.key_of(who) else {
+    let looked = keys.look_up(who, None).map_err(|err| {
+        link_format::daemon::warn!("looking up agent {}'s key: {err:#}", who.agent);
+        refused(format!(
+            "agent {}'s key couldn't be read here: its call isn't taken",
+            who.agent
+        ))
+    })?;
+    let Some(key) = looked else {
         return Err(refused(format!(
             "agent {} isn't bound here: its call isn't taken",
             who.agent
@@ -474,20 +524,25 @@ fn checked(challenge: &str, call: &Proven, keys: &dyn Keys) -> Result<Identity, 
         true => keys.service_of(who).unwrap_or_default(),
         false => who.service.clone(),
     };
-    Ok(Identity {
+    let who = Identity {
         teams: Vec::new(),
         service,
         ..who.clone()
-    })
+    };
+    Ok((who, key))
 }
 
-/// A line read as JSON of `T`: a refusal, saying `what` it was, when it
-/// isn't.
+/// A line read as JSON of `T`: a refusal, saying `what` it was and where
+/// it stopped reading, when it isn't. Never the parser's words, which
+/// quote what was there: an action may hold a secret its caller was given.
 fn parsed<T: serde::de::DeserializeOwned>(line: &[u8], what: &str) -> Result<T, Failure> {
     serde_json::from_slice(line).map_err(|err| {
         Failure::new(
             Why::Refused,
-            format!("{what} isn't what this bridge reads: {err}"),
+            format!(
+                "{what} isn't what this bridge reads, at column {}",
+                err.column()
+            ),
         )
     })
 }
@@ -679,9 +734,9 @@ mod tests {
             identity: claimed.clone(),
             key: KEY.to_string().into(),
         };
-        assert_eq!(checked("c", &call, &service).unwrap(), claimed);
+        assert_eq!(checked("c", &call, &service).unwrap().0, claimed);
         call = plain.prove("c");
-        assert_eq!(checked("c", &call, &service).unwrap(), claimed);
+        assert_eq!(checked("c", &call, &service).unwrap().0, claimed);
     }
 
     /// A caller speaking a bridge protocol below the oldest accepted
@@ -694,7 +749,7 @@ mod tests {
             key: KEY.to_string().into(),
         };
         let mut call = binding.prove("c");
-        assert_eq!(checked("c", &call, &binding).unwrap(), me());
+        assert_eq!(checked("c", &call, &binding).unwrap().0, me());
         call.protocol = PROTOCOL.oldest - 1;
         let refused = checked("c", &call, &binding).unwrap_err();
         assert_eq!(refused.why, Why::Refused);
@@ -705,6 +760,18 @@ mod tests {
             "{}",
             refused.error
         );
+    }
+
+    /// An action may hold a secret its caller was given: one that isn't
+    /// what the bridge reads is refused by where, never by what was there.
+    #[test]
+    fn an_action_that_cant_be_read_is_never_quoted() {
+        for line in [r#""made-up-secret""#, r#"{"made-up-secret": 1}"#] {
+            let refused = parsed::<Proven>(line.as_bytes(), "the call's action").unwrap_err();
+            assert_eq!(refused.why, Why::Refused);
+            assert!(!refused.error.contains("made-up"), "{}", refused.error);
+            assert!(refused.error.contains("at column "), "{}", refused.error);
+        }
     }
 }
 

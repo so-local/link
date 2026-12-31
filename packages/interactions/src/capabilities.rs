@@ -78,6 +78,15 @@ pub fn surface(id: &str, host: Host) -> Option<&'static Surface> {
         .iter()
         .find(|s| s.id == id && s.on.contains(&host))
 }
+/// What a chat of connection `connection` shows, Link's own where it
+/// declares nothing itself.
+pub fn chat(connection: &str) -> SurfaceCapabilities {
+    let host = current_host().unwrap_or(Host::Linux);
+    surface(connection, host)
+        .or_else(|| surface("link", host))
+        .expect("Link's chat capability declaration")
+        .form()
+}
 impl Surface {
     pub fn form(&self) -> SurfaceCapabilities {
         SurfaceCapabilities {
@@ -91,6 +100,3 @@ impl Surface {
         }
     }
 }
-
-#[cfg(test)]
-mod tests;

@@ -1,0 +1,10 @@
+# Additional trials, fixed before inspecting new held-out results.
+timing_repetitions = 32
+
+[[algorithms]]
+name = "context-1"
+algorithm = { rank_offset = 60.0, words_weight = 1.0, meaning_weight = 1.0, evidence = "words-first", recency = { words = 0.1, meaning = 0.0 }, context = { passages = 1, bytes = 4096 } }
+
+[[algorithms]]
+name = "context-2"
+algorithm = { rank_offset = 60.0, words_weight = 1.0, meaning_weight = 1.0, evidence = "words-first", recency = { words = 0.1, meaning = 0.0 }, context = { passages = 2, bytes = 4096 } }

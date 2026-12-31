@@ -47,6 +47,7 @@ mod tests {
 
     fn serve(teams: &[&str], socket: bool, agent: bool, account: bool) -> FileToolServeArgs {
         FileToolServeArgs {
+            files: None,
             no_find: false,
             no_diffs: false,
             team_bridge: teams.iter().map(|t| t.to_string()).collect(),

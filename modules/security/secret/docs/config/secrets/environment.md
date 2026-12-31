@@ -1,6 +1,6 @@
 # Environment Secrets
 
-Give an API key to an environment you run without putting its value in the environment file.
+**Give an API key to an environment you run without putting its value in the environment file.**
 This example creates a sealed Stripe secret, says yes to giving it to one environment file and removes it afterward.
 
 <!-- quickstart:steps -->
@@ -64,7 +64,8 @@ lnk env approval list
 
 Delete the example secret when you finish, which takes its approvals
 with it. A directly handed value or an already dispatched request can
-outlive deletion; named routes recheck on the next call, as
+outlive deletion; named routes recheck on the next call and while one
+stays open, as
 [Secrets](README.md#take-a-secret-back) explains.
 
 ```sh

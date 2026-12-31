@@ -1,16 +1,23 @@
 # Programs a module copies into root's exec folder (`/usr/local/lib/lnk`),
 # where root's services run them, each with the command that copies it
-# again and the one that removes it. `lnk upgrade` brings each copy it
-# finds to the new build, and `lnk uninstall` offers to remove each.
+# again and the one that removes it. `lnk upgrade`, and a module's install,
+# bring each copy they find to the new build. `lnk uninstall` offers to
+# remove each as its `offered` says: `always`, or `with-everything`, only
+# when the uninstall takes every part, so one keeping your data keeps the
+# copy and installing again finds it. A `service` always runs its copy, so
+# one started before the copy was made still runs the old build.
 
 # The keeper of each user's secrets, which systemd runs as `lnk-secrets`.
 [[program]]
 location = "secret-program"
+service = "lnk-secrets.service"
 command = ["secret", "keeper", "create"]
 remove = ["secret", "keeper", "delete"]
+offered = "always"
 
 # The worker launcher, which runs a box's sandboxes as their own users.
 [[program]]
 location = "sandbox-program"
 command = ["sandbox", "workers", "--install"]
 remove = ["sandbox", "workers", "--uninstall"]
+offered = "with-everything"

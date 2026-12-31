@@ -12,5 +12,5 @@ encoding = "json"
 
 [[files]]
 location = "lnk.shared-harnesses"
-path = "*/.openclaw/link-providers.json"
+path = "*/home/.openclaw/link-providers.json"
 encoding = "json"

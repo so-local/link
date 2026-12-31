@@ -49,6 +49,26 @@ type = "array"
 description = "Every output setting, in order"
 items = "output"
 
+[label-key]
+type = "string"
+enum = ["page", "outside"]
+description = "A label's key, under [labels] in the settings file: page, what's said of a page a tool brings, or outside, the note on fenced text from others"
+
+[label]
+type = "object"
+description = "One label Link puts beside other people's text, as it applies to programs started from now"
+x-link-resource = { id = "label" }
+required = ["label", "words", "from"]
+additionalProperties = false
+properties.label = "label-key"
+properties.words = { type = "string", description = "Its words, empty when it's removed" }
+properties.from = { type = "string", enum = ["default", "settings"], description = "Where the words come from: Link's default or the settings file" }
+
+[label-settings]
+type = "array"
+description = "Every label, in order"
+items = "label"
+
 [variable]
 type = "object"
 description = "An environment variable a command reads, by its name, never its value"

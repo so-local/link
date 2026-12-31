@@ -11,7 +11,8 @@ use toml::Value as Toml;
 use crate::{
     names::TypeName,
     schema::{
-        Bounds, Display, Format, List, Meta, Node, OneOf, PathKind, Record, Schema, Text, Told,
+        ANY_KIND, Bounds, Display, Format, List, Meta, Node, OneOf, PathKind, Record, Schema, Text,
+        Told,
     },
 };
 
@@ -174,29 +175,34 @@ pub(crate) fn schema(value: &Toml, module: &str, depth: usize) -> anyhow::Result
                 min_items: keys.count("minItems")?,
                 max_items: keys.count("maxItems")?,
             }),
-            "string" => Node::String(Text {
-                format: keys
-                    .take("format")
-                    .map(|v| v.clone().try_into::<Format>())
-                    .transpose()
-                    .context("format names a standard format or link-id")?,
-                pattern: keys.string("pattern")?,
-                min_length: keys.count("minLength")?,
-                max_length: keys.count("maxLength")?,
-                kind: keys.string("x-link-kind")?,
-                reference: keys
-                    .string("x-link-ref")?
-                    .map(|word| word.parse())
-                    .transpose()?,
-                path: match keys.take("x-link-path") {
-                    None | Some(Toml::Boolean(false)) => None,
-                    Some(Toml::Boolean(true)) => Some(PathKind::Plain),
-                    Some(Toml::String(word)) if word == "confined" => Some(PathKind::Confined),
-                    Some(_) => bail!(
-                        "x-link-path is true, or \"confined\" for a path kept inside the spec's own folder"
-                    ),
-                },
-            }),
+            "string" => {
+                let kind = keys.string("x-link-kind")?;
+                let any_kind = kind.as_deref() == Some(ANY_KIND);
+                Node::String(Text {
+                    format: keys
+                        .take("format")
+                        .map(|v| v.clone().try_into::<Format>())
+                        .transpose()
+                        .context("format names a standard format or link-id")?,
+                    pattern: keys.string("pattern")?,
+                    min_length: keys.count("minLength")?,
+                    max_length: keys.count("maxLength")?,
+                    kind: kind.filter(|_| !any_kind),
+                    any_kind,
+                    reference: keys
+                        .string("x-link-ref")?
+                        .map(|word| word.parse())
+                        .transpose()?,
+                    path: match keys.take("x-link-path") {
+                        None | Some(Toml::Boolean(false)) => None,
+                        Some(Toml::Boolean(true)) => Some(PathKind::Plain),
+                        Some(Toml::String(word)) if word == "confined" => Some(PathKind::Confined),
+                        Some(_) => bail!(
+                            "x-link-path is true, or \"confined\" for a path kept inside the spec's own folder"
+                        ),
+                    },
+                })
+            }
             "integer" => Node::Integer(Bounds {
                 minimum: keys.integer("minimum")?,
                 maximum: keys.integer("maximum")?,
@@ -349,7 +355,7 @@ fn check(node: &Node) -> anyhow::Result<()> {
                 regex::Regex::new(pattern).with_context(|| format!("pattern {pattern:?}"))?;
             }
             ensure!(
-                text.kind.is_none() || text.format == Some(Format::LinkId),
+                (text.kind.is_none() && !text.any_kind) || text.format == Some(Format::LinkId),
                 "x-link-kind names the kind of a link-id"
             );
             if let Some(kind) = &text.kind {

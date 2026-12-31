@@ -57,7 +57,7 @@ fn ran(command: &mut Command) -> (bool, String) {
 
 #[test]
 fn a_page_goes_to_the_proxy_through_browser_and_only_with_open() {
-    if !link_test_kit::gate::bubblewrap()
+    if !link_test_kit::gate::sandbox_with_landlock()
         || !link_test_kit::gate::program("curl", &["--version"])
         || !link_test_kit::gate::program("python3", &["--version"])
     {

@@ -41,6 +41,10 @@ pub fn check_path(text: &str, path: &Path, what: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Why a file that's a link isn't read, and what to do.
+pub(crate) const NO_LINKS: &str = "a file names what's in its folder, never what a link points \
+     at; name the file itself if it's in the folder, or put a copy of it there";
+
 /// Each part of `path`, from `dir`, that's a link: none may be, so a
 /// file names only what's in its folder, never what a link there points
 /// at.
@@ -52,8 +56,7 @@ fn check_unlinked(text: &str, dir: &Path, path: &Path, what: &str) -> anyhow::Re
         let shown = path.display().to_string();
         ensure!(
             !link,
-            "{}{what} {shown:?} goes through a link ({}): a file names what's in its folder, \
-             never what a link points at",
+            "{}{what} {shown:?} goes through a link ({}): {NO_LINKS}",
             at(text, &[&shown]),
             on_the_way.display()
         );

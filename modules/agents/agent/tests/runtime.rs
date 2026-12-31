@@ -26,7 +26,7 @@ exit 93
 "#,
     )
     .unwrap();
-    link_agent_contract::testing::write_agent(&home, "main", "harness = \"mini\"\n");
+    crate::common::write_agent(&home, "main", "harness = \"mini\"\n");
     let status = || {
         let output = env::command(&agent, &home)
             .args(["show", "--json"])
@@ -80,7 +80,7 @@ fn status_runs_no_security_program() {
         format!("#!/bin/sh\necho \"$1\" >> {calls:?}\nexit 1\n"),
     )
     .unwrap();
-    link_agent_contract::testing::write_agent(&home, "main", "harness = \"mini\"\n");
+    crate::common::write_agent(&home, "main", "harness = \"mini\"\n");
     let output = env::command(env!("CARGO_BIN_EXE_lnk-agent"), &home)
         .args(["show", "--json"])
         .env("LNK_SECURITY", &security)
@@ -100,7 +100,7 @@ fn status_runs_no_security_program() {
 fn the_agent_flag_and_a_positional_name_are_refused_together() {
     let root = TempDir::new("agent-flag-and-name");
     let home = root.join("home");
-    link_agent_contract::testing::write_agent(&home, "main", "harness = \"mini\"\n");
+    crate::common::write_agent(&home, "main", "harness = \"mini\"\n");
     let refused = |args: &[&str], says: &str| {
         let output = env::command(env!("CARGO_BIN_EXE_lnk-agent"), &home)
             .args(args)
@@ -116,4 +116,82 @@ fn the_agent_flag_and_a_positional_name_are_refused_together() {
         &["-a", "main", "delete", "main", "--yes"],
         "isn't one of this command's arguments",
     );
+}
+
+/// Asked to end, the bridge of this machine's agents stops them and ends by
+/// itself, never cut off by the signal.
+#[cfg(unix)]
+#[test]
+fn the_bridges_end_by_themselves_when_asked() {
+    let home = link_test_kit::TempDir::new("bridges-asked");
+    let dir = home.join("bridges");
+    let mut command = env::command(env!("CARGO_BIN_EXE_lnk-agent"), &home);
+    command.arg("bridges").arg(&dir);
+    let child = link_test_kit::process::ChildGroup::spawn(&mut command).unwrap();
+    let within = std::time::Duration::from_secs(20);
+    link_test_kit::eventually("it to run", within, || dir.join("serve.lock").exists());
+    child.terminate();
+    let status = link_test_kit::within("it to end", within, || child.try_status().unwrap());
+    let status = status.unwrap();
+    assert!(status.success(), "{status:?}");
+}
+
+/// The bridge holds a couple of dozen files for each agent it carries, so
+/// it raises a limit as low as a Mac's launchd starts a service with.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_bridges_raise_a_low_limit_of_open_files() {
+    let home = link_test_kit::TempDir::new("bridges-open-files");
+    let dir = home.join("bridges");
+    let mut command = env::command("/bin/sh", &home);
+    command
+        .args(["-c", "ulimit -Sn 256 && exec \"$0\" bridges \"$1\""])
+        .arg(env!("CARGO_BIN_EXE_lnk-agent"))
+        .arg(&dir);
+    let child = link_test_kit::process::ChildGroup::spawn(&mut command).unwrap();
+    let within = std::time::Duration::from_secs(20);
+    link_test_kit::eventually("it to run", within, || dir.join("serve.lock").exists());
+    let limits = std::fs::read_to_string(format!("/proc/{}/limits", child.id())).unwrap();
+    let files = limits
+        .lines()
+        .find(|line| line.starts_with("Max open files"));
+    let soft: u64 = files.unwrap()["Max open files".len()..]
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(soft >= 4096, "{limits}");
+}
+
+/// Its folder gone, as an uninstall takes it, the bridge ends and takes
+/// its service with it, which would start it again each time otherwise.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_bridge_whose_folder_goes_takes_its_service_with_it() {
+    let home = link_test_kit::TempDir::new("bridges-folder-gone");
+    let bin = home.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    link_test_kit::write_program(&bin.join("systemctl"), "#!/bin/sh\nexit 0\n").unwrap();
+    let unit = home
+        .join("config/systemd/user")
+        .join(link_agent::bridges::UNIT);
+    std::fs::create_dir_all(unit.parent().unwrap()).unwrap();
+    std::fs::write(&unit, "").unwrap();
+    let dir = home.join("bridges");
+    let mut command = env::command(env!("CARGO_BIN_EXE_lnk-agent"), &home);
+    command
+        .arg("bridges")
+        .arg(&dir)
+        .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("LNK_SERVICES", "1");
+    let child = link_test_kit::process::ChildGroup::spawn(&mut command).unwrap();
+    let within = std::time::Duration::from_secs(20);
+    link_test_kit::eventually("it to run", within, || dir.join("serve.lock").exists());
+    std::fs::remove_dir_all(&dir).unwrap();
+    let status = link_test_kit::within("it to end", within, || child.try_status().unwrap());
+    let status = status.unwrap();
+    assert!(status.success(), "{status:?}");
+    assert!(!unit.exists(), "its service would start it again");
 }

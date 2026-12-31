@@ -27,9 +27,12 @@ use link_test_kit::TempDir;
 use serde_json::{Value, json};
 
 mod calling;
+mod depth;
 mod evidence;
+mod limits;
 mod listing;
 mod order;
+mod outside;
 mod sessions;
 
 /// Keeps `config` as `main`'s settings, as `configure` does: through its
@@ -45,14 +48,10 @@ fn keep_config(home: &std::path::Path, files: &std::path::Path, config: Config) 
 const IDLE: std::time::Duration = std::time::Duration::from_secs(10 * 60);
 const AGE: std::time::Duration = std::time::Duration::from_secs(60 * 60);
 
-/// Link's spec's rounds and calls a turn: what a harness configured by
+/// Link's spec's rounds a turn: what a harness configured by
 /// a Link before specs runs too.
 fn rounds() -> usize {
     link_agent_spec::link().turns.unwrap().rounds.unwrap() as usize
-}
-
-fn calls() -> usize {
-    link_agent_spec::link().turns.unwrap().calls.unwrap() as usize
 }
 
 /// What the fake tool saw: each session it started, and each call.
@@ -71,16 +70,23 @@ struct Seen {
     /// The next requests are refused by its sandbox (403), as one is
     /// while its agent's grant isn't there yet.
     refused: usize,
-    /// It lists a second tool, `remember`, as one added since.
+    /// It lists a second tool, `links`, as one added since.
     more: bool,
     /// The method it answers only after a long while.
     slow: Option<&'static str>,
     /// Its `initialize` waits for this, when given, as a start on a busy
     /// machine waits for others' starts.
     held: Option<Arc<tokio::sync::Semaphore>>,
+    /// A call waits for this, when given, as a build may for an hour.
+    working: Option<Arc<tokio::sync::Semaphore>>,
     /// Its sessions are gone, as when its process stopped: their
     /// requests answer 404.
     lost: bool,
+    /// What each call answers, in place of what it finds: a `result` or
+    /// an `error`.
+    reply: Option<(&'static str, Value)>,
+    /// Whether its list says that something behind it didn't answer.
+    incomplete: bool,
 }
 
 /// An MCP server with one tool, `search`, answering over SSE when `sse`,
@@ -103,6 +109,11 @@ async fn fake_tool(sse: bool) -> (String, Arc<Mutex<Seen>>) {
                     let held = seen.lock().unwrap().held.clone();
                     if let Some(held) = held.filter(|_| method == "initialize") {
                         let _ = held.acquire().await.unwrap();
+                    }
+                    let working = seen.lock().unwrap().working.clone();
+                    if let Some(working) = working.filter(|_| method == "tools/call") {
+                        seen.lock().unwrap().calls.push(message["params"].clone());
+                        let _ = working.acquire().await.unwrap();
                     }
                     let slow = seen.lock().unwrap().slow == Some(method.as_str());
                     if slow {
@@ -152,14 +163,20 @@ async fn fake_tool(sse: bool) -> (String, Arc<Mutex<Seen>>) {
                                 "required": ["query"]},
                             "_meta": {"link.local/summary": ["query"]}})];
                             if seen.more {
-                                tools.push(json!({"name": "remember",
-                                    "description": "Note something for later.",
+                                tools.push(json!({"name": "links",
+                                    "description": "Show what links to a note.",
                                     "inputSchema": {"type": "object"}}));
                             }
-                            json!({"tools": tools})
+                            let incomplete = seen.incomplete;
+                            json!({"tools": tools, "_meta": {tools::INCOMPLETE_META: incomplete}})
                         }
                         "tools/call" => {
                             seen.calls.push(message["params"].clone());
+                            if let Some((kind, reply)) = &seen.reply {
+                                return Json(json!({"jsonrpc": "2.0", "id": message["id"],
+                                    *kind: reply}))
+                                .into_response();
+                            }
                             let query = message["params"]["arguments"]["query"]
                                 .as_str()
                                 .unwrap_or_default();
@@ -202,70 +219,41 @@ async fn fake_tool(sse: bool) -> (String, Arc<Mutex<Seen>>) {
     (url, seen)
 }
 
-/// A model that, offered tools, calls `memory__search` for "Albuquerque"
-/// (every time when `stubborn`, unless told to call none), and answers
-/// with what the tool said once it has an answer (told to call none, only
-/// when told why too), making `calls` calls
-/// at once each time it calls. It keeps what it was asked.
-async fn fake_model_calling(stubborn: bool, calls: usize) -> (String, common::Asked) {
-    let (port, asked) = common::fake_model(move |body, _| {
-        let messages = body["messages"].as_array().unwrap();
-        let last = messages.last().unwrap();
-        let offered = body["tools"].is_array() && body["tool_choice"] != "none";
-        let call = offered && (stubborn || last["role"] == "user");
-        let mut said = Vec::new();
-        if call {
-            said.push(
-                json!({"id": "gen-1", "model": "fake", "choices": [{"delta": {
-                "content": "Let me look."}}]}),
-            );
-            said.push(json!({"id": "gen-1", "choices": [{"delta": {"tool_calls": [
-                {"index": 0, "id": format!("call_{}", messages.len()), "type": "function",
-                 "function": {"name": "memory__search", "arguments": "{\"query\":"}}]}}]}));
-            said.push(json!({"id": "gen-1", "choices": [{"delta": {"tool_calls": [
-                {"index": 0, "function": {"arguments": "\"Albuquerque\"}"}}]}}]}));
-            for n in 1..calls {
-                said.push(json!({"id": "gen-1", "choices": [{"delta": {"tool_calls": [
-                    {"index": n, "id": format!("call_{}_{n}", messages.len()), "type": "function",
-                     "function": {"name": "memory__search",
-                        "arguments": format!("{{\"query\":\"{n}\"}}")}}]}}]}));
-            }
-        } else {
-            let told_none = body["tool_choice"] == "none";
-            let found = messages.iter().rev().find(|m| m["role"] == "tool");
-            let text = match (last["role"].as_str(), found) {
-                // Told to call none with nothing more said, its calls'
-                // answers last: it answers nothing, as a model did when
-                // its turn's rounds ran out mid-work.
-                (Some("tool"), _) if told_none => String::new(),
-                (Some("tool"), _) => format!("Found it. {}", last["content"].as_str().unwrap()),
-                // Told why it can call none: it answers from what it found.
-                (Some("user"), Some(found)) if told_none => {
-                    format!("Found it. {}", found["content"].as_str().unwrap())
-                }
-                _ => "No tools here.".into(),
-            };
-            if !text.is_empty() {
-                said.push(
-                    json!({"id": "gen-2", "model": "fake", "choices": [{"delta": {
-                    "content": text}}]}),
-                );
-            }
-        }
-        said.push(
-            json!({"id": "gen-1", "choices": [], "usage": {"prompt_tokens": 30,
-            "completion_tokens": 5}}),
-        );
-        said
-    })
-    .await;
-    (format!("http://127.0.0.1:{port}"), asked)
+/// A model that, offered tools, says "Let me look." and calls
+/// `memory__search` for "Albuquerque" (every time when `stubborn`, unless
+/// told to call none), and answers with the last thing a tool said once
+/// it has an answer or is told to call none, making `calls` calls at once
+/// each time it calls. It keeps what it was asked.
+fn fake_model_calling(stubborn: bool, calls: usize) -> common::Model {
+    let more: Vec<String> = (1..calls)
+        .map(|n| format!("{{ name = \"memory__search\", arguments = {{ query = \"{n}\" }} }}"))
+        .collect();
+    common::model(common::scripted(&format!(
+        r#"
+otherwise = "No tools here."
+
+[[rules]]
+when = ""
+tool = "^memory__search$"
+arguments = {{ query = "Albuquerque" }}
+calls = [{more}]
+before = "Let me look."
+again = {stubborn}
+say = "Found it. {{result}}"
+no_tool = "No tools here."
+
+[usage]
+input = 30
+output = 5
+"#,
+        more = more.join(", "),
+    )))
 }
 
 struct World {
     root: TempDir,
     endpoint: String,
-    asked: Arc<Mutex<Vec<Value>>>,
+    asked: common::Model,
     server: Arc<Server>,
 }
 
@@ -298,8 +286,29 @@ async fn world_calling(
     calls: usize,
     env: Vec<(String, String)>,
 ) -> World {
+    world_asking(name, fake_model_calling(stubborn, calls), None, env).await
+}
+
+/// [`world`], asking the model `asked`, its spec Link's or `spec`.
+async fn world_asking(
+    name: &str,
+    asked: common::Model,
+    spec: Option<link_agent_spec::Spec>,
+    env: Vec<(String, String)>,
+) -> World {
+    let model_url = asked.url();
+    world_at(name, asked, model_url, spec, env).await
+}
+
+/// [`world_asking`], its model at `model_url`.
+async fn world_at(
+    name: &str,
+    asked: common::Model,
+    model_url: String,
+    spec: Option<link_agent_spec::Spec>,
+    env: Vec<(String, String)>,
+) -> World {
     let root = TempDir::new(&format!("tools-{name}"));
-    let (model_url, asked) = fake_model_calling(stubborn, calls).await;
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(root.join("files")).unwrap();
@@ -314,7 +323,7 @@ async fn world_calling(
                 ..Model::default()
             },
             endpoint_key: Some("test-key".to_string().into()),
-            spec: None,
+            spec,
             ..Config::default()
         },
     );
@@ -419,7 +428,8 @@ async fn ask_with(
         .await
         .unwrap()
     {
-        link_connection_contract::Asked::Answer(answer) => answer,
+        link_connection_contract::Asked::Answer(answer)
+        | link_connection_contract::Asked::Along(answer) => answer,
         link_connection_contract::Asked::Steered => panic!("steered"),
     }
 }

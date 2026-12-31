@@ -2,9 +2,7 @@
 
 > One Tool That Runs Any Local Link Command
 
-**Link MCP gives an agent one tool, `lnk`, that runs any Local Link
-command as you, so the agent can do everything you can do with Local
-Link.** A Link agent gets it as a tool, any other client that speaks the
+**Link MCP gives an agent one tool, `lnk`, that runs any Local Link command as you.** The agent can do everything you can do with Local Link. A Link agent gets it as a tool, any other client that speaks the
 Model Context Protocol (MCP) can add it as a server, and
 [MCP Functions](functions.md) shows its one function as the model
 receives it.
@@ -30,7 +28,8 @@ commands, and Link MCP runs every one of them. No command is left out.
 
 **Link MCP has one function, `lnk`.** It takes a command line exactly
 as you'd type it after `lnk`, such as `agent create gardener --from
-vibe-coder`, and answers with what the command printed. A failed
+vibe-coder`, and answers with what the command printed, marked as
+[words that aren't yours](security.md#words-that-arent-yours). A failed
 command's answer ends with its exit status and is marked as an error.
 The function also takes an optional `stdin`, for a command that reads
 its standard input, such as a secret's value.
@@ -61,17 +60,41 @@ its own included. [Security](security.md) describes the boundary.
 <!-- tool:asking -->
 ## When Link MCP Asks
 
-**Link MCP asks nothing.** An agent with Link MCP is an administrator,
-as you are at your terminal. A command that asks you to confirm takes
-`--yes` from the agent. To run Local Link a different way, make an agent
-without Link MCP.
+**Link MCP asks nothing while only you talk to your agent.** An agent
+with Link MCP is an administrator, as you are at your terminal. A
+command that asks you to confirm takes `--yes` from the agent. To run
+Local Link a different way, make an agent without Link MCP.
+
+### Once Others Talk to Your Agent
+
+**Link MCP asks you before each command once someone else has talked to
+your agent.** A teammate, a member of a shared chat, and a webhook all
+count, and so does your own message in a chat others write in. The
+question shows the exact command and whose turn wants it, and reaches
+only your own chats and your desktop. A no covers that very call for the
+rest of the turn. Starting the agent again begins anew.
+
+### On Link Harness
+
+**Link Harness keeps your own chats free of questions.** Nothing its
+model runs can make a call for it, so Link MCP takes its word for whose
+turn a call is from. A command asks only when it's from someone else's
+turn or a chat others write in.
 
 <!-- tool:runs -->
 ## How Link MCP Runs
 
 Link MCP runs each call as its `lnk` command with no terminal, up to 8
-at once. Cancelling a call or passing its time limit stops the
-command's whole process group.
+at once. Cancelling a call or passing its time limit tells the command to
+stop, as Ctrl-C does, so it can stop what it began, such as the turn
+[`lnk agent chat send`](../../../../../../agent/docs/agents/chat/README.md#send-one-message-from-a-script) waits on. Its whole process group is ended once it
+has stopped, or after 15 seconds. When the client itself goes, each command
+still running is told to stop the same way, and has a second and a half.
+
+### Another Agent's Question
+
+When your agent sends another agent a message with `lnk agent chat send` and that one asks
+you something, [the question shows in your agent's own chat](../../../../../../agent/docs/agents/chat/how-it-works.md#answer-a-question-of-a-message-your-agent-sent).
 [How a Tool Call Runs](../../../../../docs/agents/tools/calls.md)
 follows the whole loop.
 
@@ -95,7 +118,7 @@ A message is at most 1 MiB. A command runs at most an hour, since moving
 an agent or making a box takes minutes. Link's specification gives the
 tool the same hour (`[tool.mcp] timeout`), so the agent's harness doesn't
 cut a command short first. At most 1 MiB of its output and its errors
-each is kept.
+each is kept, and the answer says when there was more.
 
 <!-- inventory:tool-limits:mcp:start -->
 
@@ -119,7 +142,7 @@ lnk mcp
 
 Link MCP keeps nothing of its own. A Link agent's definition of it is
 kept with the agent's other sandbox tools, owned by you and never
-writable by the agent.
+writable by the agent. [Troubleshooting](troubleshooting.md) says what each error means and how to fix it.
 
 <!-- docs-tree:start -->
 
@@ -131,6 +154,7 @@ writable by the agent.
 
 ### More
 
-- [Security](security.md): Link MCP is an administrator's tool: its one call runs any Local Link command with the authority of whoever started the server, and asks nothing
+- [Security](security.md): Link MCP is an administrator's tool: its one call runs any Local Link command with the authority of whoever started the server, and asks once anyone but the owner may have told the agent to run it
+- [Troubleshooting](troubleshooting.md): What to do when Link MCP answers a call with an error
 
 <!-- docs-tree:end -->

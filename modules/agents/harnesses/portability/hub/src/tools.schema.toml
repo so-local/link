@@ -12,15 +12,35 @@ encoding = "json"
 
 [[files]]
 location = "lnk.agent-data"
-path = "*/harnesses/deepseek/.deepseek/link-tools.json"
+path = "*/harnesses/deepseek/.dsh/link-tools.json"
 encoding = "json"
 
 [[files]]
 location = "lnk.shared-harnesses"
-path = "*/tools.json"
+path = "*/home/tools.json"
 encoding = "json"
 
 [[files]]
 location = "lnk.shared-harnesses"
-path = "*/.deepseek/link-tools.json"
+path = "*/home/.dsh/link-tools.json"
+encoding = "json"
+
+[[files]]
+location = "lnk.agent-data"
+path = "*/harnesses/hermes/.hermes/link-served.json"
+encoding = "json"
+
+[[files]]
+location = "lnk.shared-harnesses"
+path = "*/home/.hermes/link-served.json"
+encoding = "json"
+
+[[files]]
+location = "lnk.agent-data"
+path = "*/harnesses/openclaw/.openclaw/link-served.json"
+encoding = "json"
+
+[[files]]
+location = "lnk.shared-harnesses"
+path = "*/home/.openclaw/link-served.json"
 encoding = "json"

@@ -87,13 +87,16 @@ impl Index {
             )),
             files: tree.files(),
             progress: std::sync::Mutex::new(reader::Progress::default()),
+            asked: std::sync::atomic::AtomicU64::new(opinions.memory),
             memory: std::sync::atomic::AtomicU64::new(opinions.memory),
+            readers: std::sync::atomic::AtomicU64::new(0),
             file_most: std::sync::atomic::AtomicU64::new(opinions.file),
             deadline_ms: std::sync::atomic::AtomicU64::new(opinions.deadline.as_millis() as u64),
             dimensions: std::sync::atomic::AtomicU32::new(opinions.dimensions),
             small_read: std::sync::atomic::AtomicU64::new(0),
             scored: std::sync::atomic::AtomicU64::new(0),
             journal: Arc::new(crate::index::Journal::default()),
+            walks: crate::index::Walks::default(),
             words,
         });
         let reader = Reader::open(common.clone())?;
@@ -104,9 +107,11 @@ impl Index {
             common,
             reader,
             refreshed: None,
+            walk_wait: walk_unwatched(),
             queue: None,
             listed_total: 0,
             watch: None,
+            fitted: opinions.memory,
             opinions,
             converter: extract::Extractor::installed().available(),
             extractor: extract::Extractor::installed(),
@@ -119,12 +124,8 @@ impl Index {
     /// its page cache, and the disk it leaves free.
     pub fn spend(&mut self, opinions: opinions::Opinions) -> Result<()> {
         self.tree.spend(&opinions);
-        cache(&self.db, opinions.memory / WRITER_SHARE)?;
         self.common
-            .words
-            .spend(opinions.memory / WORDS_SHARE, opinions.threads);
-        self.common
-            .memory
+            .asked
             .store(opinions.memory, std::sync::atomic::Ordering::Relaxed);
         self.common
             .file_most
@@ -136,8 +137,60 @@ impl Index {
         self.common
             .dimensions
             .store(opinions.dimensions, std::sync::atomic::Ordering::Relaxed);
+        self.common.hold(opinions.memory);
         self.opinions = opinions;
+        self.fit_to(self.opinions.memory)
+    }
+
+    /// Holds its share of what the service's open indexes hold together,
+    /// when that changed since its last turn.
+    pub(crate) fn fit(&mut self) -> Result<()> {
+        match self.common.held() {
+            held if held == self.fitted => Ok(()),
+            held => self.fit_to(held),
+        }
+    }
+
+    /// Its writer's page cache and its words' buffer, their parts of
+    /// `memory` bytes.
+    fn fit_to(&mut self, memory: u64) -> Result<()> {
+        cache(&self.db, memory / WRITER_SHARE)?;
+        self.common
+            .words
+            .spend(memory / WORDS_SHARE, self.opinions.threads);
+        self.fitted = memory;
         Ok(())
+    }
+
+    /// Whether nothing is left to do for it: what changed is indexed, its
+    /// documents' text extracted, and its passages embedded, unless its
+    /// model isn't answering.
+    pub(crate) fn done(&self) -> bool {
+        let common = &self.common;
+        if self.pending() || self.busy() || common.journal.news() || common.words.behind() {
+            return false;
+        }
+        if self.refreshed.is_none() {
+            return false;
+        }
+        !self.embeds()
+    }
+
+    /// Whether passages are being embedded: some wait, and its model
+    /// answers. Those of one that's starting or failing wait for it, its
+    /// index open or not.
+    pub(crate) fn embeds(&self) -> bool {
+        let semantic = &self.common.semantic;
+        if !matches!(semantic.state(), State::On(_)) || semantic.failing().is_some() {
+            return false;
+        }
+        crate::queue::waits(&self.db).unwrap_or_else(|err| {
+            crate::warn(
+                link_format::sentence!("What's left to embed isn't read."),
+                &err,
+            );
+            false
+        })
     }
 
     /// What it spends.
@@ -360,15 +413,17 @@ impl Index {
 
     /// Whether a change it was told of waits to be indexed.
     pub fn waiting(&self) -> bool {
-        self.common.journal.waiting() > 0
+        self.common.journal.ready()
     }
 
     /// Whether its folder is walked now: before it ever was, when a walk
     /// is asked, and, for a folder on this machine, each
-    /// [`crate::limits::Limits::walk_every_secs`], or each
-    /// [`crate::limits::Limits::walk_unwatched_secs`] where no watch
-    /// reaches all of it. A tree listed only on a change is walked
-    /// otherwise only when told.
+    /// [`crate::limits::Limits::walk_every_secs`]. Where no watch reaches
+    /// all of it, or the last walk couldn't read part, it's walked
+    /// [`crate::limits::Limits::walk_unwatched_secs`] after one that found
+    /// a change, and twice as long after each that found none, up to the
+    /// same. A tree listed only on a change is walked otherwise only when
+    /// told, or when a call asks.
     pub fn due(&self) -> bool {
         let Some(at) = self.refreshed else {
             return true;
@@ -376,12 +431,39 @@ impl Index {
         if self.tree.on_change() {
             return false;
         }
-        let limits = crate::limits::limits();
-        let every = match self.watch.is_some() && self.common.journal.watched() {
-            true => limits.walk_every_secs,
-            false => limits.walk_unwatched_secs,
+        let every = match self.unwatched() {
+            true => self.walk_wait,
+            false => walk_every(),
         };
-        at.elapsed() >= std::time::Duration::from_secs(every)
+        at.elapsed() >= every
+    }
+
+    /// Whether only a walk finds some of its changes: no watch reaches the
+    /// whole folder, or the last walk couldn't read part of it.
+    fn unwatched(&self) -> bool {
+        let whole = self.common.progress().passed.whole();
+        !(whole && self.watch.is_some() && self.common.journal.watched())
+    }
+
+    /// A walk ended, having `found` a change or not: how long until the
+    /// next, where no watch reaches.
+    pub(crate) fn walked(&mut self, found: bool) {
+        self.walk_wait = match found {
+            true => walk_unwatched(),
+            false => (self.walk_wait * 2).min(walk_every()),
+        };
+    }
+
+    /// What the last walk found is all indexed: a call waiting for it
+    /// answers.
+    pub(crate) fn settled(&self) {
+        let stale = match (self.tree.on_change(), self.unwatched()) {
+            // Nobody need tell it of a change: each call looks first.
+            (true, _) => Some(std::time::Duration::ZERO),
+            (false, true) => Some(walk_unwatched()),
+            (false, false) => None,
+        };
+        self.common.walks.settle(stale);
     }
 
     /// What's changed in the index, as a mark: a mark that differs from
@@ -466,6 +548,16 @@ impl Private for std::fs::OpenOptions {
     }
 }
 
+/// How soon a folder no watch reaches is walked again after a change.
+fn walk_unwatched() -> std::time::Duration {
+    std::time::Duration::from_secs(crate::limits::limits().walk_unwatched_secs)
+}
+
+/// The longest between a folder's walks.
+fn walk_every() -> std::time::Duration {
+    std::time::Duration::from_secs(crate::limits::limits().walk_every_secs)
+}
+
 /// Holds `db`'s page cache to `memory` bytes, its share of what the
 /// service holds for the index.
 pub(crate) fn cache(db: &Connection, memory: u64) -> Result<()> {
@@ -503,7 +595,7 @@ fn set_aside(file: &Path) -> Result<()> {
     }
     std::thread::spawn(move || {
         for file in moved {
-            let _ = std::fs::remove_file(file);
+            link_format::aside_unless_missing(&file, std::fs::remove_file(&file));
         }
     });
     Ok(())

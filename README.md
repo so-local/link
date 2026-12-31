@@ -25,7 +25,8 @@ always on in your own cloud.
 
 **Install only the parts you use.** Local Link is modular, so each
 capability is a program of its own. Start on macOS or Linux, and
-[setup](docs/more/modules/install.md) helps you choose. The last command
+[setup](docs/more/modules/install.md) helps you choose. If the installer
+prints a line for your `PATH`, add it before you go on. The last command
 starts your agent.
 
 ```sh
@@ -36,9 +37,10 @@ lnk agent start
 
 ## Skip the Setup
 
-**Get early access.** Start your always-on agent with no cloud account,
+**Get early access.** Start your always on agent with no cloud account,
 model keys, or command line to manage. These are the three hardest parts
-of running your own AI agent. [Join the presale](https://cloud.local.link).
+of running your own AI agent.
+[Join the presale](https://cloud.local.link).
 
 ## Agents
 
@@ -52,7 +54,8 @@ friends and your community.
 **Start an agent blank, or from one someone shared.**
 [Start an agent](modules/agents/agent/docs/agents/start/README.md) on this
 computer and choose its model when asked. The agent keeps running in the
-background. [What Are Agents](modules/agents/agent/docs/agents/agent.md)
+background. To search the web, it needs a key from Brave Search or Tavily,
+which `lnk agent tool add web` asks for. [What Are Agents](modules/agents/agent/docs/agents/agent.md)
 explains the five parts every agent is made of.
 
 ```sh
@@ -110,22 +113,21 @@ Whoever imports it checks every file before it lands and gets an agent
 of their own, while your secrets stay with you. Import a friend's file
 as you import a readymade agent.
 
-To share an agent, stop it and export it as one file.
+To share an agent, stop it and export it as one file. The file holds the
+agent's chats and memory too, unless you leave them out.
 
 ```sh
 lnk agent stop
-lnk archive export --select agent.link-up
+lnk archive export --select agent.link-up --without chats --without memory
 ```
 
 ### Use Link Harness
 
-**Local Link Harness is fast, and your agent's instructions and
+**Local Link Harness is small and fast, and your agent's instructions and
 conversations are plain files.** Our
-[first-party harness](modules/agents/harnesses/link/docs/agents/link.md) runs
-your agent by default. Local Link Harness answers 13 times faster than Hermes
-and uses 81% less memory. Local Link Harness answers 50 times faster than
-OpenClaw and uses 94% less memory. You open and edit every instruction,
-skill, and conversation like any other file.
+[first-party harness](modules/agents/harnesses/link/docs/agents/harnesses/link/README.md) runs
+your agent by default. You open and edit every instruction, skill, and
+conversation like any other file.
 [View benchmarks](modules/agents/harnesses/link/docs/agents/harnesses/link/benchmarks.md)
 
 ```sh
@@ -164,7 +166,8 @@ from OpenClaw, Hermes, or DeepSeek, then manage it through the same
 copies the original's files and changes none of them. Migration also turns
 the original's background service off, so the original and the migrated
 agent never both answer one bot. `lnk agent delete <name>` deletes the
-migrated agent and turns the original's service back on.
+migrated agent, and with the last one from that install turns the
+original's service back on.
 
 ```sh
 lnk agent migrate --from openclaw
@@ -196,9 +199,9 @@ OpenAI, or any maker through OpenRouter, or use a
 [model on your computer](modules/agents/model/docs/agents/models/README.md).
 
 ```sh
-lnk agent model set anthropic/claude-sonnet-5-5
-lnk agent model set openai/gpt-6.1-sol
-lnk agent model set openrouter/anthropic/claude-sonnet-5.5
+lnk agent model set anthropic/claude-sonnet-5-6
+lnk agent model set openai/gpt-6.2-sol
+lnk agent model set openrouter/anthropic/claude-sonnet-5.6
 ```
 
 ## Cloud
@@ -260,7 +263,9 @@ lnk storage pull photos/2019
 program change only the folders you hand it and reach only the hosts you
 allow. Your settings and secrets live in
 [Link Safe](docs/more/reference/locations.md#safe-exec-and-data) that
-nothing in a sandbox can read or change.
+nothing in a sandbox can read or change. Link Up is your administrator:
+it runs `lnk` for you, outside the sandbox and as you, through
+[Link MCP](modules/agents/tools/mcp/docs/agents/tools/mcp/README.md).
 
 ### Agents Run Sandboxed
 
@@ -291,7 +296,7 @@ lnk sandbox run --commands.toolchains shell --files.write . -- bash
 **See for yourself that nothing gets through.** The check sets out bait,
 such as a secret in your home folder and one in Local Link's settings,
 then tries to reach each from inside a sandbox. It fails if anything gets
-through.
+through, and lists as open what Local Link knows a sandbox leaves open.
 
 ```sh
 lnk sandbox check
@@ -328,13 +333,15 @@ measurement, the offline manual, build tools, and archives.
 - [Presale](https://cloud.local.link)
 - [Our Values](docs/more/values.md)
 - [Code of Conduct](docs/more/code-of-conduct.md)
+- [Get Help or Share an Idea](docs/more/README.md#get-help)
 - [Report a Vulnerability](docs/more/vulnerabilities.md)
 
 ## License
 
 **Local Link is free and open source.** You can read every line, run Local
 Link on your own machines, and keep what your agents learn about you private.
-Use Local Link under your choice of the [MIT](LICENSE-MIT) or
+The makers of the harnesses and models that Local Link runs don't sponsor or
+endorse Local Link. Use Local Link under your choice of the [MIT](LICENSE-MIT) or
 [Apache 2.0](LICENSE-APACHE) license.
 
 <details>
@@ -346,9 +353,9 @@ Use Local Link under your choice of the [MIT](LICENSE-MIT) or
 
 ### Pages
 
-- [Overview](docs/guide.md): Install Local Link, start an agent, and choose the services and tools the agent needs
-- [Cloud](docs/services/README.md): Connect your own clouds, then create boxes to run programs and buckets to keep files
-- [Configuration](docs/config/README.md): Configuration is the TOML you write to tell Local Link what you want, and it comes in two kinds: specifications and settings
+- [Overview](docs/guide.md): Local Link runs AI agents on your computer or in your own cloud
+- [Cloud](docs/services/README.md): Cloud holds your boxes and storage in your own cloud accounts
+- [Configuration](docs/config/README.md): Configuration is the specifications and settings that tell Local Link what you want
 - [Core](core/README.md): Local Link core supplies the machinery that every Local Link program shares
 - [Interoperability](interop/README.md): Local Link works with other projects' products through adapters
 - [Local Link's Agents](agents/README.md): Local Link's readymade agents in `readymade/` are where you start: import one, make it yours, and share what you make
@@ -360,7 +367,7 @@ Use Local Link under your choice of the [MIT](LICENSE-MIT) or
 
 ### More
 
-- [More](docs/more/README.md): Local Link is open source
+- [More](docs/more/README.md): Local Link is open source under the MIT and Apache licenses
 
 <!-- docs-tree:end -->
 

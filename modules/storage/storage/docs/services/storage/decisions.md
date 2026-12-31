@@ -61,6 +61,20 @@ checksum, Link reads it byte for byte; through encryption, it uses
 `clean` checks again every time, but for an S3 copy it read back or
 proved before, unchanged here and there since.
 
+#### Which copy is the latest
+
+A size says nothing of which version a copy is, and a cloud's times say
+only when it was written there. So a copy is of the version it was last
+checked as, kept in the manifest once the file here changes. `pull`,
+`remove`, `delete` and `disconnect` all ask that one record.
+
+### Why does a drive have an ID?
+
+A mount point stays when its disk goes, anything can make a folder in it,
+and another disk can take its place. A disk's own number changes from one
+mount to the next, and a folder inside a disk or a network share has none
+of its own. A small file on the drive says which it is everywhere.
+
 ### Why does `clean` read some S3 copies back?
 
 On S3, rclone takes the MD5 of an object uploaded in parts from metadata
@@ -104,6 +118,22 @@ what it sent, like rsync without `--checksum`. `push --recheck` reads
 everything, and `clean` checks every file before deleting any, taking an
 S3 copy as proved only by the time S3 wrote it.
 
+#### A skipped file's copy is still looked for
+
+Another machine, or a rule of the bucket's, may have deleted or replaced
+a copy since its check. So `push` first lists each bucket, a thousand
+files a request, reading none, and checks again each copy that's gone, of
+another size or, on S3, written since its check. An unchanged push of 5,000
+files asks for 6 things, where asking for each asked for 5,000. Only a few
+files are asked for one by one.
+
+#### What the listing can miss
+
+A copy on S3 replaced by another of its size between its check and the
+end of that push, which records when it was checked, or while this
+computer's clock runs ahead of S3's. `push
+--recheck` compares every file.
+
 ### Why does `push` send to every cloud at once?
 
 A push to three clouds shouldn't take three times as long. Each cloud is
@@ -145,7 +175,7 @@ name-safe form, `<kind>-<id>`.
 
 A command named connect that also makes a bucket surprises people. And
 because `lnk storage connect` stops when the bucket isn't there, a typo in
-`--bucket` never makes a new one. [`lnk cloud connect`](../../../../../cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account) makes no bucket
+`--bucket` never makes a new one. [`lnk cloud connect`](../../../../../cloud/cloud/docs/services/cloud/README.md#connect-a-cloud-account) makes no bucket
 either; it prints the `lnk storage create` command.
 
 ### Why does `lnk storage delete` delete everything in the buckets?
@@ -212,7 +242,7 @@ lowercase letters and digits, so the last `-` splits the form one way.
 
 ### How does a box back up an owner's folder?
 
-With a key that reaches only its owner's bucket: an IAM user or a
+With a key that reaches only its owner's bucket: an AWS user or a
 service account per bucket, made through your account when the folder
 arrives, and replaced or revoked when it leaves. A box holds no account
 of yours, so a box broken into reaches that one bucket, still encrypted

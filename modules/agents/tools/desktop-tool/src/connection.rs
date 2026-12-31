@@ -14,12 +14,11 @@ use crate::auth;
 use crate::limits::limits;
 
 /// A connection to the X server at `socket`, given `cookie` only once
-/// the kernel says who serves it (`SO_PEERCRED`): your user, and, when
-/// this tool started it (`started`), a process it started. Any other is
-/// refused before the cookie is sent: an X server another user started
-/// there, taking every client (`-ac`), would be handed it, and a root
-/// one (a machine's own Xorg at that number) would get the agent's
-/// screenshots and input. The Xvfb this tool starts runs as your user.
+/// the kernel says who serves it (`SO_PEERCRED`, [`trusted`]). Any other
+/// is refused before the cookie is sent: an X server another user
+/// started there, taking every client (`-ac`), would be handed it, and a
+/// root one (a machine's own Xorg at that number) would get the agent's
+/// screenshots and input.
 pub(crate) fn connect(
     socket: &Path,
     cookie: &[u8],
@@ -29,25 +28,7 @@ pub(crate) fn connect(
     let peer = peer(&stream).context("asking who serves the display")?;
     // SAFETY: geteuid has no preconditions.
     let me = unsafe { libc::geteuid() };
-    ensure!(
-        served_by(peer.uid, me),
-        "its X server is another user's (uid {}): the desktop's cookie goes only to yours",
-        peer.uid
-    );
-    if let Some(started) = started {
-        match peer.pid {
-            Some(pid) => ensure!(
-                descends(pid, started),
-                "its X server (process {pid}) isn't the one this tool started"
-            ),
-            // Linux names every peer it can see: one it can't is no
-            // process this tool started.
-            None => ensure!(
-                !cfg!(target_os = "linux"),
-                "its X server is in no process this tool can see, so not the one it started"
-            ),
-        }
-    }
+    trusted(&peer, me, started, descends)?;
     let (stream, _) = DefaultStream::from_unix_stream(stream)?;
     let stream = Timed {
         stream,
@@ -66,6 +47,48 @@ pub(crate) fn connect(
 /// `me`'s desktop: only `me`'s own, root's never, unless `me` is root.
 fn served_by(uid: u32, me: u32) -> bool {
     uid == me
+}
+
+/// Whether `peer`, serving the display, may be given user `me`'s cookie:
+/// one this tool started (`started`), by its process, whatever its user,
+/// since the sandbox may run it as an identity of its own (an ordinary
+/// box's worker); else only `me`'s own server. Linux names every peer's
+/// process; elsewhere, where none is named, only `me`'s server is taken.
+fn trusted(
+    peer: &Peer,
+    me: u32,
+    started: Option<u32>,
+    descends: impl Fn(u32, u32) -> bool,
+) -> Result<()> {
+    let Some(started) = started else {
+        ensure!(
+            served_by(peer.uid, me),
+            "its X server is another user's (uid {}): the desktop's cookie goes only to yours",
+            peer.uid
+        );
+        return Ok(());
+    };
+    match peer.pid {
+        Some(pid) => ensure!(
+            descends(pid, started),
+            "its X server (process {pid}, uid {}) isn't the one this tool started",
+            peer.uid
+        ),
+        None => {
+            // Linux names every peer it can see: one it can't is no
+            // process this tool started.
+            ensure!(
+                !cfg!(target_os = "linux"),
+                "its X server is in no process this tool can see, so not the one it started"
+            );
+            ensure!(
+                served_by(peer.uid, me),
+                "its X server is another user's (uid {}): the desktop's cookie goes only to yours",
+                peer.uid
+            );
+        }
+    }
+    Ok(())
 }
 
 /// Who is at the other end of a connected socket, as the kernel says:
@@ -118,8 +141,7 @@ fn peer(socket: &UnixStream) -> std::io::Result<Peer> {
 }
 
 /// Whether process `pid` is `ancestor` or started by it, through its
-/// parents; true where the system doesn't say (no `/proc`), since the
-/// user was checked already.
+/// parents; false where the system doesn't say.
 fn descends(pid: u32, ancestor: u32) -> bool {
     let mut at = pid;
     // A chain of parents no deeper than a sandbox's few.
@@ -128,7 +150,7 @@ fn descends(pid: u32, ancestor: u32) -> bool {
             return true;
         }
         let Ok(stat) = std::fs::read_to_string(format!("/proc/{at}/stat")) else {
-            return !Path::new("/proc/self/stat").exists();
+            return false;
         };
         // `pid (name) state ppid ...`: the name may hold anything but
         // ends at the last `)`.
@@ -237,6 +259,25 @@ mod tests {
         assert!(!served_by(0, 1000));
         assert!(!served_by(1001, 1000));
         assert!(served_by(0, 0));
+    }
+
+    /// The Xvfb this tool started takes the cookie whatever user the
+    /// sandbox runs it as: on an ordinary box its worker's, which the
+    /// tool once refused until the start timed out with nothing said (a desktop
+    /// on a Google Cloud box). A server it didn't
+    /// start takes it only as your user's.
+    #[test]
+    fn the_server_this_tool_started_is_trusted_by_its_process() {
+        let (me, worker, started, xvfb) = (1000, 60000, 40, 44);
+        let from = |pid, ancestor| pid == xvfb && ancestor == started;
+        let at = |uid, pid| Peer { uid, pid };
+        trusted(&at(worker, Some(xvfb)), me, Some(started), from).unwrap();
+        trusted(&at(me, Some(xvfb)), me, Some(started), from).unwrap();
+        let other = trusted(&at(worker, Some(45)), me, Some(started), from).unwrap_err();
+        assert!(other.to_string().contains("isn't the one"), "{other}");
+        assert!(trusted(&at(me, None), me, None, from).is_ok());
+        assert!(trusted(&at(worker, Some(xvfb)), me, None, from).is_err());
+        assert!(trusted(&at(0, Some(xvfb)), me, None, from).is_err());
     }
 
     /// A server at the display that isn't the one this tool started, nor

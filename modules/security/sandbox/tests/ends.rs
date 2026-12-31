@@ -15,13 +15,17 @@ use link_test_kit::{ChildGroup, TempDir, wait};
 
 /// Bubblewrap standing in: its first process forked, reported, left.
 const LEAVING: &str = r#"#!/usr/bin/python3
-import os, signal, sys, time
+import ctypes, os, signal, sys, time
 args = sys.argv[1:]
 report = int(args[args.index("--info-fd") + 1])
 ready, told = os.pipe()
 child = os.fork()
 if child == 0:
     os.setsid()
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(15, b"BUBBLEWRAP_NAME", 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "naming bubblewrap's first process")
+    assert open("/proc/self/comm").read().strip() == "BUBBLEWRAP_NAME"
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     os.close(report)
     os.close(ready)
@@ -61,16 +65,54 @@ impl Drop for Left {
     }
 }
 
+/// A process with the same name outside the cleanup wrapper's family:
+/// scanning procfs must never turn its name alone into a cleanup target.
+fn unrelated_bwrap(root: &std::path::Path) -> ChildGroup {
+    let ready = root.join("unrelated-ready");
+    let mut command = link_test_kit::env::command("python3", root);
+    command
+        .args([
+            "-I",
+            "-c",
+            r#"import ctypes,os,pathlib,sys
+libc=ctypes.CDLL(None,use_errno=True)
+if libc.prctl(15,sys.argv[1].encode(),0,0,0)!=0:
+    raise OSError(ctypes.get_errno(),'naming unrelated process')
+assert open('/proc/self/comm').read().strip()==sys.argv[1]
+pathlib.Path(sys.argv[2]).write_text('ready')
+os.read(0,1)
+"#,
+        ])
+        .arg(link_sandbox_contract::constants::BUBBLEWRAP)
+        .arg(&ready)
+        .stdin(std::process::Stdio::piped());
+    let child = ChildGroup::spawn_session(&mut command).unwrap();
+    wait::appears(
+        "the unrelated same-name process",
+        &ready,
+        Duration::from_secs(5),
+    );
+    child
+}
+
 #[test]
 fn what_bubblewrap_leaves_running_ends_with_its_stage() {
     if !link_test_kit::gate::program("python3", &["--version"]) {
         return;
     }
     let root = TempDir::new("ends");
+    let unrelated = unrelated_bwrap(&root);
     let (home, state) = (root.join("home"), root.join("state"));
     std::fs::create_dir_all(&home).unwrap();
     let bwrap = root.join("bwrap");
-    link_test_kit::write_program(&bwrap, LEAVING).unwrap();
+    link_test_kit::write_program(
+        &bwrap,
+        LEAVING.replace(
+            "BUBBLEWRAP_NAME",
+            link_sandbox_contract::constants::BUBBLEWRAP,
+        ),
+    )
+    .unwrap();
     let output = link_test_kit::env::command(env!("CARGO_BIN_EXE_lnk-sandbox"), &home)
         .arg("placeholders")
         .arg("--dir")
@@ -96,6 +138,10 @@ fn what_bubblewrap_leaves_running_ends_with_its_stage() {
         Duration::from_secs(10),
         || !alive(child),
     );
+    assert!(
+        unrelated.try_status().unwrap().is_none(),
+        "an unrelated same-name process was stopped"
+    );
 }
 
 /// Bubblewrap standing in, with a first process that ignores a stop, as a
@@ -105,13 +151,17 @@ fn what_bubblewrap_leaves_running_ends_with_its_stage() {
 /// user sees: the stage is never dumpable, so its descriptors in `/proc`
 /// are root's alone to read.
 const SETTING_UP: &str = r#"#!/usr/bin/python3
-import fcntl, os, signal, struct, sys, termios, time
+import ctypes, fcntl, os, signal, struct, sys, termios, time
 args = sys.argv[1:]
 report = int(args[args.index("--info-fd") + 1])
 ready, told = os.pipe()
 child = os.fork()
 if child == 0:
     os.setsid()
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(15, b"BUBBLEWRAP_NAME", 0, 0, 0) != 0:
+        raise OSError(ctypes.get_errno(), "naming bubblewrap's first process")
+    assert open("/proc/self/comm").read().strip() == "BUBBLEWRAP_NAME"
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
     os.close(report)
     os.close(ready)
@@ -148,10 +198,18 @@ fn a_stop_while_the_sandbox_sets_up_ends_it() {
         return;
     }
     let root = TempDir::new("setting-up");
+    let unrelated = unrelated_bwrap(&root);
     let (home, state) = (root.join("home"), root.join("state"));
     std::fs::create_dir_all(&home).unwrap();
     let bwrap = root.join("bwrap");
-    link_test_kit::write_program(&bwrap, SETTING_UP).unwrap();
+    link_test_kit::write_program(
+        &bwrap,
+        SETTING_UP.replace(
+            "BUBBLEWRAP_NAME",
+            link_sandbox_contract::constants::BUBBLEWRAP,
+        ),
+    )
+    .unwrap();
     let mut command = link_test_kit::env::command(env!("CARGO_BIN_EXE_lnk-sandbox"), &home);
     command
         .arg("placeholders")
@@ -182,5 +240,9 @@ fn a_stop_while_the_sandbox_sets_up_ends_it() {
         "its first process to end with it",
         Duration::from_secs(10),
         || !alive(child),
+    );
+    assert!(
+        unrelated.try_status().unwrap().is_none(),
+        "an unrelated same-name process was stopped"
     );
 }

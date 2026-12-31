@@ -1,10 +1,8 @@
 //! A harness set up and started for an agent, until it answers.
 
-use std::time::Duration;
-
 use link_agent::{
     adapter::{Adapter, Boxed},
-    bridge, bridges, moved, sandbox_file,
+    bridge, bridges, losses, moved, sandbox_file,
     service::{self, Job},
     settings::{self, Settings},
 };
@@ -16,13 +14,12 @@ use link_secretive::Secret;
 
 use crate::confine::{
     connection_programs, connection_rules, hand_grants, isolated, link_on, on_loopback, ports_free,
-    runs_here, sandbox_can_run, sealed_need_proxy, sleep_of, unwalled,
+    runs_here, sandbox_can_run, sealed_need_proxy, sleep_of, start_without, unwalled,
 };
 use crate::connecting::connection_module;
 use crate::model::model_ready;
 use crate::permissions::{YES, answer_needs, beyond_lines, no_sandbox_warning};
 use crate::services::{bridge_job, on_stop, unsandboxed_argv, watch_measures};
-use crate::status::{AgentState, fields, small_model_warning};
 use crate::{memory, run_file, scheduler, screens, shared, stops};
 
 /// Installs, configures and starts harness `name` in its home, then waits
@@ -67,70 +64,6 @@ pub(crate) async fn up_after(
     }
 }
 
-/// A harness whose service started, until it answers its health check:
-/// what's left of [`up`].
-pub(crate) struct Started {
-    adapter: Adapter,
-    health: link_agent::adapter::Step,
-    ports: Vec<u16>,
-    wait: Duration,
-    timed: link_agent::times::Starting,
-}
-
-impl Started {
-    /// Waits for it to answer, as [`up`] does: then the table `lnk agent
-    /// status` shows, and what's next.
-    fn answer(
-        self,
-        out: &mut Out,
-        settings: &Settings,
-        name: &str,
-        machine: Option<&str>,
-    ) -> Result<Done, Report> {
-        let agent = Name::new("agent", &settings.name);
-        let waiting = out.activity(phrase!("Waiting for {} to answer", &agent));
-        let answered = answers_within(&self.health, &self.ports, self.wait, |_| {});
-        drop(waiting);
-        if !answered {
-            return Err(
-                Report::error(sentence!("{} started but isn't answering yet.", &agent))
-                    .why(prose!("Its harness is {}.", Name::new("harness", name)))
-                    .next(cmd!("lnk agent log show"), "see why"),
-            );
-        }
-        self.timed.answered(settings);
-        // Its harness answers; whether its model takes the key shows at
-        // its first message, which a start doesn't send.
-        let state = fields(out, settings, machine, AgentState::Running)?;
-        out.block(state);
-        if let Some(small) = small_model_warning(settings) {
-            out.block(small);
-        }
-        let speaks = self.adapter.speaks(settings);
-        let on = settings
-            .connections()
-            .iter()
-            .any(|c| speaks.speaks(settings, c));
-        let done = Done::success(sentence!("{} is running.", &agent));
-        Ok(running_next(
-            done,
-            on,
-            crate::tools::has(settings, "run"),
-            crate::tools::has(settings, "mcp"),
-        ))
-    }
-
-    /// Waits for it to answer, saying nothing: whether it did. For
-    /// agents restarted together, each waited for at once.
-    pub(crate) fn answered(self, settings: &Settings) -> bool {
-        let answered = answers_within(&self.health, &self.ports, self.wait, |_| {});
-        if answered {
-            self.timed.answered(settings);
-        }
-        answered
-    }
-}
-
 /// Sets agent `settings` up on harness `name` and starts it: in the
 /// foreground, until it stops (none); else its service, started (what's
 /// left: [`Started`]).
@@ -146,30 +79,121 @@ pub(crate) async fn launch(
 /// [`launch`], disarming `stopped` as it starts the service: from there
 /// systemd is reloaded by the start, and the calendar is the running
 /// agent's, kept even if it then doesn't answer.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "starts the agent with the environment its spec builds"
-)]
 pub(crate) async fn launch_after(
     out: &mut Out,
     settings: &Settings,
     name: &str,
     foreground: bool,
-    stopped: Option<&mut StoppedUnlessStarted>,
+    mut stopped: Option<&mut StoppedUnlessStarted>,
 ) -> Result<Option<Started>, Report> {
+    tighten_own(settings, name)?;
+    let moved_out = crate::migrate::moved_out(&settings.name)?;
+    // Its environment, which a start that fails meanwhile leaves to this.
+    let _using = crate::environment::using_if_any(&settings.name)?;
+    // One start sets it up at a time, however long its harness installs.
+    let (alone, waited) = losses::start_alone(&settings.name)?;
+    let mut alone = Some(alone);
+    let mut again = waited;
+    loop {
+        // A stop or a delete meanwhile ends this start.
+        binding::wanted(settings)?;
+        // What it lost since its settings were read is never handed over:
+        // read again, however far its setup got.
+        let fresh;
+        let settings = match std::mem::take(&mut again) || settings.lost_since() {
+            false => settings,
+            true => {
+                fresh = settings.again()?;
+                &fresh
+            }
+        };
+        let its = stopped.as_deref_mut();
+        let set_up = set_up(out, settings, name, foreground, its, &mut alone).await;
+        // What fails once it moved out, or was stopped or deleted, fails
+        // for that; a move out stops it too, so it's asked first.
+        let set_up = match set_up {
+            Ok(set_up) => set_up,
+            Err(err) => {
+                let now = crate::migrate::moved_out(&settings.name)?;
+                if now.is_some() && now != moved_out {
+                    return Err(held::moved_out(&settings.name));
+                }
+                return Err(match binding::wanted(settings) {
+                    Ok(()) => err,
+                    Err(unwanted) => unwanted.why(Sentence::adopt(&err.headline.to_string())),
+                });
+            }
+        };
+        match set_up {
+            SetUp::Started(started) => return Ok(started.map(|started| *started)),
+            SetUp::Lost => out.block(Note(sentence!(
+                "{} lost something while it was set up, so it's set up again without it.",
+                Name::new("agent", &settings.name)
+            ))),
+        }
+    }
+}
+
+/// Sets aside what the harness of `boxed` set up in its sandbox, before
+/// anything of the agent's runs with none: stopped first, so nothing of it
+/// puts it back, and not for a question nobody is here to answer. The stop,
+/// if there was one, `armed` where it's the caller's to finish.
+pub(crate) fn leave_sandbox(
+    boxed: &Boxed,
+    armed: bool,
+) -> Result<Option<StoppedUnlessStarted>, Report> {
+    if !boxed.waits() {
+        return Ok(None);
+    }
+    if let Some(asks) = boxed.unanswered()? {
+        return Err(asks.refusal());
+    }
+    let mut stopped = StoppedUnlessStarted {
+        agent: boxed.agent.clone(),
+        armed,
+    };
+    guards::stop(&mut stopped)?;
+    boxed.set_aside()?;
+    Ok(Some(stopped))
+}
+
+/// How one setup of an agent ended.
+enum SetUp {
+    /// Started, or ran in the foreground until it stopped (none).
+    Started(Option<Box<Started>>),
+    /// The agent lost something since its settings were loaded, and
+    /// nothing was handed over ([`binding::turn`]).
+    Lost,
+}
+
+/// Sets the agent up and starts it, once ([`launch_after`]).
+#[expect(
+    clippy::disallowed_methods,
+    reason = "starts the agent with the environment its spec builds"
+)]
+async fn set_up(
+    out: &mut Out,
+    settings: &Settings,
+    name: &str,
+    foreground: bool,
+    stopped: Option<&mut StoppedUnlessStarted>,
+    alone: &mut Option<link_files::saved::Held>,
+) -> Result<SetUp, Report> {
     let agent = Name::new("agent", &settings.name);
     let harness = Name::new("harness", name);
     // A move of it from this computer that ended before it finished,
     // finished or taken back first: it may answer elsewhere now.
     if let Some(id) = settings.agent_id() {
-        crate::moving::journal::recover_before_start(out, id)?;
+        crate::moving::journal::recover_before_start(
+            out,
+            id,
+            crate::moving::journal::Ending::Start,
+        )?;
     }
-    // A start takes messages again: a pause for a move is over, and the
-    // move's hold on it here with it.
-    link_agent::bridge::unpause(&settings.name);
-    if let Some(id) = settings.agent_id() {
-        crate::moving::claim::end(id);
-    }
+    // Looked at again before it runs, below. A start takes messages
+    // again: a pause for a move is over, and the move's hold on it here
+    // with it.
+    let looked = held::look(settings)?;
     // Its teams, which every part of a start asks for, read once.
     let _teams = settings::RememberTeams::begin();
     // One place runs the agent at a time: two would answer the same bot.
@@ -203,6 +227,9 @@ pub(crate) async fn launch_after(
     if let Some(model) = &settings.model {
         model_ready(model)?;
     }
+    // One that moved out of Link: its own install's service off first.
+    crate::migrate::come_back(out, &settings.name)?;
+    let key = key::Asked::begin(settings);
     // Its URLs' secret new for this start: its proxy and its harness's
     // configuration are both made from it below, and a tool's address a
     // program read in an earlier start is refused from here on.
@@ -243,8 +270,8 @@ pub(crate) async fn launch_after(
     // The features its spec turns on that this harness doesn't honor.
     let resolved = settings.spec()?;
     let unhonored = contract.refused(&resolved);
-    if !unhonored.is_empty() {
-        return Err(unhonored::refusal(&agent, &harness, &resolved, &unhonored));
+    if let Some(said) = unhonored::warning(&agent, &harness, &resolved, &unhonored) {
+        out.block(said);
     }
     let refit;
     // Its block of ports as long as this harness takes: Link Harness
@@ -261,7 +288,7 @@ pub(crate) async fn launch_after(
         });
     let settings = match settings.port.is_none() || settings.block() != size || taken.is_some() {
         true => {
-            let mut fresh = Settings::load(&settings.name)?;
+            let mut fresh = settings.again()?;
             // One with no block here yet takes one as long as its harness's.
             if fresh.port.is_none() {
                 fresh.block = Some(size);
@@ -319,8 +346,9 @@ pub(crate) async fn launch_after(
         no_sandbox_warning(out, name, &boxed.dir);
     }
     if boxed.sandbox {
-        sandbox_can_run()?;
+        sandbox_can_run(start_without(&settings.name))?;
     }
+    let mut early = leave_sandbox(&boxed, stopped.is_none())?;
     adapter.install(
         &boxed,
         &needs,
@@ -345,6 +373,16 @@ pub(crate) async fn launch_after(
             }
         }
     }
+    for left in &boxed.teams.left_out {
+        out.block(
+            Report::warning(sentence!(
+                "Your agent starts without {}, a folder of team {} it's granted.",
+                link_format::Path::new(&left.folder),
+                Name::new("team", &left.team)
+            ))
+            .why(Sentence::adopt(left.why)),
+        );
+    }
     // A count past what Link is tested with: the spec's to say, but said.
     if let Ok(spec) = settings.spec() {
         for unusual in link_agent_spec::unusual(&spec.spec) {
@@ -353,7 +391,11 @@ pub(crate) async fn launch_after(
     }
     // Its scheduler, for a harness that reads who a message is from;
     // without it, the agent still runs.
-    if let Err(err) = scheduler::define(settings, contract.from) {
+    let served = scheduler::define(settings, contract.from);
+    if let Some(waiting) = scheduler::unrun(settings, contract.from, &served) {
+        out.block(waiting);
+    }
+    if let Err(err) = served {
         out.block(
             Report::warning(sentence!("Your agent's scheduler isn't served."))
                 .why(Sentence::adopt(&format!("{err:#}")))
@@ -373,15 +415,16 @@ pub(crate) async fn launch_after(
     // own gateway runs (a harness's own checks may need its database to itself).
     // systemd reloads once, when it starts again; or, should the start
     // fail before that, when this does.
-    service::stop_before_start(&settings.name)?;
+    let mut own = early.take().unwrap_or_else(|| StoppedUnlessStarted {
+        agent: settings.name.clone(),
+        armed: stopped.is_none(),
+    });
     let mut binding_lifetime = BindingUntilStarted {
         agent: settings.key(),
         armed: true,
     };
-    let mut own = StoppedUnlessStarted {
-        agent: settings.name.clone(),
-        armed: stopped.is_none(),
-    };
+    stop_first(&mut own, &mut binding_lifetime)?;
+    adapter.remove_earlier_installs(&boxed);
     // Link's own lines are the same for every harness; what a harness
     // prints comes under them (installing), or only when it fails.
     out.step(&mut steps, phrase!("Setting up {}", &harness));
@@ -394,6 +437,15 @@ pub(crate) async fn launch_after(
     if let Err(err) = run_file::define(settings, contract.folders, boxed.sandbox, contract.from) {
         out.block(
             Report::warning(sentence!("Your agent's run, file and code aren't served."))
+                .why(Sentence::adopt(&format!("{err:#}")))
+                .next(cmd!("lnk agent start"), "try again"),
+        );
+    }
+    // Its Notepad, when its spec adds it; without it, the agent still
+    // runs, keeping no notes.
+    if let Err(err) = crate::notepad::define(settings, contract.from) {
+        out.block(
+            Report::warning(sentence!("Your agent's Notepad isn't served."))
                 .why(Sentence::adopt(&format!("{err:#}")))
                 .next(cmd!("lnk agent start"), "try again"),
         );
@@ -412,11 +464,13 @@ pub(crate) async fn launch_after(
     // and it's handed the endpoint's key rather than their tokens.
     let mut handed = settings.for_harness(&connection_rules(settings)?)?;
     handed.actions = crate::action_routes::endpoints(settings)?;
-    hand_grants(&mut handed, settings, name, boxed.sandbox);
-    // The programs its `run` may start here, named to the harness.
-    if let Some(environment) = &mut handed.environment {
-        environment.commands = run_file::commands(settings);
-    }
+    hand_grants(
+        &mut handed,
+        settings,
+        name,
+        boxed.sandbox,
+        &adapter.connections(),
+    );
     let endpoint = adapter.endpoint(settings.port);
     let plan = match endpoint {
         Some(endpoint) => {
@@ -427,6 +481,8 @@ pub(crate) async fn launch_after(
             handed.endpoint_key = Some(key.duplicate());
             bridge::keep_out(&mut handed, &connections)?;
             Some(bridge::Plan {
+                // Said once its launch is known.
+                sleep: None,
                 endpoint,
                 key,
                 // Its endpoint proves it's the harness before the bridges
@@ -447,7 +503,7 @@ pub(crate) async fn launch_after(
                 // Its storage bridge, each collection's driver run outside
                 // its sandbox, for a harness keeping Link's collections.
                 storage: if contract.conversations {
-                    bridge::StoragePlan::of(settings, &boxed)?
+                    storing::plan(settings, &boxed)?
                 } else {
                     None
                 },
@@ -463,26 +519,6 @@ pub(crate) async fn launch_after(
         .as_ref()
         .and_then(|plan| plan.storage.as_ref())
         .map(bridge::StoragePlan::at);
-    // Each place's driver, installed as a module a feature needs is when
-    // it's missing (`lnk-file-store` comes with Link).
-    if let Some(storage) = plan.as_ref().and_then(|plan| plan.storage.as_ref()) {
-        let mut places: Vec<&str> = storage
-            .places
-            .0
-            .values()
-            .map(|p| p.place.as_str())
-            .collect();
-        places.sort_unstable();
-        places.dedup();
-        // Local file collections stay in the harness's declared layout.
-        places.retain(|place| *place != link_store_contract::storage::FILE);
-        for place in places {
-            link_core::modules::ensure(
-                link_store_contract::store::module_for(place),
-                &format!("keeping {}'s collections at {place}", settings.name),
-            )?;
-        }
-    }
     connection_programs(&adapter, &boxed, settings, &mut handed)?;
     // One of the owner's agents at a time configures and joins their
     // shared harness: held until it's joined, or the start fails.
@@ -534,10 +570,13 @@ pub(crate) async fn launch_after(
         }
     }
     let launch = adapter.command(&boxed)?;
+    if contract.conversations {
+        boxed.stores = storing::programs(out, settings)?;
+    }
     boxed.ports.extend(&launch.ports);
     settings::save_ports(&settings.name, name, &launch.ports)?;
     service::disable_foreign(&launch.services);
-    match &plan {
+    let bound = match &plan {
         Some(plan) => {
             if !plan.endpoint.is_empty() {
                 let port = link_harness_contract::harness::endpoint_port(&plan.endpoint)?;
@@ -559,43 +598,49 @@ pub(crate) async fn launch_after(
                 return Err(Report::error(sentence!("{} isn't started.", &agent))
                     .why(prose!("It has no ID yet, which its first save reserves.")));
             }
-            link_sandbox_binding::Keyring::here().bind(&settings.identity(), &plan.key)?;
+            link_sandbox_binding::Keyring::here().bind(&settings.identity(), &plan.key)?
         }
         None => {
             bridge::Plan::remove(&settings.name);
-            binding::bind_routes(&link_sandbox_binding::Keyring::here(), settings)?;
+            binding::bind_routes(&link_sandbox_binding::Keyring::here(), settings)?
         }
-    }
+    };
+    // Its turns are kept under that key: those of an earlier start are over.
+    link_interactions::turns::Turns::machine()?.forget(&settings.key())?;
     // A bridge for the connections Link carries, and for the scheduler's
-    // runner and the way in, connections or not, and for its webhooks.
-    let plan = plan.filter(|plan| {
+    // runner and the way in, connections or not, and for its webhooks. One
+    // that sleeps has one too, to wake it.
+    let run = settings.spec()?.spec.run.unwrap_or_default();
+    let sleeps = run.idle_after(contract.idle_after.as_deref());
+    let mut plan = plan.filter(|plan| {
         !plan.connections.is_empty()
             || (plan.from && scheduler::tool(settings).is_some())
             || (plan.from && plan.tools && !settings.webhooks.is_empty())
             || plan.storage.is_some()
+            || (sleeps.is_some() && !plan.endpoint.is_empty())
     });
 
+    settings.data_rule_kept()?;
+    // Said once a start, wherever it starts from: a wake says nothing.
+    let own_login = logins::warning(&adapter, &harness, &boxed.dir);
+    if let Some(warning) = &own_login {
+        out.block(warning.clone());
+    }
     let mut env = boxed.env();
     // The owner's way to the internet, decided here once: a service in
     // the background starts with nothing else, and every tool it starts
     // reads it. Link's own proxy, set below, is the harness's.
-    link_agent::adapter::service_network(&mut env);
+    link_agent::adapter::harness_network(&mut env, boxed.sandbox);
     env.extend(launch.env.clone());
-    let proxy = settings
-        .proxy_of(name)
-        .map(|upstream| link_sandbox_contract::net::owner_if_direct(&upstream));
-    if boxed.sandbox && proxy.is_none() && !settings.hosts_of(name).is_empty() {
+    let upstream = link_sandbox_contract::net::owner_if_direct(&settings.proxy_upstream());
+    // Behind its proxy, its only network; else its proxy beside it, with
+    // no sandbox or on the network as it is.
+    let behind = settings.behind_proxy(name);
+    if boxed.sandbox && !behind && !settings.hosts_of(name).is_empty() {
         out.block(Note(sentence!(
-            "The list of hosts of {} applies only behind its proxy, and {}.",
-            &harness,
-            match settings
-                .spec_of(name, link_agent_contract::agent_sandbox::Route::Direct)
-                .internet
-                .is_some()
-            {
-                true => "on the network as it is it runs without one",
-                false => "without the internet it reaches none",
-            }
+            "The list of hosts of {} applies only behind its proxy, and on the network as it \
+             is its proxy is beside it.",
+            &harness
         )));
     }
     // A model that searches the web by nature reaches past a list of
@@ -608,7 +653,7 @@ pub(crate) async fn launch_after(
             .is_some_and(|m| link_model_contract::route::searches_by_nature(&model.provider, m))
     });
     if let Some(model) =
-        searching.filter(|_| proxy.is_some() && !settings.hosts_of(name).is_empty())
+        searching.filter(|_| (!boxed.sandbox || behind) && !settings.hosts_of(name).is_empty())
     {
         let model = Name::new("model", model.name.as_deref().unwrap_or_default());
         out.block(Note(match settings.wired_model()? {
@@ -631,58 +676,55 @@ pub(crate) async fn launch_after(
     // the bridge's messages.
     ports_free(
         name,
-        &on_loopback(
-            &launch,
-            proxy.is_some() && boxed.sandbox,
-            cfg!(target_os = "macos"),
-        ),
+        &on_loopback(&launch, behind, cfg!(target_os = "macos")),
     )?;
     let mut sharing = None;
-    let shares = proxy.is_some() && shared::sharing(&contract, &boxed, true);
-    // Stopped when idle, where this machine's one bridge can wake it: the
-    // bridge serves its endpoint's port, in its proxy's place.
+    let shares = behind && shared::sharing(&contract, &boxed, true);
+    // Stopped when idle, where a bridge can wake it: the bridge serves its
+    // endpoint's port, in its proxy's place.
     let sleep = sleep_of(
         settings,
-        plan.as_ref(),
+        plan.as_ref().zip(sleeps),
         &adapter.connections(),
-        proxy.is_some(),
+        behind,
         &boxed,
         foreground,
         shares,
     )?;
+    // Its own bridge reads it in its plan, this machine's one in its
+    // record there.
+    if let (Some(plan), false) = (&mut plan, bridges::sharing()?) {
+        plan.sleep = sleep.clone();
+        plan.save(&settings.name)?;
+    }
     let front = sleep
         .as_ref()
         .filter(|sleep| !sleep.handoff)
         .map(|sleep| sleep.port);
-    let mut argv = match &proxy {
-        None => {
-            sealed_need_proxy(settings, "it runs without its proxy here")?;
-            boxed.wrap(
-                &launch.argv,
-                &boxed.profile,
-                &launch.write,
-                &launch.read,
-                true,
-                &[],
-            )?
-        }
-        // No sandbox: its proxy beside it, which it may ignore.
-        Some(upstream) if !boxed.sandbox => {
-            unwalled(&boxed, settings, &launch, upstream, &mut env)?
+    // The kill switch stops it, in this terminal or in the background:
+    // said beside its wrap, and before anything of it runs.
+    let stops = settings.name.clone();
+    let stops = std::thread::spawn(move || on_stop(&stops, true));
+    let mut argv = match behind {
+        // Its proxy beside it: with no sandbox, which it may ignore; on the
+        // network as it is, in its sandbox, which reaches the proxy's port.
+        false => {
+            boxed.ports.insert(settings.proxy_port());
+            unwalled(&boxed, settings, &launch, &upstream, &mut env)?
         }
         // Its owner's one harness here serves it: its service runs its
         // proxy alone.
-        Some(upstream) if shares => {
+        true if shares => {
             sealed_need_proxy(
                 settings,
                 "its harness is shared with your other agents here",
             )?;
             let (argv, confinement) =
-                isolated(&boxed, settings, &launch, upstream, &mut env, true, front)?;
+                isolated(&boxed, settings, &launch, &upstream, &mut env, true, front)?;
             sharing = Some(confinement);
             argv
         }
-        Some(upstream) => isolated(&boxed, settings, &launch, upstream, &mut env, false, front)?.0,
+        true => isolated(&boxed, settings, &launch, &upstream, &mut env, false, front)?.0,
     };
     if cfg!(target_os = "macos") && settings.awake {
         // No idle sleep while the harness runs, so it keeps answering like
@@ -691,11 +733,28 @@ pub(crate) async fn launch_after(
         argv.splice(0..0, ["/usr/bin/caffeinate".to_string(), "-i".into()]);
     }
 
-    // The kill switch stops it, in this terminal or in the background.
-    on_stop(&settings.name, true);
+    if let Err(panicked) = stops.join() {
+        std::panic::resume_unwind(panicked);
+    }
     if foreground {
+        let held = looked.hold(out)?;
+        let Some(turn) = binding::turn(settings, &bound)? else {
+            return Ok(SetUp::Lost);
+        };
         service::stop(&settings.name)?;
-        let _running = service::foreground_lock(&settings.name)?;
+        let running = service::foreground_lock(&settings.name)?;
+        // What it runs, for a stop passed on, and for one after this start
+        // was killed.
+        let runs = running.try_clone().within("holding its lock")?;
+        let children = move |child: Option<u32>| {
+            service::foreground_child(&runs, child);
+            #[cfg(unix)]
+            stops::pass_to(child);
+        };
+        turn.started();
+        drop(held);
+        // Another start says it runs in this terminal, and waits for none.
+        drop(alone.take());
         // A plain SIGTERM or SIGHUP stops it as Ctrl-C does: passed on,
         // and waited for, so nothing it started keeps the agent's ports.
         // Caught from the moment this terminal holds the agent, before
@@ -718,7 +777,7 @@ pub(crate) async fn launch_after(
                         bridges::watch();
                         None
                     }
-                    false => Some(bridge::carry(&agent, &plan, runner, true)),
+                    false => Some(bridge::own(&agent, &plan, runner, holding::to_wake)?),
                 }
             }
             None => None,
@@ -733,17 +792,22 @@ pub(crate) async fn launch_after(
             phrase!("Running {} here. Ctrl-C stops it", &harness),
         );
         out.hand_over();
+        link_format::daemon::keeps_running();
         // Timed as a service's start is, until its health check answers,
         // beside it: nothing here waits for that.
-        let health = adapter.health(&boxed)?;
         let (ports, wait) = (launch.ports.clone(), start_wait(&launch));
         let timed = link_agent::times::Starting::begin(settings);
         let agent = settings.name.clone();
         std::thread::spawn(move || {
-            if answers_within(&health, &ports, wait, |_| {})
+            let health = match adapter.health(&boxed) {
+                Ok(health) => health,
+                Err(err) => return link_format::aside_failed("check its health", &err),
+            };
+            if answers_within(|| health.succeeds(), &ports, wait)
                 && let Ok(agent) = Settings::load(&agent)
             {
                 timed.answered(&agent);
+                key::aside(key);
             }
         });
         // Shown here, and in its log, as a service's is.
@@ -751,19 +815,14 @@ pub(crate) async fn launch_after(
             file: service::open_log(&settings.log_path(name))?,
             agent: settings.agent_id().map(str::to_string),
         };
+        link_agent::unstarted::forget(&settings.name);
         let status = match sleep.as_ref().map(|sleep| &sleep.job) {
             // Stopped and started again as the bridge says; a stop while
             // it's asleep ends it.
             Some(link_agent::idle::Job::Terminal(control)) => {
                 link_format::daemon::logs();
                 link_agent::idle::run_in_terminal(
-                    &argv,
-                    &env,
-                    &files,
-                    &log,
-                    control,
-                    stops::pass_to,
-                    stopped,
+                    &argv, &env, &files, &log, control, children, stopped,
                 )
             }
             // Ended with this start, however it ends: killed outright, it
@@ -771,51 +830,57 @@ pub(crate) async fn launch_after(
             // agent's ports.
             _ => service::spawn_logged(
                 link_secretive::process::ends_with_parent(
-                    std::process::Command::new(&argv[0])
-                        .args(&argv[1..])
-                        .env_clear()
-                        .envs(&env)
-                        .current_dir(&files),
+                    link_secretive::process::persons_umask(
+                        std::process::Command::new(&argv[0])
+                            .args(&argv[1..])
+                            .env_clear()
+                            .envs(&env)
+                            .current_dir(&files),
+                    ),
                     libc::SIGTERM,
                 ),
                 &log,
             )
             .and_then(|mut child| {
-                #[cfg(unix)]
-                stops::pass_to(Some(child.id()));
+                children(Some(child.id()));
                 child.wait()
             })
             .map_err(anyhow::Error::from),
         };
         // Its last lines shown and logged before this ends.
         service::copied(std::time::Duration::from_secs(1));
-        if let Some(carrying) = &carrying {
+        if let Some((carrying, door)) = carrying {
+            if let Some(door) = door {
+                door.close();
+            }
             carrying.stop();
         }
         // Stopped, as `lnk agent stop` stops one in the background: the
         // calendar no longer wakes its scheduler.
         service::remove_calendar(&settings.name);
-        // What its proxy was given goes with it.
-        crate::confine::forget_routes(settings);
+        // What it was given goes with it, its background commands too.
+        crate::stopping::take_back(settings);
+        losses::stopped(&settings.name);
         let status = status.within(format!("running {}", argv[0]))?;
         bridges::leave(&settings.name);
         // Its owner's harness serves the rest without it.
         if sharing.is_some() {
-            let _ = std::fs::remove_file(settings::shared_record_of(
-                &settings.owner()?,
+            service::leave_shared(
+                &settings::shared_harness_of(&settings.owner()?),
                 &settings.key(),
-            ));
+                None,
+            );
         }
         #[cfg(unix)]
         if stopped.load(std::sync::atomic::Ordering::Relaxed) {
-            return Ok(None);
+            return Ok(SetUp::Started(None));
         }
         if !status.success() {
             return Err(Report::error(sentence!("{} stopped.", &harness))
                 .why(prose!("It ended with {}.", status.to_string()))
                 .next(cmd!("lnk agent log show"), "see why"));
         }
-        return Ok(None);
+        return Ok(SetUp::Started(None));
     }
 
     if !boxed.sandbox {
@@ -829,7 +894,13 @@ pub(crate) async fn launch_after(
         Some(_) if !shared_bridge => Some(bridge_job(&settings.name)?),
         _ => None,
     };
+    let held = looked.hold(out)?;
     let timed = link_agent::times::Starting::begin(settings);
+    // Held until its service runs, so what's taken from it meanwhile
+    // waits, and then finds it running.
+    let Some(turn) = binding::turn(settings, &bound)? else {
+        return Ok(SetUp::Lost);
+    };
     own.armed = false;
     if let Some(stopped) = stopped {
         stopped.armed = false;
@@ -844,6 +915,14 @@ pub(crate) async fn launch_after(
         },
         bridge.as_ref(),
     )?;
+    turn.started();
+    drop(held);
+    if let Some(warning) = &own_login {
+        link_format::Reported::reported(
+            logins::logged(settings, name, warning),
+            "log what its harness sends past your data rule",
+        );
+    }
     if let Some(confinement) = &sharing {
         shared::join(settings, &boxed, &launch, confinement, &env, false)?;
     }
@@ -861,7 +940,7 @@ pub(crate) async fn launch_after(
              this terminal.",
             cmd!("lnk agent start --foreground")
         )));
-        return Ok(None);
+        return Ok(SetUp::Started(None));
     }
     out.step(&mut steps, phrase!("Starting {}", &harness));
     // Its health check, wrapped once.
@@ -870,40 +949,36 @@ pub(crate) async fn launch_after(
     // A real background service now owns this start. A foreground exit,
     // failed start or services-off return leaves the guard armed.
     binding_lifetime.armed = false;
-    Ok(Some(Started {
+    Ok(SetUp::Started(Some(Box::new(Started {
         adapter,
         health,
         ports: launch.ports,
         wait,
         timed,
-    }))
+        key,
+    }))))
 }
 
 mod answers;
 mod binding;
+mod calendar;
+use calendar::wake_by_calendar;
 mod guards;
+pub(crate) mod held;
+pub(crate) mod holding;
+pub(crate) mod key;
+mod tightening;
+use tightening::tighten_own;
+mod logins;
 mod next;
-mod unhonored;
+mod started;
+mod storing;
+pub(crate) mod unhonored;
 pub(crate) use answers::answers_within;
 use answers::start_wait;
-use guards::BindingUntilStarted;
 pub(crate) use guards::StoppedUnlessStarted;
-use next::running_next;
-
-/// Has the calendar wake the agent's scheduler when its spec says `cron`
-/// ([`scheduler::calendar`]), in this terminal or in the background;
-/// what fails is said, and the start goes on.
-fn wake_by_calendar(out: &mut Out, settings: &Settings) {
-    if let Err(err) = scheduler::calendar(settings) {
-        out.block(
-            Report::warning(sentence!(
-                "Your agent's scheduler isn't woken by the calendar."
-            ))
-            .why(Sentence::adopt(&format!("{err:#}")))
-            .next(cmd!("lnk agent start"), "try again"),
-        );
-    }
-}
+use guards::{BindingUntilStarted, stop_first};
+pub(crate) use started::Started;
 
 /// What a harness that couldn't configure itself says: its own program
 /// failing (OpenClaw exiting 2) is the harness's, refused as such, never a
@@ -914,61 +989,4 @@ fn configure_failed(harness: &Name, err: &anyhow::Error) -> Report {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A harness's configure failing is refused as its own, without the
-    /// line asking to report a fault of Link's.
-    #[test]
-    fn a_failed_configure_is_the_harnesss() {
-        let err = anyhow::anyhow!("configuring openclaw failed (exit status: 2)");
-        let report = configure_failed(&Name::new("harness", "openclaw"), &err);
-        assert!(!report.is_bug());
-        assert!(report.headline.to_string().contains("openclaw"));
-    }
-
-    /// One running in a terminal is refused before anything is set up
-    /// again: what it reaches its model with stays what it was given.
-    #[test]
-    fn a_start_refuses_one_in_a_terminal_before_setting_up() {
-        let _config = crate::tests::own_config();
-        let mut settings = Settings::default();
-        settings.name = "in-terminal".into();
-        let _running = service::foreground_lock(&settings.name).unwrap();
-        let (mut out, _) = Out::capture(false, &["lnk-agent", "start"]);
-        let refused = tokio::runtime::Runtime::new()
-            .unwrap()
-            .block_on(launch_after(
-                &mut out,
-                &settings,
-                "absent-harness",
-                false,
-                None,
-            ));
-        let refused = refused.err().expect("it started");
-        let err = refused.headline.to_string();
-        assert!(err.contains("runs in a terminal"), "{err}");
-        let actions: toml::Value = crate::navigation::navigation();
-        for action in [
-            "agent start",
-            "agent create",
-            "agent restart",
-            "agent harness set",
-        ] {
-            let fail: Vec<String> = actions[action]["fail"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_str().unwrap().to_owned())
-                .collect();
-            let typed = link_format::Command::fill(&format!("lnk {action}"), vec![]);
-            for next in &refused.next.0 {
-                assert!(
-                    link_format::nexts::declares(&fail, &next.command, &typed),
-                    "{action} must declare its foreground refusal hint: {}",
-                    next.command.text()
-                );
-            }
-        }
-    }
-}
+mod tests;

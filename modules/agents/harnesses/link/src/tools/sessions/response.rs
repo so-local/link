@@ -19,9 +19,9 @@ impl std::fmt::Display for Refused {
 
 impl std::error::Error for Refused {}
 
-pub(super) fn checked(answer: Value, wanted: &Value) -> anyhow::Result<Value> {
+pub(super) fn checked(mut answer: Value, wanted: &Value) -> anyhow::Result<Value> {
     let object = answer
-        .as_object()
+        .as_object_mut()
         .ok_or_else(|| anyhow::anyhow!("a tool response isn't an object"))?;
     anyhow::ensure!(
         object.get("jsonrpc").and_then(Value::as_str) == Some("2.0"),
@@ -31,9 +31,10 @@ pub(super) fn checked(answer: Value, wanted: &Value) -> anyhow::Result<Value> {
         object.get("id") == Some(wanted),
         "a tool response has the wrong request ID"
     );
-    match (object.get("result"), object.get("error")) {
-        (Some(result), None) => Ok(result.clone()),
-        (None, Some(error)) => Err(serde_json::from_value::<Refused>(error.clone())?.into()),
+    // Taken, never copied: an answer can hold megabytes.
+    match (object.remove("result"), object.remove("error")) {
+        (Some(result), None) => Ok(result),
+        (None, Some(error)) => Err(serde_json::from_value::<Refused>(error)?.into()),
         _ => anyhow::bail!("a tool response must have exactly one result or error"),
     }
 }
@@ -41,6 +42,15 @@ pub(super) fn checked(answer: Value, wanted: &Value) -> anyhow::Result<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A result is taken out of its response, not copied.
+    #[test]
+    fn a_result_is_taken_and_not_copied() {
+        let answer = json!({"jsonrpc":"2.0","id":7,"result":{"text":"x".repeat(1 << 20)}});
+        let came = answer["result"]["text"].as_str().unwrap().as_ptr();
+        let result = checked(answer, &json!(7)).unwrap();
+        assert_eq!(result["text"].as_str().unwrap().as_ptr(), came);
+    }
 
     #[test]
     fn a_response_matches_its_id_and_has_exactly_one_result_or_error() {

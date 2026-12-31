@@ -1,5 +1,5 @@
 //! The scheduler as a tool: an MCP server over stdio offering `task`,
-//! `schedule`, `message` (to a retained child), `list`, `read`,
+//! `schedule`, `message` (to a subagent), `list`, `read`,
 //! `cancel`, `schedules` and `unschedule`, and `send` for an agent on a
 //! team, each as its declarations say (`actions.toml`). Each call writes the store; the runner fires
 //! what falls due. On a
@@ -18,19 +18,29 @@
 //! It says the standing of the message the conversation is answering
 //! (`link.local/standing`), which every job keeps, so a schedule or a
 //! subagent never fires as more than the conversation that made it.
-//! A schedule call that names no conversation is made in the agent's
-//! main chat, `link:main`.
+//! It says the number of the turn it's made in and its own name
+//! (`link.local/number`, `link.local/call`), which every job keeps, so
+//! what the owner stopped never starts one ([`crate::holding`]).
+//! A schedule call that names no conversation is refused, as every call
+//! that needs one is: an agent has no chat of its own to fall back on.
 
 use std::io::{BufRead, Write};
 
 use anyhow::{Context, bail, ensure};
-use link_connection_contract::{AnswerTo, access::Standing};
+use link_connection_contract::{
+    AnswerTo,
+    access::{CALL_META, OWNER_CALL, Standing},
+};
+use link_interactions::stops::Number;
 use serde_json::{Value, json};
 
-use crate::constants::{COMMAND_LINE, HERE, LIST_CALL, NOWHERE, SCHEDULES_CALL};
+use crate::constants::{
+    CALL_MAX, COMMAND_LINE, ELSEWHERE_CHATS_MAX, HERE, LIST_CALL, NOWHERE, SCHEDULES_CALL,
+};
 use crate::limits::limits;
 use crate::{
     Address, Caps, Job, Kind, Peers, Store, Teams, cron::Cron, local_offset, now, offset_text,
+    zone_name,
 };
 
 mod children;
@@ -49,6 +59,7 @@ const VERSIONS: &[&str] = &["2025-06-18", "2025-03-26", "2024-11-05"];
 /// The tool: the store it writes, the caps it keeps to, the agent's
 /// teams, and on the address driver, where it tells the machine when the
 /// jobs are next due.
+#[derive(Clone)]
 pub struct Tool {
     pub store: Store,
     pub caps: Caps,
@@ -88,7 +99,7 @@ impl Tool {
 /// among them, never waits behind it.
 pub fn serve(tool: &Tool, input: impl BufRead, output: impl Write + Send) -> anyhow::Result<()> {
     let output = std::sync::Mutex::new(output);
-    let say = |reply: Value| -> anyhow::Result<()> {
+    let say = |reply: &Value| -> anyhow::Result<()> {
         let mut output = output
             .lock()
             .map_err(|_| anyhow::anyhow!("another call's answer failed as it was written"))?;
@@ -105,12 +116,18 @@ pub fn serve(tool: &Tool, input: impl BufRead, output: impl Write + Send) -> any
             if waits(&line) {
                 let say = &say;
                 beside.spawn(move || {
-                    if let Some(reply) = answer(tool, &line) {
-                        let _ = say(reply);
+                    if let Some(reply) = answer(tool, &line)
+                        && let Err(err) = say(&reply)
+                    {
+                        crate::warn_why(
+                            link_format::sentence!("The harness that sent a message is gone."),
+                            &err,
+                        );
+                        sending::unheard(tool, &reply);
                     }
                 });
             } else if let Some(reply) = answer(tool, &line) {
-                say(reply)?;
+                say(&reply)?;
             }
         }
         Ok(())
@@ -145,22 +162,6 @@ pub fn answer(tool: &Tool, line: &str) -> Option<Value> {
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "link-scheduler", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": format!(
-                        "{} Your time zone is {}: a schedule's cron fires on that clock, unless its 'zone' names another.",
-                        match tool.teams.teammates.is_empty() {
-                            true => "Start subagents for work that can run beside you, and \
-                                schedule messages to yourself for later. A subagent's answer, \
-                                and a schedule's, come to you as messages from them, never from \
-                                your owner.",
-                            false => "Start subagents for work that can run beside you, schedule \
-                                messages to yourself for later, and send your teammates \
-                                messages. A teammate's answer comes back in its send's call, \
-                                so you answer with it in the same turn. A subagent's answer, \
-                                a schedule's and a teammate's later than its call waits \
-                                come to you as messages from them, never from your owner.",
-                        },
-                        crate::zone_said(now())
-                    ),
                 }),
             )
         }
@@ -185,25 +186,30 @@ pub fn answer(tool: &Tool, line: &str) -> Option<Value> {
                     json!({"content": [{"type": "text", "text": refused.to_string()}], "isError": true}),
                 ));
             }
-            let called = call(tool, name, &arguments, &meta).map(|mut value| {
-                // Kept, but the machine not told: a success that says so,
-                // never an error, which would invite making it again.
-                let reads = link_scheduler_tool_contract::reads()
-                    .is_ok_and(|reads| reads.iter().any(|read| read == name));
-                if let (Some(address), false) = (&tool.address, reads)
-                    && let Err(err) = address.post(&tool.store)
-                    && let Some(said) = value.as_object_mut()
-                {
-                    said.insert(
-                        "warning".into(),
-                        json!(format!(
-                            "Done, but the machine wasn't told when the jobs are next due, so \
+            let mut called = call(tool, name, &arguments, &meta);
+            // Kept, but the machine not told: a success that says so,
+            // never an error, which would invite making it again.
+            let reads = link_scheduler_tool_contract::reads()
+                .is_ok_and(|reads| reads.iter().any(|read| read == name));
+            if let Some(address) = &tool.address
+                && !reads
+                && let Ok(value) = &mut called
+                && let Err(err) = address.post(&tool.store)
+            {
+                let warning = format!(
+                    "Done, but the machine wasn't told when the jobs are next due, so \
                              it may not wake for them: {err:#}. Don't make it again."
-                        )),
-                    );
+                );
+                match value.as_object_mut() {
+                    Some(said) => {
+                        said.insert("warning".into(), json!(warning));
+                    }
+                    None => crate::warn_why(
+                        link_format::sentence!("The machine wasn't told when the jobs are due."),
+                        &err,
+                    ),
                 }
-                value
-            });
+            }
             match called {
                 Ok(value) => result(
                     id,
@@ -224,7 +230,12 @@ pub fn answer(tool: &Tool, line: &str) -> Option<Value> {
 /// Where a call was made: its conversation, and how many messages led
 /// to it.
 struct Made {
-    meta: Value,
+    /// The number of the turn it was made in: none said, the lowest.
+    number: Number,
+    /// The call's own name, from a harness that logs its calls.
+    call: Option<String>,
+    /// Whether that turn names no sender, as the owner's own doesn't.
+    from_owner: bool,
     thread: Option<String>,
     hops: u32,
     /// The conversation's tools, from a harness that keeps them: none
@@ -238,8 +249,16 @@ struct Made {
     standing: Option<link_connection_contract::access::Standing>,
 }
 
-fn made(meta: &Value, floor: link_connection_contract::access::Standing) -> Made {
-    Made {
+fn made(meta: &Value, floor: Standing) -> anyhow::Result<Made> {
+    Ok(Made {
+        number: link_connection_contract::number_of(meta)?,
+        // The owner's own command is in no log a harness could look in.
+        call: meta[CALL_META]
+            .as_str()
+            .filter(|call| !call.starts_with(OWNER_CALL))
+            .filter(|call| (1..=CALL_MAX).contains(&call.len()))
+            .map(str::to_string),
+        from_owner: meta["link.local/from"].is_null(),
         standing: match meta.get("link.local/standing") {
             None | Some(Value::Null) => Some(floor),
             Some(claim) => {
@@ -248,7 +267,6 @@ fn made(meta: &Value, floor: link_connection_contract::access::Standing) -> Made
                     .map(|claim| claim.at_most(floor))
             }
         },
-        meta: meta.clone(),
         thread: meta["link.local/thread"]
             .as_str()
             .filter(|t| plain_thread(t))
@@ -273,7 +291,7 @@ fn made(meta: &Value, floor: link_connection_contract::access::Standing) -> Made
             .as_str()
             .filter(|m| link_connection_contract::is_model_name(m))
             .map(str::to_string),
-    }
+    })
 }
 
 /// A conversation's name as Link Harness takes one: letters, digits,
@@ -288,15 +306,7 @@ fn plain_thread(thread: &str) -> bool {
 }
 
 fn call(tool: &Tool, name: &str, arguments: &Value, meta: &Value) -> anyhow::Result<Value> {
-    let mut made = made(meta, tool.floor);
-    // A schedule call that names no conversation, from a harness that
-    // can't or the owner's terminal, is made in the agent's main chat:
-    // its schedules fire there, and are listed and deleted there.
-    if made.thread.is_none() && matches!(name, "schedule" | "schedules" | "unschedule") {
-        made.thread = Some(link_connection_contract::link_thread(
-            link_connection_contract::LINK_MAIN,
-        )?);
-    }
+    let made = made(meta, tool.floor)?;
     let text = |key: &str| arguments.get(key).and_then(Value::as_str);
     if name == link_scheduler_tool_contract::compaction::compaction().call {
         return compacting::keep(tool, &made, arguments, now());
@@ -325,12 +335,24 @@ fn call(tool: &Tool, name: &str, arguments: &Value, meta: &Value) -> anyhow::Res
                 .iter()
                 .take(limits().list_max)
                 .map(|job| {
+                    let (cron, zone) = match job.kind {
+                        Kind::Schedule => {
+                            let (cron, zone) = job.fires();
+                            (Some(cron), zone)
+                        }
+                        _ => (job.cron.clone(), job.zone.as_deref()),
+                    };
                     let mut listed = json!({"id": job.id, "kind": job.kind,
                         "thread": job.thread,
                         "text": listed_text(&job.text),
-                        "next": link_time_in(job.due, job.zone.as_deref()), "cron": job.cron});
-                    if let Some(zone) = &job.zone {
+                        "next": link_time_in(job.due, zone), "cron": cron});
+                    if job.untimed {
+                        listed["next"] = json!("unknown: this machine doesn't have its time zone");
+                    }
+                    if let Some(zone) = zone {
                         listed["zone"] = json!(zone);
+                    } else if job.kind == Kind::Schedule {
+                        listed["zone"] = json!(zone_name());
                     }
                     if !job.after.is_empty() {
                         listed["after"] = json!(job.after);
@@ -344,18 +366,17 @@ fn call(tool: &Tool, name: &str, arguments: &Value, meta: &Value) -> anyhow::Res
                             crate::How::Done { .. } => json!("done"),
                             crate::How::Failed { why } => json!({"failed": why}),
                             crate::How::Cancelled { why } => json!({"cancelled": why}),
+                            crate::How::Stopped { why } => json!({"stopped": why}),
                         };
                     }
                     listed
                 })
                 .collect();
             let mut listed = json!({"jobs": jobs});
-            if let (false, Some(store), Some(token)) = (
-                schedules,
-                &tool.store.interactions,
-                meta["link.local/work"].as_str(),
-            ) {
-                listed["children"] = serde_json::to_value(store.retained_children(token)?)?;
+            if meta["link.local/all"] != true
+                && let Some(said) = elsewhere(&tool.store, &made)
+            {
+                listed["elsewhere"] = json!(said);
             }
             if mine.len() > limits().list_max {
                 // How many more there are, not shown.
@@ -392,14 +413,19 @@ fn call(tool: &Tool, name: &str, arguments: &Value, meta: &Value) -> anyhow::Res
             }
         }
         "task" | "schedule" | "send" | "message" => {
+            ensure!(
+                made.hops != link_connection_contract::access::NO_TURN_HOPS,
+                "Not sent: this call is from no conversation you're answering, so nothing says \
+                 who asked for it. Call again while you answer a message: {}.",
+                link_connection_contract::access::NO_TURN_NEXT
+            );
             let hops = made.hops.saturating_add(1);
             ensure!(
                 hops <= tool.caps.hops,
                 "Not sent: {hops} agents' messages in a chain since a person last spoke, past \
-                 the cap of {} ([tool.scheduler] hops). Tell your owner what you have so far \
-                 and that the chain stopped at its cap: their next message starts a new chain, \
-                 and a higher [tool.scheduler] hops in your specification lets a longer one \
-                 through.",
+                 the cap of {} ([tool.scheduler] hops). Your owner's next message starts a new \
+                 chain, and a higher [tool.scheduler] hops in your specification lets a longer \
+                 one through.",
                 tool.caps.hops
             );
             // A subagent's work is outside the day's budget ([`Kind::counts`]).
@@ -415,26 +441,25 @@ fn call(tool: &Tool, name: &str, arguments: &Value, meta: &Value) -> anyhow::Res
                 limits().jobs_max
             );
             // A subagent cancelled, or failed, starts nothing more.
-            if let Some(coordinator) = making::coordinator(&made) {
-                ensure!(
-                    tool.store.at_work(&coordinator),
-                    "Not sent: this subagent was cancelled or ended. Answer from what you have."
-                );
-            }
+            ensure!(
+                making::at_work(&tool.store, &made),
+                "Not sent: this subagent or schedule was cancelled or ended. Answer from what \
+                 you have."
+            );
             if name == "send" {
                 return send(tool, &made, arguments, hops);
             }
             let id = link_id::candidate()?;
-            let job = match name {
+            let mut job = match name {
                 "task" => task(tool, &made, arguments, &id, hops)?,
                 "message" => children::message(tool, &made, arguments, &id, hops)?,
                 _ => schedule(tool, &made, arguments, &id, hops)?,
             };
-            let disposition = crate::interactions::prepare(&tool.store, &job, meta)?;
+            job.origin = making::origin(&tool.store, &made);
+            crate::holding::ensure_not_over(&tool.store, &job)?;
             tool.store.put(&job)?;
             let mut made = json!({"id": job.id, "kind": job.kind, "thread": job.thread,
-                "next": link_time_in(job.due, job.zone.as_deref()), "cron": job.cron,
-                "delegation": disposition});
+                "next": link_time_in(job.due, job.zone.as_deref()), "cron": job.cron});
             if let Some(zone) = &job.zone {
                 made["zone"] = json!(zone);
             }
@@ -454,6 +479,39 @@ fn every(store: &Store) -> Vec<Job> {
         .chain(store.ended_jobs())
         .filter(|job| job.kind.is_models())
         .collect()
+}
+
+/// What a chat's own list didn't look in, and the command that does: for
+/// the owner, the other chats that have schedules it doesn't list; for anyone
+/// else, the same words whether or not there are any.
+fn elsewhere(store: &Store, made: &Made) -> Option<String> {
+    const COMMAND: &str = "lnk agent cron list shows every chat's schedules";
+    if made.standing != Some(Standing::Owner) {
+        return Some(format!(
+            "Only this chat's are listed. Other chats weren't looked in: on your owner's \
+             computer, {COMMAND}."
+        ));
+    }
+    let chats: std::collections::BTreeSet<String> = store
+        .jobs()
+        .into_iter()
+        .chain(store.firing())
+        .filter(|job| job.kind == Kind::Schedule && !owners_schedule(job))
+        .filter(|job| Some(&job.thread) != made.thread.as_ref())
+        .map(|job| job.thread)
+        .collect();
+    (!chats.is_empty()).then(|| {
+        let named: Vec<&str> = chats
+            .iter()
+            .take(ELSEWHERE_CHATS_MAX)
+            .map(String::as_str)
+            .collect();
+        let mut named = named.join(", ");
+        if chats.len() > ELSEWHERE_CHATS_MAX {
+            named = format!("{named} and {} more", chats.len() - ELSEWHERE_CHATS_MAX);
+        }
+        format!("Schedules in other chats ({named}) aren't listed here: {COMMAND}.")
+    })
 }
 
 /// A job's message as `list` shows it: the whole of it, or its first
@@ -516,11 +574,11 @@ fn mine(store: &Store, made: &Made) -> anyhow::Result<Vec<Job>> {
         .collect())
 }
 
-/// Whether `job` is a schedule the owner's conversation made, which every
-/// chat of the owner's lists, reads and deletes. One a specification
-/// plans is the specification's.
+/// Whether `job` is a schedule of the owner's, made in a conversation of
+/// theirs or planned by the agent's specification, which every chat of
+/// the owner's lists, reads and deletes.
 fn owners_schedule(job: &Job) -> bool {
-    job.kind == Kind::Schedule && job.standing == Standing::Owner && job.portable.is_none()
+    job.kind == Kind::Schedule && job.standing == Standing::Owner
 }
 
 fn result(id: Value, result: Value) -> Value {

@@ -38,6 +38,8 @@ impl From<AgentSandbox> for Spec {
     }
 }
 
+mod yours;
+
 /// How an agent's traffic leaves this machine, which its spec alone
 /// doesn't say: as it says, or routed, through an exit or a machine's
 /// default route.
@@ -56,18 +58,65 @@ pub enum Route {
 /// harness by Link, never granted by name.
 pub const LINKS_OWN_TOOLS: [&str; 4] = ["memory-", "scheduler-", "run-", "file-"];
 
+/// The tools Link defines for each agent alone, each named
+/// `<which>-<id>`, beside its namespaces' (`namespace-<name>-<id>`): the
+/// one list its delete takes them away by.
+pub const AGENTS_OWN_TOOLS: [&str; 10] = [
+    "memory",
+    "notepad",
+    "scheduler",
+    "run",
+    "file",
+    "code",
+    "browser",
+    "desktop",
+    "context",
+    "mcp",
+];
+
+/// Every tool of its own the agent keyed `key` may have.
+pub fn own_tools(key: &str) -> Vec<String> {
+    let namespaces = link_harness_contract::harness::NAMESPACES
+        .iter()
+        .map(|namespace| format!("namespace-{namespace}-{key}"));
+    AGENTS_OWN_TOOLS
+        .iter()
+        .map(|which| format!("{which}-{key}"))
+        .chain(namespaces)
+        .collect()
+}
+
+/// What may be an agent's ID in `tool`, where it's named as one of an
+/// agent's own is: a word can be one too (`browser-productivity`), which
+/// a new ID, always with a digit in it, never is. An ID drawn before that
+/// is told by the ledger of the IDs here.
+pub fn owner_named(tool: &str) -> Option<&str> {
+    let (_, id) = tool.rsplit_once('-')?;
+    (link_id::is_candidate(id) && own_tools(id).iter().any(|own| own == tool)).then_some(id)
+}
+
+/// Why `tool`, one of an agent's own or a team's memory, can't be granted.
+pub fn owned(tool: &str) -> anyhow::Error {
+    anyhow::anyhow!(
+        "{tool} is a tool of an agent's own, such as its memory or its run, or a team's memory, \
+         which Link hands only to that agent or the team's members: it can't be granted"
+    )
+}
+
 /// A tool's name an agent may be granted, or why not: one of Link's own
-/// for an agent ([`LINKS_OWN_TOOLS`]) or a team's memory
+/// for an agent ([`LINKS_OWN_TOOLS`], [`own_tools`]) or a team's memory
 /// (`team-<id>-memory`) is another agent's or team's, or its own
-/// already.
+/// already. The ID of an agent here may hold no digit ([`owner_named`]):
+/// where a person names the tool, the ledger is asked too.
 pub fn check_tool(tool: &str) -> anyhow::Result<()> {
     link_sandbox_client::routes::check_tool_name(tool)?;
-    ensure!(
-        !LINKS_OWN_TOOLS.iter().any(|own| tool.starts_with(own))
-            && !(tool.starts_with("team-") && tool.ends_with("-memory")),
-        "{tool} is an agent's own memory, scheduler, run or file, or a team's memory, which Link \
-         hands only to that agent or the team's members: it can't be granted"
-    );
+    let digit = |id: &str| id.bytes().any(|b| b.is_ascii_digit());
+    if LINKS_OWN_TOOLS.iter().any(|own| tool.starts_with(own))
+        || owner_named(tool).is_some_and(digit)
+        || (tool.starts_with("team-") && tool.ends_with("-memory"))
+    {
+        return Err(owned(tool));
+    }
     ensure!(
         !link_harness_contract::harness::NAMESPACES.contains(&tool),
         "{tool} is the name of one of Link's namespaces of tools: a tool can't be granted it"
@@ -89,50 +138,6 @@ pub fn of_your_home(path: &str) -> bool {
 /// a machine, where Home's own folders are absolute too.
 pub fn of_yours(path: &str) -> bool {
     of_your_home(path) || path.starts_with('/')
-}
-
-/// An error unless `path`, a folder of your own an agent reads or writes
-/// (`how`: `"~/Documents"`, or `"/srv/docs"` by its absolute path), names
-/// one: each part a name, none `..`, and none in Link's own folders
-/// (`~/Link`, `~/.lnk`, or those parts anywhere in an absolute path),
-/// whose agents and settings no agent's grant reaches. Your whole home
-/// (`"~"`) may be read, never written.
-fn check_your_folder(path: &str, how: &str) -> anyhow::Result<()> {
-    let absolute = path.starts_with('/');
-    let Some(rest) = path.strip_prefix("~/").or(path.strip_prefix('/')) else {
-        ensure!(
-            path != "~" || how == "read",
-            "[files] {how} {:?}: write a folder of your home (\"~/Downloads\"), never all of it",
-            link_format::clean(path)
-        );
-        return Ok(());
-    };
-    let parts: Vec<&str> = rest.trim_end_matches('/').split('/').collect();
-    ensure!(
-        parts.iter().all(|part| !part.is_empty()
-            && *part != "."
-            && *part != ".."
-            && !part.chars().any(char::is_control)),
-        "[files] {how} {:?}: a folder of your home, from ~ (\"~/Documents\"), or its absolute \
-         path, with no . or .. in it",
-        link_format::clean(path)
-    );
-    let own = match absolute {
-        true => {
-            parts
-                .windows(2)
-                .any(|w| w[0] == "Link" && matches!(w[1], "Agents" | "Safe" | "Teams" | "Archive"))
-                || parts.contains(&".lnk")
-        }
-        false => matches!(parts.first(), Some(&"Link") | Some(&".lnk")),
-    };
-    ensure!(
-        !own,
-        "[files] {how} {:?}: Link's own folders hold agents' files and settings, which no \
-         agent's grant reaches",
-        link_format::clean(path)
-    );
-    Ok(())
 }
 
 impl TryFrom<Spec> for AgentSandbox {
@@ -199,12 +204,7 @@ impl AgentSandbox {
                 files.macos.is_none() && files.linux.is_none(),
                 "[files]: an agent's folders are the same on every OS"
             );
-            for read in files.read.iter().flatten() {
-                check_your_folder(read, "read")?;
-            }
-            for write in files.write.iter().flatten() {
-                check_your_folder(write, "write")?;
-            }
+            yours::check(files)?;
         }
         Folders {
             teams: BTreeMap::new(),
@@ -300,13 +300,21 @@ impl AgentSandbox {
     }
 
     /// The folders it writes whose dot files that run outside a sandbox
-    /// (`.git`, `.envrc`) it may write too (`[files] write_dot_files`).
-    pub fn write_dot_files(&self) -> Vec<String> {
+    /// (`.git`, `.envrc`) it may write too (`[files] write_dot_files`),
+    /// laid out as `folder`: Home (`.`), one in it or its own folder by its
+    /// path here, and one of yours ([`of_yours`]) as written, as `write`'s
+    /// are.
+    pub fn write_dot_files(&self, folder: &crate::folder::Folder) -> Vec<String> {
         self.spec
             .files
-            .as_ref()
-            .and_then(|f| f.write_dot_files.clone())
-            .unwrap_or_default()
+            .iter()
+            .flat_map(|f| f.write_dot_files.iter().flatten())
+            .map(|name| match name {
+                name if name == WHOLE => folder.home.display().to_string(),
+                name if of_yours(name) => name.clone(),
+                name => folder.seen(name).display().to_string(),
+            })
+            .collect()
     }
 
     /// Its `[commands]` as its `run`'s programs here; none, no `run`.
@@ -340,37 +348,12 @@ impl AgentSandbox {
             .any(|r| r == "~")
     }
 
-    /// The folders of your own it reads by name (`[files] read =
-    /// ["~/Documents"]` or an absolute path), as written; your whole home
-    /// (`"~"`) is [`AgentSandbox::reads_home`]'s.
-    pub fn your_folders(&self) -> Vec<String> {
-        self.spec
-            .files
-            .iter()
-            .flat_map(|f| f.read.iter().flatten())
-            .filter(|r| *r != "~" && of_yours(r))
-            .cloned()
-            .collect()
-    }
-
-    /// The folders of your own it writes by name (`[files] write =
-    /// ["~/Downloads"]` or an absolute path), as written.
-    pub fn your_written(&self) -> Vec<String> {
-        self.spec
-            .files
-            .iter()
-            .flat_map(|f| f.write.iter().flatten())
-            .filter(|w| of_yours(w))
-            .cloned()
-            .collect()
-    }
-
     /// The file, as kept: what it grants, and how to change it.
     pub fn text(&self, agent: &str) -> anyhow::Result<String> {
         Ok(format!(
             "# What {agent} may do on this machine, whichever harness runs it: a sandbox's spec,\n\
              # its [files] the folders it sees (work, . for all of Home, ~ your home, ~/Documents a folder of it).\n\
-             # lnk agent show --permissions shows it; lnk agent permission add and deny change it.\n\n{}",
+             # lnk agent show --permissions shows it; lnk agent permission add and remove change it.\n\n{}",
             link_spec::print_spec(&self.spec)?
         ))
     }
@@ -434,21 +417,14 @@ impl AgentSandbox {
         if !written.is_empty() {
             files.write.get_or_insert_default().extend(written);
         }
+        let kept = self.your_kept();
+        files.keep = spec::union(&(!kept.is_empty()).then_some(kept), &more.keep.take());
         // A harness's folders are as it named them: absolute, or `~`.
         files.write = spec::union(&files.write, &more.write.take());
         files.read = spec::union(&files.read, &more.read.take());
         // The dot files it writes at the top of folders it writes, laid
         // out as those are; a harness's as it named them.
-        let dots: Vec<String> = self
-            .spec
-            .files
-            .iter()
-            .flat_map(|f| f.write_dot_files.iter().flatten())
-            .map(|name| match name == WHOLE {
-                true => folder.home.display().to_string(),
-                false => folder.seen(name).display().to_string(),
-            })
-            .collect();
+        let dots = self.write_dot_files(folder);
         files.write_dot_files = spec::union(
             &(!dots.is_empty()).then_some(dots),
             &more.write_dot_files.take(),
@@ -497,6 +473,52 @@ pub fn files(files: &Folders, folder: &Folder) -> spec::Files {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// Every tool Link defines for an agent alone goes with it: its
+    /// screens and `code`, and each namespace's server.
+    #[test]
+    fn own_tools_name_every_tool_of_an_agents_own() {
+        let tools = own_tools("k1");
+        let namespaces = link_harness_contract::harness::NAMESPACES;
+        let whole = ["run", "file", "code"]
+            .into_iter()
+            .chain(link_agent_spec::SCREENS.iter().copied())
+            .map(|which| format!("{which}-k1"))
+            .chain(namespaces.iter().map(|n| format!("namespace-{n}-k1")));
+        for tool in whole {
+            assert!(tools.contains(&tool), "{tool} isn't among {tools:?}");
+        }
+    }
+
+    /// Every tool Link defines for one agent, by its ID, is refused by
+    /// name; a tool of the owner's that only begins alike is not.
+    #[test]
+    fn an_agents_own_tools_cant_be_granted_by_name() {
+        for which in [
+            "memory",
+            "notepad",
+            "scheduler",
+            "run",
+            "file",
+            "code",
+            "browser",
+            "desktop",
+            "context",
+            "mcp",
+            "namespace-task",
+        ] {
+            let tool = format!("{which}-k3m4n5p6q7r8");
+            assert!(check_tool(&tool).is_err(), "{tool}");
+        }
+        for tool in [
+            "code-review",
+            "browser-productivity",
+            "mcp-github",
+            "context-7",
+        ] {
+            assert!(check_tool(tool).is_ok(), "{tool}");
+        }
+    }
 
     /// A namespace's name is Link's, handed to its harness under that
     /// name: a tool granted it would take its place.
@@ -734,6 +756,26 @@ mod tests {
         let plain = read("[files]\nwrite = [\".\"]\n");
         let spec = plain.resolve(&Spec::default(), &folder, Route::Direct);
         assert!(spec.files.unwrap().write_dot_files.is_none());
+    }
+
+    /// A folder of yours whose dot files it's granted is named as written,
+    /// as its grant to write is, never as a folder of its Home.
+    #[test]
+    fn dot_files_of_a_folder_of_yours_are_granted_where_it_is() {
+        let folder = Folder::new(
+            Path::new("/a/coder"),
+            std::path::Path::new("/nonexistent/data"),
+            None,
+        );
+        let granted = read(
+            "[files]\nwrite = [\"~/x\", \"/srv/y\"]\nwrite_dot_files = [\"~/x\", \"/srv/y\"]\n",
+        );
+        let spec = granted.resolve(&Spec::default(), &folder, Route::Direct);
+        let files = spec.files.unwrap();
+        assert_eq!(files.write_dot_files.unwrap(), ["~/x", "/srv/y"]);
+        for named in ["~/x", "/srv/y"] {
+            assert!(files.write.as_ref().unwrap().iter().any(|w| w == named));
+        }
     }
 
     /// Routed, an agent is behind its proxy, the internet through its

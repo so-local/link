@@ -142,7 +142,7 @@ fn test_fixture_readmes_are_discoverable_without_indexing_fixture_data() {
         "# Connection Fixture\n\nAn example connection.\n",
     );
     fixture.write("tests/fixtures/connection/input.md", "# Fixture Input\n");
-    fixture.write("qa/fixtures/example/README.md", "# Fixture Data\n");
+    fixture.write("test/fixtures/example/README.md", "# Fixture Data\n");
     fixture.generate();
     assert!(
         fixture
@@ -152,7 +152,7 @@ fn test_fixture_readmes_are_discoverable_without_indexing_fixture_data() {
     let hub = fixture.read("tests/fixtures/README.md");
     assert!(hub.contains("[Connection Fixture](connection/README.md): An example connection"));
     assert!(!hub.contains("input.md"));
-    assert!(!fixture.read("README.md").contains("qa/fixtures"));
+    assert!(!fixture.read("README.md").contains("test/fixtures"));
     assert!(Navigation::new(&fixture.tree()).unreachable().is_empty());
 }
 

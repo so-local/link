@@ -61,10 +61,24 @@ pub fn stop_background(agent: &Settings, forget: bool) -> Vec<String> {
         .stdin(std::process::Stdio::null())
         .output();
     match output {
-        Ok(output) => String::from_utf8_lossy(&output.stdout)
-            .lines()
-            .map(|line| link_format::clean(line).to_string())
-            .collect(),
-        Err(_) => Vec::new(),
+        Ok(output) => {
+            if !output.status.success() {
+                link_format::aside_failed(
+                    &format!("end the background commands of {}", agent.name),
+                    &String::from_utf8_lossy(&output.stderr).trim(),
+                );
+            }
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .map(|line| link_format::clean(line).to_string())
+                .collect()
+        }
+        Err(err) => {
+            link_format::aside_failed(
+                &format!("end the background commands of {}", agent.name),
+                &err.to_string(),
+            );
+            Vec::new()
+        }
     }
 }

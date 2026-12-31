@@ -3,7 +3,7 @@
 //!
 //! ```sh
 //! lnk-file-tool serve [--no-find] [--no-diffs] [--team-bridge <team>... --socket <path> --as <agent id> --account <account> [--keyring <folder>]] -- <lnk> sandbox run <flags> -- lnk-file-tool apply --files <folder> --agent-folder <folder> [--whole | --write <folder>...]
-//! lnk-file-tool bridge --socket <path> --store <path> --as <agent id> --account <account> [--keyring <folder>] [--write <folder>]... [--no-find] [--no-diffs]
+//! lnk-file-tool bridge --socket <path> --store <path> --as <agent id> --account <account> [--keyring <folder>] [--whole | --write <folder>...] [--no-find] [--no-diffs]
 //! lnk-file-tool apply --files <folder> --agent-folder <folder> [--whole] [--write <folder>]... [--team-folder <name>=<folder> [--team-write|--team-read <name>/<folder>]...]...
 //! ```
 //!
@@ -157,6 +157,7 @@ fn try_main(_out: &mut Out) -> anyhow::Result<Done> {
     let ended: anyhow::Result<()> = match cli::parse().command.command {
         Command::FileToolServe(given) => {
             let mut offer = Offer::leaving(given.no_find, given.no_diffs);
+            offer.files = given.files.clone();
             offer.write = given.write.clone();
             if given.whole {
                 offer.write.push(".".into());
@@ -189,8 +190,17 @@ fn try_main(_out: &mut Out) -> anyhow::Result<Done> {
                 &given.account,
                 given.keyring.as_deref(),
             )?;
+            // The whole of Home comes as `--whole`, as `apply`'s does: a
+            // bare `.` reads as a path, which `lnk sandbox tool add`
+            // refuses in a server's command.
+            let write: Vec<String> = given
+                .write
+                .iter()
+                .cloned()
+                .chain(given.whole.then(|| ".".to_string()))
+                .collect();
             let offer = Offer {
-                write: given.write.clone(),
+                write: write.clone(),
                 every_team: true,
                 ..Offer::leaving(given.no_find, given.no_diffs)
             };
@@ -205,7 +215,7 @@ fn try_main(_out: &mut Out) -> anyhow::Result<Done> {
             };
             serve_bridged(
                 &bridges,
-                &given.write,
+                &write,
                 &offer,
                 std::io::stdin().lock(),
                 link_format::streams::protocol(),

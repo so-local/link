@@ -6,7 +6,7 @@ fn a_nonempty_user_store_refuses_keeper_before_privilege() {
     let mut world = World::new("keeper-existing-file");
     std::fs::create_dir_all(world.store().parent().unwrap()).unwrap();
     let contents = format!(
-        "[entry.k1m2n3p4q5r6]\nkind = \"named\"\nname = \"QA_KEPT\"\nvalue = \"{VALUE}\"\nto = []\n"
+        "[entry.k1m2n3p4q5r6]\nkind = \"named\"\nname = \"TEST_KEPT\"\nvalue = \"{VALUE}\"\nto = []\n"
     );
     std::fs::write(world.store(), &contents).unwrap();
     #[cfg(unix)]
@@ -18,12 +18,12 @@ fn a_nonempty_user_store_refuses_keeper_before_privilege() {
     let called = world.dir.join("privilege-was-requested");
     link_test_kit::write_program(
         &sudo,
-        "#!/bin/sh\nprintf called >\"$QA_KEEPER_PRIVILEGE_MARKER\"\nexit 99\n",
+        "#!/bin/sh\nprintf called >\"$TEST_KEEPER_PRIVILEGE_MARKER\"\nexit 99\n",
     )
     .unwrap();
     world.env = vec![
         ("LNK_SUDO", sudo),
-        ("QA_KEEPER_PRIVILEGE_MARKER", called.clone()),
+        ("TEST_KEEPER_PRIVILEGE_MARKER", called.clone()),
     ];
     let out = world.run(&["keeper", "create"]);
     assert!(!out.status.success(), "keeper accepted the existing store");

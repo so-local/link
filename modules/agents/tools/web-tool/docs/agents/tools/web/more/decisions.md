@@ -58,5 +58,5 @@ closed, and only search works there.
 Brave Search's and Tavily's: both answer a query with titles, addresses
 and snippets over plain HTTPS with one key, and both can keep to the
 last day, week, month or year, and either gives a key to anyone who
-signs up. `LNK_WEB_SEARCH_URL` points it at another server that answers
-as one of them does.
+signs up. `LNK_WEB_SEARCH_URL` points it at a service of your own that
+answers as one of them does.

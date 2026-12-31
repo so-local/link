@@ -23,14 +23,18 @@ pub mod spec;
 pub mod ssh;
 pub mod state;
 
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
 use link_cloud_contract::want::{Want, word};
-use link_cloud_contract::{self as cloud, Account, MachineSize, Reply, Request, Spec};
+use link_cloud_contract::{
+    self as cloud, Account, MachineSize, MachineState, Reply, Request, Spec,
+};
 use link_format::{
     Exit, Name, Out, Prose, Report, Sentence, WithinExt, cmd, phrase, prose, sentence,
 };
 use link_secretive::Duplicate;
 
-use said::said;
+use said::{said, unanswered};
 use state::Machine;
 
 /// Account `name`, from the cloud module.
@@ -70,7 +74,7 @@ pub fn call_with(
     command: &str,
     more: impl FnOnce(&mut Request),
 ) -> anyhow::Result<Reply> {
-    let account = account(&machine.account)?;
+    let account = account(&machine.account).map_err(|err| forgettable(machine, err))?;
     let kind = account.kind.clone();
     let mut request = Request {
         account,
@@ -79,7 +83,221 @@ pub fn call_with(
         ..Request::default()
     };
     more(&mut request);
-    cloud::call(&kind, command, &request)
+    let reply = cloud::call(&kind, command, &request)?;
+    in_its_account(machine, &reply)?;
+    Ok(reply)
+}
+
+/// Deletes machine `id` in `place` of `account`, and what would make it
+/// again there, such as a spot machine's request, which is found by the
+/// installation ID the box was made with (`machine_id`; empty, unknown).
+/// So one its cloud ended or has forgotten is asked for all the same.
+pub fn remove(account: Account, place: &str, id: &str, machine_id: &str) -> anyhow::Result<()> {
+    let own = (!machine_id.is_empty()).then(|| ("lnk-machine".to_string(), machine_id.into()));
+    let request = Request {
+        account,
+        place: Some(place.to_string()),
+        id: Some(id.to_string()),
+        tags: own.into_iter().collect(),
+        ..Request::default()
+    };
+    cloud::call(&request.account.kind.clone(), "remove", &request)?;
+    Ok(())
+}
+
+/// Refused when `reply` about `machine` is from another of the cloud's own
+/// accounts than the one it was made in: the account of that name was
+/// connected again as another since, which never had the box, so its
+/// answer (most often "gone") says nothing about it. "Gone" is refused
+/// too unless it's surely the account's that made it.
+pub fn in_its_account(machine: &Machine, reply: &Reply) -> anyhow::Result<()> {
+    answered_for(machine, reply, reply.state == Some(MachineState::Gone))
+}
+
+/// [`in_its_account`], for a `reply` that says `machine` is `gone`, or
+/// names it nowhere.
+fn answered_for(machine: &Machine, reply: &Reply, gone: bool) -> anyhow::Result<()> {
+    let shown = Name::new("account", &machine.account);
+    let named = Name::new("box", &machine.name);
+    let why = match (&machine.cloud_account, &reply.cloud_account) {
+        (made, answered) if made == answered => return Ok(()),
+        (Some(made), Some(answered)) => prose!(
+            "It was made in {}, and {} is now connected to {}, which never had it.",
+            made.as_str(),
+            &shown,
+            answered.as_str()
+        ),
+        _ if !gone => return Ok(()),
+        (made, _) => prose!(
+            "{} says it has no such box, and nothing says it is the cloud account the box was made in{}.",
+            &shown,
+            made.as_ref().map_or(String::new(), |made| format!(
+                ", {}",
+                link_format::clean(made)
+            ))
+        ),
+    };
+    Err(forgettable(
+        machine,
+        said(
+            Report::error(sentence!(
+                "Couldn't ask about {}, which is in another cloud account.",
+                named
+            ))
+            .why(why)
+            .next(
+                cmd!(
+                    "lnk cloud connect {} --name {}",
+                    Name::new("cloud", &machine.kind),
+                    &shown
+                ),
+                "connect the account it was made in",
+            )
+            .exit(Exit::Usage),
+        ),
+    ))
+}
+
+/// `err`, why `machine`'s cloud account can't answer for it, with the way
+/// to be rid of its record all the same.
+fn forgettable(machine: &Machine, err: anyhow::Error) -> anyhow::Error {
+    unanswered(match err.downcast::<said::Said>() {
+        Ok(said::Said(report)) => said(report.next(
+            cmd!("lnk box delete {}", Name::new("box", &machine.name)),
+            "or forget this computer's record of it, from a terminal",
+        )),
+        Err(err) => err,
+    })
+}
+
+/// How much longer a cloud may still not know `machine`, which it made
+/// a moment ago: none once it's had [`constants::LISTED_WITHIN`]. One
+/// with no ID yet may have been made long after it was asked for. A clock
+/// set back since says nothing of its age.
+pub fn settling(machine: &Machine) -> Option<Duration> {
+    let making = match machine.id.is_empty() {
+        true => constants::MADE_WITHIN,
+        false => Duration::ZERO,
+    };
+    let made = UNIX_EPOCH + Duration::from_secs(machine.created) + making;
+    let within = listed_within();
+    match SystemTime::now().duration_since(made) {
+        Ok(since) => within.checked_sub(since).filter(|left| !left.is_zero()),
+        Err(_) => Some(within),
+    }
+}
+
+/// [`constants::LISTED_WITHIN`], or a test's own.
+fn listed_within() -> Duration {
+    link_secretive::test_var("LNK_TEST_BOX_LISTED")
+        .and_then(|ms| ms.to_str()?.parse().ok())
+        .map_or(constants::LISTED_WITHIN, Duration::from_millis)
+}
+
+/// What `ask` answers, asked again until it does or `within` is over, and
+/// once more then. Counted from now, by a clock nothing sets.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "polls a cloud for what it made, which no cloud pushes"
+)]
+fn asked_until<T>(
+    within: Duration,
+    mut ask: impl FnMut() -> anyhow::Result<Option<T>>,
+) -> anyhow::Result<Option<T>> {
+    let start = Instant::now();
+    loop {
+        let left = within.saturating_sub(start.elapsed());
+        let answer = ask()?;
+        if answer.is_some() || left.is_zero() {
+            return Ok(answer);
+        }
+        std::thread::sleep(left.min(within / constants::LIST_TIMES));
+    }
+}
+
+/// `machine`'s state as its cloud says it. "Gone" of one just made is
+/// asked again until its cloud has had time to know it.
+pub fn state_of(machine: &Machine) -> anyhow::Result<Option<MachineState>> {
+    let there = asked_until(settling(machine).unwrap_or_default(), || {
+        let reply = call(machine, "state")?;
+        Ok((reply.state != Some(MachineState::Gone)).then_some(reply.state))
+    })?;
+    Ok(there.unwrap_or(Some(MachineState::Gone)))
+}
+
+/// The machine in its cloud of a box kept with no ID of it (its `lnk box
+/// create` was cut off, or lost the cloud's answer), by the box's own ID,
+/// which it's tagged with: its ID there, or none when its cloud has none.
+/// Every owner's boxes are asked for, since who is signed in here may have
+/// changed since; an empty list from an account that may never have had it
+/// is no answer, nor is one of a cloud that couldn't look everywhere. A
+/// cloud can take a while to list a machine it just made,
+/// so one made lately is asked for until then ([`settling`]).
+pub fn made(machine: &Machine) -> anyhow::Result<Option<String>> {
+    made_within(machine, settling(machine).unwrap_or_default())
+}
+
+/// [`made`], right after a launch that failed: asked for as long as its
+/// cloud may take to list it, from now.
+pub fn made_just_now(machine: &Machine) -> anyhow::Result<Option<String>> {
+    made_within(machine, listed_within())
+}
+
+fn made_within(machine: &Machine, within: Duration) -> anyhow::Result<Option<String>> {
+    if machine.machine_id.is_empty() {
+        return Ok(None);
+    }
+    asked_until(within, || {
+        let reply = listing(machine)?;
+        let partial = reply.partial == Some(true);
+        let found = reply
+            .boxes()
+            .iter()
+            .find(|found| found.machine_id == machine.machine_id)
+            .cloned();
+        if found.is_none() {
+            answered_for(machine, &reply, true)?;
+            // Not a refusal: asked again once its cloud can answer.
+            anyhow::ensure!(
+                !partial,
+                "its cloud couldn't answer for every place just now"
+            );
+        }
+        match found {
+            Some(found) if plain(&found.id) => Ok(Some(found.id)),
+            // Not a refusal: no cloud gives a machine such an ID.
+            Some(_) => anyhow::bail!("its cloud gave it an ID that isn't one"),
+            None => Ok(None),
+        }
+    })
+}
+
+/// The box `which` picks of those its cloud lists where `machine` is,
+/// whoever's they are.
+pub fn listed(
+    machine: &Machine,
+    which: impl Fn(&cloud::Found) -> bool,
+) -> anyhow::Result<Option<cloud::Found>> {
+    Ok(listing(machine)?.boxes.into_iter().flatten().find(which))
+}
+
+/// The boxes `machine`'s cloud lists where it is, as it says them.
+fn listing(machine: &Machine) -> anyhow::Result<Reply> {
+    call_with(machine, "list", |request| {
+        request.id = None;
+        request.places = cloud::carried(vec![machine.place.clone()]);
+    })
+}
+
+/// Whether `text`, an instance's ID or a place as a cloud or a person gave
+/// it, is plain: letters, digits, dots, underscores and dashes, never an
+/// option of the cloud's CLI.
+pub fn plain(text: &str) -> bool {
+    !text.is_empty()
+        && !text.starts_with('-')
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
 }
 
 /// Whose boxes this computer's are: the signed-in account, or a stable
@@ -103,15 +321,17 @@ pub fn need_owner() -> anyhow::Result<String> {
 
 /// What `lnk box create` makes, before it has an id: box `name` with
 /// installation ID `id`, tagged as `owner`'s and with `want`'s tags (Link's
-/// own win), its machine as `want` says. `gpus` are what `size` has.
+/// own win), its machine as `want` says. `info` is what its cloud says
+/// `size` has, when it says.
 pub fn cloud_spec(
     name: &str,
     size: &str,
     id: &str,
     owner: &str,
     want: &Want,
-    gpus: (u32, &str),
+    info: Option<&MachineSize>,
 ) -> anyhow::Result<Spec> {
+    let gpus = info.map_or((0, ""), |s| (s.gpus(), s.gpu_model()));
     let mut tags = want.tag_map();
     tags.extend(cloud::box_tags(name, id, owner));
     let made = Spec {
@@ -128,6 +348,7 @@ pub fn cloud_spec(
                 arch: want.arch,
             },
             trust(id)?.as_ref(),
+            info.map(MachineSize::memory_mb),
         )?,
         // No key: the box trusts this computer's certificates.
         public_key: None,
@@ -354,27 +575,43 @@ pub fn choose_from(
 /// it kept there) first. A box that doesn't trust this computer's
 /// certificates yet ([`certify`]) is made to.
 pub fn reach(out: &mut Out, machine: &mut Machine, ip: &str) -> anyhow::Result<()> {
-    if machine.from_cloud {
-        if machine.host_keys.is_empty() {
-            match call(machine, "hostkeys") {
-                Ok(reply) => machine.host_keys = reply.host_keys.unwrap_or_default(),
-                Err(err) => out.block(
-                    Report::warning(sentence!(
-                        "Its host key is trusted on first contact instead, and pinned after."
-                    ))
-                    .why(said::words(&err)),
-                ),
-            }
-        }
-        if !machine.host_keys.is_empty() {
-            ssh::pin(ip, &machine.host_keys)?;
-        }
-    }
+    pin_keys(out, machine, ip)?;
     if !machine.certified {
         certify(out, machine, ip)?;
     }
     machine.from_cloud = false;
     Ok(())
+}
+
+/// Pins `machine`'s host keys, at `ip`, before anything connects there:
+/// the ones kept for it, else what its cloud says, asked when it was
+/// found there or when none is pinned (a create cut off while it waited
+/// for them). Said when the cloud has none either.
+pub fn pin_keys(out: &mut Out, machine: &mut Machine, ip: &str) -> anyhow::Result<()> {
+    if machine.host_keys.is_empty() {
+        if !machine.from_cloud && ssh::pinned(machine, ip)? {
+            return Ok(());
+        }
+        let asked = call(machine, "hostkeys").and_then(|reply| {
+            reply
+                .host_keys
+                .filter(|keys| !keys.is_empty())
+                .within("its cloud has none for it")
+        });
+        match asked {
+            Ok(keys) => machine.host_keys = keys,
+            Err(err) => {
+                out.block(
+                    Report::warning(sentence!(
+                        "Its host key is trusted on first contact instead, and pinned after."
+                    ))
+                    .why(said::words(&err)),
+                );
+                return Ok(());
+            }
+        }
+    }
+    ssh::pin(ip, &machine.host_keys)
 }
 
 /// Has `machine` trust this computer's certificates, and drops Link's

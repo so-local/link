@@ -171,13 +171,13 @@ command-line defaults never enter it.
 
 #### Values
 
-A value is the TOML value the file would hold, read as text where the
-field takes a string, so `--model.thinking high` needs no quotes. A
-switch given alone is `true`. Repeating a list's flag builds the list,
-and a whole array such as `--files.write=[]` replaces it. A list of
-tables takes whole inline-table elements, since its elements have no
-names. A key the writer chooses is part of the path, quoted as TOML
-quotes it: `--tool."social.post".limit 4`.
+A value is the TOML value the file would hold, read as text where the field
+takes a string, so `--model.thinking high` needs no quotes. A switch given
+alone is `true`. Repeating a list's flag builds the list, and a whole array
+such as `--files.write=[]` replaces it. Commas separate elements that
+can't hold one (`--commands.toolchains shell,c`). A list of tables takes
+whole inline-table elements, as they have no names. A key the writer
+chooses is quoted as TOML quotes it: `--tool."social.post".limit 4`.
 
 #### Paths
 

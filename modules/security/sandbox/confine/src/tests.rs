@@ -6,6 +6,7 @@ use link_sandbox_client::{Confinement, Net};
 use crate::linux::bwrap::{self, Blocked, apparmor_commands, apparmor_profile};
 use crate::linux::etc;
 use crate::macos::refusals;
+use crate::macos::seatbelt::reading::{Reading, What};
 use crate::macos::seatbelt::{literal, tmp_filter};
 use crate::resolve;
 use crate::{Common, Linux, Macos, Rules};
@@ -30,13 +31,14 @@ enum Grant {
 }
 
 /// A confinement of these folders and no more.
-fn confinement(
+pub(crate) fn confinement(
     write: Vec<PathBuf>,
     read: Vec<PathBuf>,
     hide: Vec<PathBuf>,
     write_dot_files: Vec<PathBuf>,
 ) -> Confinement {
     Confinement {
+        keep: Vec::new(),
         name: "x".into(),
         write,
         write_dot_files,
@@ -58,10 +60,14 @@ fn policy(grants: &[Grant]) -> Rules {
     let ports = BTreeSet::from([18789, 11434]);
     Rules {
         common: Common {
+            named: Vec::new(),
+            found: Vec::new(),
             write: vec![
                 "/Users/me/.lnk/data/agents/main/harnesses/otter".into(),
                 "/Users/me/Link/Agents/main/home".into(),
             ],
+            open: Vec::new(),
+            keep: Vec::new(),
             read: vec!["/opt/tools".into()],
             home: "/Users/me".into(),
             read_home: grants.contains(&Grant::ReadHome),
@@ -69,6 +75,7 @@ fn policy(grants: &[Grant]) -> Rules {
             programs: Vec::new(),
             closed: Vec::new(),
             outside: Vec::new(),
+            given: Vec::new(),
             commands: None,
         },
         linux: Linux {
@@ -90,6 +97,7 @@ fn policy(grants: &[Grant]) -> Rules {
             certificates: false,
             developer_tools: grants.contains(&Grant::DeveloperTools),
             report_execs: false,
+            inherited: Vec::new(),
         },
     }
 }
@@ -117,17 +125,48 @@ fn localhost_is_its_own_ports_unless_allowed() {
     assert!(!open.contains("(deny network-outbound"));
 }
 
+/// A program whose stdout is a file (`lnk agent start > log`) may read
+/// that file's metadata, as Node does of each stream at its start
+/// (`fstat`), and aborts without: that file alone, by its real path,
+/// after every rule that hides a folder, never its contents, and nothing
+/// of a device's or any other file's.
+#[test]
+fn an_inherited_file_s_metadata_is_open_to_it() {
+    use std::os::fd::AsRawFd;
+    let dir = link_test_kit::TempDir::new("inherited");
+    let log = dir.join("log");
+    let file = std::fs::File::create(&log).unwrap();
+    let null = std::fs::File::open("/dev/null").unwrap();
+    let real = log.canonicalize().unwrap();
+    assert_eq!(
+        crate::rules::inherited(&[file.as_raw_fd(), null.as_raw_fd()]),
+        std::slice::from_ref(&real)
+    );
+    let mut rules = policy(&[]);
+    rules.common.hide.push(dir.canonicalize().unwrap());
+    rules.macos.inherited = vec![real.clone()];
+    let profile = seatbelt_profile(&rules);
+    let real = literal(&real.display().to_string());
+    let allowed = format!("(allow file-read-metadata (literal {real}))");
+    let at = profile.rfind(&allowed).expect(&profile);
+    let hidden = profile.rfind("(deny file-read*").unwrap();
+    assert!(hidden < at, "{profile}");
+    assert!(!profile.contains(&format!("(allow file-read* (literal {real}))")));
+    assert!(!profile.contains("(allow file-read-metadata)"));
+    assert!(!profile.contains("/dev/null\"))\n(allow file-read-metadata"));
+}
+
 #[test]
 fn a_file_it_reads_opens_that_file_only() {
     // This program, as the proxied and checked policies read it: the
     // file, never the folder it's in.
-    let exe = std::env::current_exe().unwrap();
+    let exe = link_secretive::process::program().unwrap();
     let mut rules = policy(&[]);
     rules.common.read.push(exe.clone());
     let profile = seatbelt_profile(&rules);
     let exe = literal(&exe.display().to_string());
     assert!(
-        profile.contains(&format!("\n  (literal {exe})")),
+        profile.contains(&format!("file-map-executable (literal {exe})")),
         "{profile}"
     );
     assert!(!profile.contains(&format!("(subpath {exe})")), "{profile}");
@@ -149,9 +188,14 @@ fn the_default_profile_is_the_box_and_localhost() {
     let profile = seatbelt_profile(&policy(&[]));
     assert!(profile.contains("(deny default)"));
     let writes = profile.split("(allow file-write*").nth(1).unwrap();
-    assert!(writes.contains(r#"(subpath "/Users/me/Link/Agents/main/home")"#));
     assert!(writes.contains(r#"(regex #"^/private/tmp/\.?otter([-._/]|$)")"#));
-    assert!(!writes.contains("/opt/tools"));
+    let read = Reading::of(&policy(&[]));
+    let [home, tools] = ["/Users/me/Link/Agents/main/home/a", "/opt/tools/a"].map(PathBuf::from);
+    let each = [home.clone(), tools.clone()];
+    assert_eq!(
+        read.open(&each),
+        [vec![home.clone(), tools], vec![home.clone()], vec![home]]
+    );
     // The home folder: directories can be stat()ed, files can't.
     assert!(profile.contains("(allow file-read-metadata (vnode-type DIRECTORY))"));
     assert!(!profile.contains(r#"(subpath "/Users/me")"#));
@@ -204,6 +248,11 @@ fn each_permission_opens_its_own_part() {
         with(Grant::DeveloperTools)
             .contains(r#"(allow user-preference-read (preference-domain "com.apple.dt.Xcode"))"#)
     );
+    // A program's sync of its preferences fails with the service reached
+    // and its memory closed, so the two open together.
+    let memory = r#"(allow ipc-posix-shm-read-data (ipc-posix-name-prefix "apple.cfprefs."))"#;
+    assert!(with(Grant::DeveloperTools).contains(memory));
+    assert!(!with(Grant::Network).contains(memory));
     assert!(with(Grant::ReadHome).contains(r#"(allow file-read* (subpath "/Users/me"))"#));
     assert!(!with(Grant::Network).contains("SecurityServer"));
     assert!(with(Grant::Network).contains("com.apple.trustd"));
@@ -337,14 +386,14 @@ fn a_projects_dot_files_are_read_only_but_where_opened() {
     assert!(!at.iter().any(|p| p.starts_with(&docs)), "{at:?}");
     // macOS: refused by path, any case; a folder it writes in one,
     // open again after.
-    let profile = seatbelt_profile(&rules);
-    let deny = profile.find("(deny file-write*\n  (regex").unwrap();
-    assert!(profile.contains("/app/\\.[gG][iI][tT](/|$)"), "{profile}");
-    let again = format!(
-        "(allow file-write* (subpath {}))",
-        literal(&app.join(".vscode/out").display().to_string())
-    );
-    assert!(profile.find(&again).unwrap() > deny, "{profile}");
+    let [out, docs_git] = [app.join(".vscode/out/a"), docs.join(".git/a")];
+    let tries = [
+        app.join(".GIT/config"),
+        app.join(".vscode/a"),
+        out.clone(),
+        docs_git.clone(),
+    ];
+    assert_eq!(Reading::of(&rules).open(&tries)[1], [out, docs_git]);
     // Linux: read only over the folder's own bind, after it.
     let args = bwrap_args("/usr/bin/bwrap", &rules, &["true".into()]);
     let git = app.join(".git").display().to_string();
@@ -476,7 +525,8 @@ fn bwrap_hides_home_run_and_other_processes() {
     );
     assert!(joined.contains("--tmpfs /run"));
     assert!(joined.contains("--unshare-net"));
-    assert!(joined.contains("--tmpfs /Users/me --ro-bind-try /opt/tools"));
+    assert!(joined.contains("--ro-bind-try /opt/tools /opt/tools"));
+    assert!(joined.contains("--tmpfs /Users/me --"));
     assert!(
         joined
             .contains("--bind-try /Users/me/Link/Agents/main/home /Users/me/Link/Agents/main/home")
@@ -671,12 +721,54 @@ fn links_settings_open_only_to_the_sandboxs_own_folders() {
     );
     // macOS: closed to writing too, after a write of the home holding
     // them.
-    let profile = seatbelt_profile(&rules);
-    let write = profile.find(r#"(subpath "/Users/me")"#).unwrap();
-    let deny = profile
-        .find(r#"(deny file-read* file-write* (subpath "/srv/lnk-config"))"#)
-        .unwrap();
-    assert!(write < deny, "{profile}");
+    let tries = [
+        "/Users/me/a",
+        "/srv/lnk-config/a",
+        "/srv/lnk-config/sandbox/tools/a",
+    ];
+    let read = Reading::of(&rules);
+    assert_eq!(
+        read.open(&tries.map(PathBuf::from))[1],
+        [Path::new("/Users/me/a")]
+    );
+}
+
+/// What it writes stays where it is: a program that could rename or
+/// remove its grant, or a folder on the way to one inside another, could
+/// leave a link there for whoever opens it next. A grant that isn't there
+/// yet is its program's to make, though never as a link.
+#[test]
+fn a_program_never_replaces_what_it_writes() {
+    let temp = link_test_kit::TempDir::new("grants-stay");
+    let root = resolve(&temp);
+    let (home, caches, file) = (
+        root.join("home"),
+        root.join("home/.cache/tool"),
+        root.join("state.json"),
+    );
+    std::fs::create_dir_all(&caches).unwrap();
+    std::fs::write(&file, "{}").unwrap();
+    let locks = root.join("locks");
+    let mut rules = policy(&[]);
+    rules.common.write = vec![home.clone(), caches.clone(), file.clone(), locks.clone()];
+    let read = Reading::of(&rules);
+    let replaced = |path: &Path| {
+        let asked = ["file-write-unlink", "file-write-create"];
+        asked.map(|asked| read.allows(asked, path, What::Link))
+    };
+    for path in [&home, &root.join("home/.cache"), &caches, &file] {
+        assert_eq!(replaced(path), [false; 2], "{}", path.display());
+        // Its contents, mode and times stay its own.
+        for own in ["file-write-data", "file-write-mode", "file-write-times"] {
+            assert!(read.allows(own, path, What::File), "{own}");
+        }
+    }
+    assert_eq!(replaced(&caches.join("made")), [true; 2]);
+    assert_eq!(replaced(&locks), [true, false]);
+    assert!(read.allows("file-write-create", &locks, What::Folder));
+    // Nothing on the way to a grant that it can't write anyway.
+    let above = literal(&root.display().to_string());
+    assert!(!seatbelt_profile(&rules).contains(&format!("(literal {above})")));
 }
 
 /// A harness's home in Link's installation folder is the one grant there that
@@ -696,25 +788,18 @@ fn a_harness_home_in_links_folder_stays_granted() {
             .find(text)
             .unwrap_or_else(|| panic!("{text} in {joined}"))
     };
-    assert!(
-        at(&format!("--bind-try {home} {home}")) < at("--tmpfs /srv/lnk/safe "),
-        "{joined}"
-    );
+    // Beside each other: neither covers the other.
+    at(&format!("--bind-try {home} {home}"));
+    at("--tmpfs /srv/lnk/safe ");
     assert!(!joined.contains(proxy), "{joined}");
     assert!(
         !joined.contains("--ro-bind-try /srv/lnk/safe/agents "),
         "{joined}"
     );
-    let profile = seatbelt_profile(&rules);
-    let deny = profile
-        .find(r#"(deny file-read* file-write* (subpath "/srv/lnk/safe"))"#)
-        .unwrap();
-    let allow = profile.find(&format!(r#"(subpath "{home}")"#)).unwrap();
-    assert!(allow < deny, "{profile}");
-    assert!(
-        !profile.contains(&format!(r#"(allow file-write* (subpath "{proxy}"))"#)),
-        "{profile}"
-    );
+    let tries = [home, proxy, "/srv/lnk/safe/agents"].map(|at| Path::new(at).join("a"));
+    let only = vec![tries[0].clone()];
+    let read = Reading::of(&rules);
+    assert_eq!(read.open(&tries), [only.clone(), only.clone(), only]);
 }
 
 #[test]
@@ -749,28 +834,20 @@ fn what_is_hidden_stays_hidden_but_for_what_the_policy_names_in_it() {
             < at(&format!("--tmpfs {}", settings.display()))
     );
     assert!(at(&format!("--tmpfs {agents}")) < at(&format!("--bind-try {own} {own}")));
-    // What doesn't exist has nothing to hide (and bubblewrap couldn't
-    // mount over it in a read-only home).
-    assert!(!joined.contains("missing"), "{joined}");
-
-    let profile = seatbelt_profile(&rules);
-    let at = |text: &str| {
-        profile
-            .find(text)
-            .unwrap_or_else(|| panic!("{text} in {profile}"))
-    };
-    let deny = format!("(deny file-read* file-write* (subpath \"{agents}\"))");
-    let reopen = format!("(allow file-write* (subpath \"{own}\"))\n");
-    assert!(at("; read-home") < at(&deny));
-    assert!(at(&deny) < profile.rfind(&reopen).unwrap());
-    // Link's settings last, after anything reopened.
+    // What isn't there yet is said too: each start leaves out what surely
+    // still isn't.
     assert!(
-        profile.rfind(&reopen).unwrap()
-            < at(&format!(
-                "(deny file-read* file-write* (subpath \"{}\"))",
-                settings.display()
-            ))
+        joined.contains(&format!("--tmpfs {root}/missing")),
+        "{joined}"
     );
+
+    // macOS: the same, what isn't there yet too.
+    let tries =
+        [&root, &agents, &own, &format!("{root}/missing")].map(|at| Path::new(at).join("a"));
+    let settings = settings.join("a");
+    let [read, written, _] = Reading::of(&rules).open(&[&tries[..], &[settings]].concat());
+    assert_eq!(read, [tries[0].clone(), tries[2].clone()]);
+    assert_eq!(written, [tries[2].clone()]);
 }
 
 #[test]
@@ -790,6 +867,12 @@ fn devices_terminals_and_homebrew_data_stay_closed() {
     assert!(
         seatbelt_profile(&own)
             .contains(r#"(allow network-bind network-inbound (local ip "localhost:18789"))"#)
+    );
+    // And what it runs reaches it there.
+    own.macos.ports.clear();
+    assert!(
+        seatbelt_profile(&own)
+            .contains(r#"(allow network-outbound (remote ip "localhost:18789"))"#)
     );
     // A port it only reaches is never one it serves: no `[::1]:P` taken
     // beside a server on `127.0.0.1:P`.

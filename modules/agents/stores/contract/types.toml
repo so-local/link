@@ -30,6 +30,8 @@ oneOf = [
     { type = "object", required = ["reply", "mark"], additionalProperties = false, properties = { reply = { const = "mark" }, mark = { type = "integer", minimum = 0 } } },
     { type = "object", required = ["reply"], additionalProperties = false, properties = { reply = { const = "file" }, file = "stored" } },
     { type = "object", required = ["reply", "files"], additionalProperties = false, properties = { reply = { const = "files" }, files = { type = "array", items = { type = "string" }, description = "The paths of files, in order" } } },
+    { type = "object", required = ["reply", "files"], additionalProperties = false, properties = { reply = { const = "read" }, files = { type = "array", items = "named", description = "The files read, in order" }, more = { type = "boolean", description = "Whether more follow, read from the last path answered; left out when none do" } } },
+    { type = "object", required = ["reply", "versions"], additionalProperties = false, properties = { reply = { const = "versions" }, versions = { type = "array", items = "version", description = "What each file of a batch came to, in order" } } },
     { type = "object", required = ["reply", "version"], additionalProperties = false, properties = { reply = { const = "wrote" }, version = { type = "integer", minimum = 0, description = "The file's version now" } } },
     { type = "object", required = ["reply", "version"], additionalProperties = false, properties = { reply = { const = "stale" }, version = { type = "integer", minimum = 0, description = "The file's version now, 0 for none: not the one named, so nothing was written" } } },
     { type = "object", required = ["reply"], additionalProperties = false, properties = { reply = { const = "tools" }, tools = { type = "array", items = { type = "string" }, description = "The tools the conversation may use; left out when nothing narrowed it, and it may use every tool" } } },
@@ -75,6 +77,23 @@ description = "A file a store keeps: its bytes, as base64, and its version, whic
 required = ["data", "version"]
 additionalProperties = false
 properties.data = { type = "string" }
+properties.version = { type = "integer", minimum = 0 }
+
+[named]
+type = "object"
+description = "A file a store answers with others: its path, its bytes as base64, and its version"
+required = ["path", "data", "version"]
+additionalProperties = false
+properties.path = { type = "string" }
+properties.data = { type = "string" }
+properties.version = { type = "integer", minimum = 0 }
+
+[version]
+type = "object"
+description = "What one file of a batch came to: written, its new version, or not, its version now, 0 for none"
+required = ["wrote", "version"]
+additionalProperties = false
+properties.wrote = { type = "boolean" }
 properties.version = { type = "integer", minimum = 0 }
 
 [served]

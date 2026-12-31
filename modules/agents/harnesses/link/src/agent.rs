@@ -5,7 +5,7 @@
 
 use std::{collections::BTreeMap, path::PathBuf};
 
-use anyhow::{bail, ensure};
+use anyhow::bail;
 
 use crate::tools::Server;
 pub use link_agent_contract::folder::Folder;
@@ -116,21 +116,9 @@ pub struct Thread(String);
 pub const DEFAULT_THREAD: &str = link_connection_contract::acp::DEFAULT_THREAD;
 
 impl Thread {
-    /// `name`, if it's a thread's: letters, digits, `-`, `_`, `.` and `~`
-    /// (a copy's, `link:main~hermes`), with one `:` between the connection
-    /// and its chat, starting with a
-    /// letter or digit, at most 128 long. Never a path.
+    /// `name`, if it's a thread's ([`link_store_contract::store::check_thread`]).
     pub fn new(name: &str) -> anyhow::Result<Self> {
-        let plain = (1..=128).contains(&name.len())
-            && name.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && name.matches(':').count() <= 1
-            && name
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.:~".contains(&b));
-        ensure!(
-            plain,
-            "{name:?} isn't a thread (such as telegram:123456789)"
-        );
+        link_store_contract::store::check_thread(name)?;
         Ok(Self(name.to_string()))
     }
 

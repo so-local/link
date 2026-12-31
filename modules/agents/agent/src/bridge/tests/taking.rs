@@ -14,20 +14,16 @@ fn the_way_in_carries_messages_from_others() {
     let answer = fake
         .runtime
         .block_on(fake.way_in.fire(Firing {
-            parent: None,
-            delivery: None,
-            occurrence: None,
-            model: None,
             thread: "task-a1b2c3d4e5f6".into(),
             from: "task:a1b2c3d4e5f6".into(),
             text: "Find a source.".into(),
             answer: AnswerTo::Thread("telegram:42".into()),
             hops: 1,
-            tools: None,
             standing: link_connection_contract::access::Standing::Owner,
+            ..Firing::default()
         }))
         .unwrap();
-    assert_eq!(answer, "On Find a source.");
+    assert_eq!(answer.answer, "On Find a source.");
     assert_eq!(
         fake.asked.lock().unwrap().clone(),
         [
@@ -49,17 +45,13 @@ fn the_way_in_carries_messages_from_others() {
     fake.asked.lock().unwrap().clear();
     fake.runtime
         .block_on(fake.way_in.fire(Firing {
-            parent: None,
-            delivery: None,
-            occurrence: None,
-            model: None,
             thread: "task-ffffffffffff".into(),
             from: "task:ffffffffffff".into(),
             text: "Dig.".into(),
             answer: AnswerTo::Thread("task-a1b2c3d4e5f6".into()),
             hops: 2,
-            tools: None,
             standing: link_connection_contract::access::Standing::Owner,
+            ..Firing::default()
         }))
         .unwrap();
     fake.wait_sent(2);
@@ -96,17 +88,13 @@ fn a_teammates_message_is_taken_and_a_strangers_isnt() {
     // Its chain's own test is below: here, room for all of them.
     fake.way_in.hops = Some(100);
     let message = || Firing {
-        parent: None,
-        delivery: None,
-        occurrence: None,
-        model: None,
         thread: "agent-g7h8j9k0m1n2".into(),
         from: "agent:g7h8j9k0m1n2".into(),
         text: "Draft it.".into(),
         answer: AnswerTo::Nowhere,
         hops: 1,
-        tools: None,
         standing: link_connection_contract::access::Standing::Owner,
+        ..Firing::default()
     };
     let refused = fake.runtime.block_on(fake.way_in.fire(message()));
     assert!(
@@ -123,7 +111,7 @@ fn a_teammates_message_is_taken_and_a_strangers_isnt() {
     )
     .unwrap();
     let answer = fake.runtime.block_on(fake.way_in.fire(message())).unwrap();
-    assert_eq!(answer, "On Draft it.");
+    assert_eq!(answer.answer, "On Draft it.");
     assert_eq!(
         fake.asked.lock().unwrap().clone(),
         [asked(
@@ -198,17 +186,13 @@ fn agents_messages_in_a_chat_stop_until_a_person_speaks() {
     // A teammate's answer lands on the chat its message was sent from.
     let chat = "telegram:42";
     let message = |thread: &str, hops: u32| Firing {
-        parent: None,
-        delivery: None,
-        occurrence: None,
-        model: None,
         thread: thread.into(),
         from: "agent:g7h8j9k0m1n2".into(),
         text: "Again.".into(),
         answer: AnswerTo::Nowhere,
         hops,
-        tools: None,
         standing: link_connection_contract::access::Standing::Owner,
+        ..Firing::default()
     };
     let fire = |fake: &Fake, thread: &str, hops| {
         fake.runtime
@@ -291,17 +275,13 @@ fn the_way_in_is_a_bridge() {
         std::thread::sleep(Duration::from_millis(5));
     }
     let task = Firing {
-        parent: None,
-        delivery: None,
-        occurrence: None,
-        model: None,
         thread: format!("task-{}", agents[0].identity.agent),
         from: format!("task:{}", agents[0].identity.agent),
         text: "Look it up.".into(),
         answer: AnswerTo::Nowhere,
         hops: 1,
-        tools: None,
         standing: link_connection_contract::access::Standing::Owner,
+        ..Firing::default()
     };
     let asked = fake.asked.clone();
     link_sandbox_bridge::conformance::check(&link_sandbox_bridge::conformance::Subject {
@@ -375,31 +355,23 @@ fn the_way_in_takes_a_call_only_as_its_proof_says() {
         link_connection_contract::fire(&socket, as_, &firing).map_err(|err| format!("{err:#}"))
     };
     let teammates = || Firing {
-        parent: None,
-        delivery: None,
-        occurrence: None,
-        model: None,
         thread: "agent-g7h8j9k0m1n2".into(),
         from: "agent:g7h8j9k0m1n2".into(),
         text: "Draft it.".into(),
         answer: AnswerTo::Nowhere,
         hops: 1,
-        tools: None,
         standing: link_connection_contract::access::Standing::Owner,
+        ..Firing::default()
     };
     // Its own scheduler's subagent.
     let task = Firing {
-        parent: None,
-        delivery: None,
-        occurrence: None,
-        model: None,
         thread: "task-a1b2c3d4e5f6".into(),
         from: "task:a1b2c3d4e5f6".into(),
         text: "Look.".into(),
         answer: AnswerTo::Nowhere,
         hops: 1,
-        tools: None,
         standing: link_connection_contract::access::Standing::Owner,
+        ..Firing::default()
     };
     assert_eq!(fire(&me, task.clone()).unwrap().answer, "On Look.");
     // A teammate, as itself, to its conversation or their team's.
@@ -445,6 +417,21 @@ fn the_way_in_takes_a_call_only_as_its_proof_says() {
         ..teammates()
     };
     assert!(fire(&writer, scheduling).is_err());
+    // Nor does anyone else give up on its schedules.
+    let given = link_connection_contract::GivenUp {
+        thread: "telegram:42".into(),
+        from: "schedule:a1b2c3d4e5f6".into(),
+        text: "Draft it.".into(),
+        answer: AnswerTo::Chat,
+        why: "out of credit".into(),
+    };
+    for other in [&writer, &stranger] {
+        let refused = link_connection_contract::give_up(&socket, other, &given).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("only the agent's own runner"),
+            "{refused:#}"
+        );
+    }
     // A call naming another agent, proved with this one's key.
     let named_me = Binding {
         identity: me.identity.clone(),

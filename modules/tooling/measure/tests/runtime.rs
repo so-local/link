@@ -421,5 +421,6 @@ fn retained_job_profiles_are_read_without_starting_the_watcher() {
     );
 }
 
+mod by_hand;
 mod source_export;
 mod source_selectors;

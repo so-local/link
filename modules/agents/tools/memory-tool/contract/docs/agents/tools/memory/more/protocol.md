@@ -62,8 +62,8 @@ path its sandbox reads); a command naming another is refused.
 
 ### `allow`
 
-The calls that don't ask: those that only read, and one that writes
-only the agent's notes.
+The calls that don't ask: those that only read, as every call Link
+Memory serves does.
 
 ### `models`
 
@@ -112,30 +112,8 @@ specification, its sandbox file and its harness's contract.
 Every command of the engine's gets the agent's opinions for it: its
 specification's `[tool.memory]` as JSON, `model` the embedding model to rank by
 (`none`: by words only, no `model` printed), `tokens` the most a search
-gives and `notes` the most the agent's notes hold (`"4 KB"`). An engine
+gives. An engine
 refuses one that isn't valid.
-
-### `LNK_MEMORY_NOTES`
-
-Unless the agent's sandbox file locks its instructions (`instructions`
-under `[files] read`, not `write`), `launch show` gets the notes file,
-`<agent>/memory/notes.md`, which the engine may write and nothing else
-of either folder (Link Memory serves it as `remember`). Unset, it
-writes none.
-
-### `LNK_MEMORY_FROM`
-
-Where the agent's harness is sent messages from others (its contract's
-`from`), `launch show` also gets `LNK_MEMORY_FROM` = `1`: each call then
-names its conversation in `_meta` (`link.local/thread`), and the engine
-refuses a call that names none.
-
-### Notes only in the owner's conversation
-
-The engine then writes the notes only in a conversation of the
-owner's, never a teammate's (`agent-<id>`), a team's (`team-<id>`), a
-subagent's (`task-<id>`, which can't prove its parent was the owner's)
-or a stranger's (named as its sender).
 
 ## How Link runs it
 
@@ -145,10 +123,9 @@ adapter's `configure`, as `memory`.
 
 ### Its sandbox
 
-It's run by [`lnk sandbox run`](../../../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) reading `<folder>`, `<agent>`'s
+It's run by [`lnk sandbox run`](../../../../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox) reading `<folder>`, `<agent>`'s
 `chats/` and `skills/`, the program itself and each of
-`programs` installed, and writing `<state>` (`<agent>/memory/<engine>`)
-and, with `LNK_MEMORY_NOTES`, the notes' folder `<agent>/memory`.
+`programs` installed, and writing `<state>` (`<agent>/memory/<engine>`).
 
 ### A store driver's conversations
 
@@ -188,8 +165,7 @@ read as the current one.
 It reads every agent's `<folder>` and its `<agent>`'s conversations and
 skills, the program and the folder each agent's storage bridge's memory
 socket is in (`<runtime>/lnk/agent/memory/<owner digest>/<agent id>/`,
-in the runtime folder), and writes every `<state>`,
-every notes folder and `<dir>`.
+in the runtime folder), and writes every `<state>` and `<dir>`.
 
 ### Its socket
 
@@ -201,7 +177,9 @@ enters.
 ### Its flags
 
 The engine removes its socket and ends once no session has been open
-for a moment, unless run with `--stay`. `--cache <folder>` keeps the
+for a moment, unless run with `--stay`. With `--until-input-ends`, as
+Link runs it, it ends once its input closes too, sessions open or not:
+the program that started it is gone. `--cache <folder>` keeps the
 index of a bound agent `<agents>` doesn't name, in
 `<folder>/<owner>/<agent id>/`, and `--embed <model> --embed-url <url>`
 ranks its searches by meaning; `<agents>` may then be left out.
@@ -225,11 +203,11 @@ true}` or `{"error"}` (`Welcome`, then closed), then MCP as over stdio.
 ### `Bound`
 
 The same with `"bound": {"owner", "service"?, "key", "files"?, "storage"?,
-"notes"?, "index"?}`, where its machine keeps what memory reads off its
+"index"?}`, where its machine keeps what memory reads off its
 folder: its key for this start, which proves each call to its bridges,
 the files bridge's socket where its Home is in a bucket, its places and
-the storage bridge's socket (`link_store_contract::storage::StorageAt`),
-and the most its notes hold where it writes them. `service` identifies
+and the storage bridge's socket (`link_store_contract::storage::StorageAt`).
+`service` identifies
 the service principal the agent acts as when its bridge requires one.
 
 ### `index`
@@ -240,7 +218,7 @@ the files bridge.
 
 ### What it reads and writes, bound
 
-Bound, its conversations, notes (`memory/notes.md`) and index's copy
+Bound, its conversations and index's copy
 are read and written through the storage bridge wherever its machine
 keeps each (the copy as files of its `memory` collection,
 `memory/<engine>/`, `link_store_contract::store::memory_files`), and
@@ -271,7 +249,7 @@ It reads the team's folder's `memory/` through the files bridge, as the
 agent, and keeps its index's copy beside that folder, in the folder's
 storage, where the bridge serves it only to a member granted all of the
 folder: a member granted part of it is refused at its first call. It
-writes no notes and reads no conversations. A `changed` control naming
+reads no conversations. A `changed` control naming
 the team lists that folder again; the agent's `flush` and `end` write
 back and end its teams' sessions with its own.
 
@@ -308,8 +286,8 @@ isn't running.
 
 `connect` reaches the bridge at the memory socket (`lnk-agent`'s
 `bridge::memory_storage`), which changes, besides what the agent's
-sandbox writes, only its `memory` collection and, where its notes are
-written, `memory/notes.md`.
+sandbox writes, only its `memory` collection, never the agent's notes
+(`memory/notes.md`).
 
 ### `Control`
 

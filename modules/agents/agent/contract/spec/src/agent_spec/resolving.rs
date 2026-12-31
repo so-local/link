@@ -109,7 +109,7 @@ pub fn resolve(own: Option<&Spec>, teams: &[Team], known: &Known) -> anyhow::Res
             from.insert(key, whose.clone());
         }
     }
-    let spec: Spec = toml::Value::Table(unflatten(&union))
+    let spec: Spec = toml::Value::Table(unflatten(&union)?)
         .try_into()
         .map_err(|e: toml::de::Error| anyhow::anyhow!("{e}"))?;
     let assembled = spec.instruction_source() == Source::Link;
@@ -134,6 +134,7 @@ pub fn unusual(spec: &Spec) -> Vec<String> {
     let turns = spec.turns.clone().unwrap_or_default();
     let values = [
         turns.rounds,
+        turns.others_rounds,
         turns.calls,
         scheduler.per_day,
         scheduler.subagents,
@@ -168,17 +169,19 @@ fn general(key: &str) -> Option<String> {
     Some(format!("{general}.{leaf}"))
 }
 
-/// Every value of `spec`, by its dotted key (`turns.rounds`); a list is
-/// one value, whole.
-fn leaves(spec: &Spec) -> anyhow::Result<BTreeMap<String, toml::Value>> {
+/// Every value of `spec`, by its dotted key (`turns.rounds`), a name TOML
+/// quotes quoted (`approvals.domains."tool.approval"`); a list is one
+/// value, whole.
+pub fn leaves(spec: &Spec) -> anyhow::Result<BTreeMap<String, toml::Value>> {
     let value = toml::Value::try_from(spec)?;
     let mut out = BTreeMap::new();
     fn walk(prefix: &str, value: &toml::Value, out: &mut BTreeMap<String, toml::Value>) {
         match value {
             toml::Value::Table(table) => {
                 for (key, value) in table {
+                    let key = toml_edit::Key::new(key).to_string();
                     let path = match prefix.is_empty() {
-                        true => key.clone(),
+                        true => key,
                         false => format!("{prefix}.{key}"),
                     };
                     walk(&path, value, out);
@@ -194,23 +197,23 @@ fn leaves(spec: &Spec) -> anyhow::Result<BTreeMap<String, toml::Value>> {
 }
 
 /// `leaves` as tables again.
-fn unflatten(leaves: &BTreeMap<String, toml::Value>) -> toml::Table {
+fn unflatten(leaves: &BTreeMap<String, toml::Value>) -> anyhow::Result<toml::Table> {
     let mut root = toml::Table::new();
     for (key, value) in leaves {
         let mut table = &mut root;
-        let parts: Vec<&str> = key.split('.').collect();
+        let parts = toml_edit::Key::parse(key)?;
         for part in &parts[..parts.len() - 1] {
             table = match table
-                .entry(part.to_string())
+                .entry(part.get().to_string())
                 .or_insert_with(|| toml::Value::Table(toml::Table::new()))
             {
                 toml::Value::Table(inner) => inner,
                 _ => unreachable!("a key is a value or a table, never both"),
             };
         }
-        table.insert(parts[parts.len() - 1].to_string(), value.clone());
+        table.insert(parts[parts.len() - 1].get().to_string(), value.clone());
     }
-    root
+    Ok(root)
 }
 
 impl Resolved {
@@ -238,7 +241,7 @@ impl Resolved {
         for line in text.lines() {
             let trimmed = line.trim();
             if let Some(header) = trimmed.strip_prefix('[').and_then(|h| h.strip_suffix(']')) {
-                table = header.trim().replace('"', "");
+                table = header.trim().to_string();
                 out.push((line.to_string(), None));
                 continue;
             }

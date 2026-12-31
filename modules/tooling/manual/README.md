@@ -10,11 +10,15 @@ registry.
 
 ### Pages
 
-- [Manual](docs/tooling/manual/README.md): `lnk man` browses the documentation tree, offline
+- [Manual](docs/tooling/manual/README.md): The manual browses the documentation tree offline with `lnk man`
 
 ### References
 
-- [Manual Commands](docs/more/reference/modules/tooling/manual.md): Every command the `manual` module offers, from its declarations, in order of the resource each acts on
+- [Manual Commands](docs/more/reference/modules/tooling/manual.md): Look up what each command does and the flags it takes
+
+### More
+
+- [Manual Troubleshooting](docs/tooling/manual/troubleshooting.md): What to do when `lnk man` refuses a lookup, symptom by symptom
 
 <!-- docs-tree:end -->
 

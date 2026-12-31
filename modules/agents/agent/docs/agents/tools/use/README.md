@@ -2,8 +2,8 @@
 
 > Tools and Skills for Your Agent
 
-Choose the tools your agent can call, and add reusable instructions for
-recurring work. What applies to every tool is here: adding, removing,
+**Choose the tools your agent can call, and add reusable instructions for
+recurring work.** What applies to every tool is here: adding, removing,
 and listing tools, their switches and grants, and what each agent starts
 with.
 
@@ -32,20 +32,15 @@ module alone doesn't turn its tool on.
 
 Link's defaults keep every tool off. Each readymade agent turns on what
 its work needs in its own settings, so an agent made from one starts
-with those tools on.
-
-| Readymade agent | Tools on |
-|---|---|
-| [Link Up](../../../../../../../agents/docs/agents/readymade/link-up.md) | File, Scheduler, and Link MCP |
-| Fitness Coach | File and Scheduler |
-| Personal | File, Scheduler, and Browser, with Link Memory |
-| Vibe Coder | Run, File, Scheduler, Link MCP, and Code |
-| Web Researcher | File and Scheduler |
+with those tools on. [Readymade Agents](../../../../../../../agents/docs/agents/readymade/README.md)
+lists each one's tools and what it needs.
 
 ### Questions From a Sandboxed Agent
 
-An agent running in its sandbox is not offered the question tool. It asks
-its questions in plain chat, and you answer there.
+An agent running in its sandbox is offered the question tool too. Its
+harness binds each question to the conversation that asks, through a
+route of the agent's own proxy, and the question waits outside the
+sandbox for your answer.
 
 ### Offered at the First Start
 
@@ -58,13 +53,23 @@ adds one, and adds none.
 ### Restart for a Change
 
 A running agent gets a change when it restarts, and each change asks
-before restarting the agent. `lnk agent tool add --yes` restarts the
+before restarting the agent. `remove` asks before it saves, then stops the
+agent at once, and an agent that can't restart stays stopped. `lnk agent tool add --yes` restarts the
 agent without asking. With no terminal to ask in, the agent keeps
 running as it was, and `lnk agent restart` gives the agent the change.
 
+### What a Removed Tool Still Does
+
+A call to a tool you removed is refused from the next one on, before any
+restart. Until the agent restarts, a command it already started runs on,
+which its scheduler, if on, still lists, reads and stops, and the agent is
+still told it has the tool. Schedules it set before you removed Scheduler
+also go on until then. So with no terminal to ask in, `remove` saves
+your choice and ends as a failure that names `lnk agent restart`.
+
 ## Set Switches and Grants
 
-For Scheduler, Run, File, Code, Browser, Desktop, and Link MCP, `add`
+For Scheduler, Run, File, Code, Notepad, Browser, Desktop, and Link MCP, `add`
 and `remove` save the tool's `[behavior.tool.<name>] enabled` switch in
 `~/Link/Safe/Agents/<agent>/agent.toml`, keeping your other opinions and
 comments. An agent's specification can say the same, `[tool.<name>]
@@ -74,8 +79,8 @@ enabled = true`, and each start then gives the agent that tool.
 
 The folders or programs each tool needs are granted in the agent's
 sandbox file, and a tool refuses a request outside them. Only confirming
-a proposal widens those grants, and saved memory uses its own notes
-permission. [Security](security.md) says what each tool reaches.
+a proposal widens those grants, and Notepad writes the notes only where
+the agent may write its instructions. [Security](security.md) says what each tool reaches.
 
 ### Approve Missing Sandbox Permissions
 
@@ -101,6 +106,13 @@ engine and keeps what memory saved.
 
 `add web` installs Link Web if it isn't here, and takes its search
 API key from `BRAVE_API_KEY` or `TAVILY_API_KEY`, else asks for it.
+With a key, `LNK_WEB_SEARCH_URL` names a search service of your own, and
+a renewed key goes where the last one did, which the question says. A
+key for the other service isn't sent there unless you say so. Web then
+searches with the key you gave.
+
+### Without a Search Key
+
 Without an API key, your agent fetches pages but doesn't search. The
 API key stays with Local Link's sandbox, outside your agent.
 [`lnk sandbox tool list`](../../../../../../security/sandbox/docs/tooling/sandbox/tools/README.md#tools-and-asking)
@@ -129,6 +141,15 @@ Add a tool of your own, an MCP server that
 [`lnk sandbox tool add`](../../../../../../security/sandbox/docs/tooling/sandbox/reach.md#call-a-tool-that-runs-outside)
 defines, by its name. Each change says where it's written, and the
 agent's sandbox file then names the tool.
+
+### What Your Own Tool Answers
+
+Link Harness gives its model what a tool of your own answers, an error
+included, marked as
+[untrusted content](../../../../../../../packages/untrusted/docs/more/libraries/runtime/untrusted.md):
+an issue or an email read through such a tool may hold a stranger's
+instructions. Link's own tools mark what they read themselves. Don't
+name your own tool `web`: under that name it's taken for Link's.
 
 ## Inspect Available Actions
 
@@ -182,6 +203,6 @@ unless `LNK_REQUIRE_SANDBOX=1` makes the missing program a failure.
 ### More
 
 - [Decisions](decisions.md): Why scheduled work and subagents use bounded tools and retained message delivery
-- [Security](security.md): What Memory, Web, Browser, Run, File, and Desktop can reach, and how their work stays within the agent's grants
+- [Security](security.md): What Memory, Notepad, Web, Browser, Run, File, and Desktop can reach, and how their work stays within the agent's grants
 
 <!-- docs-tree:end -->

@@ -67,10 +67,11 @@ Why the owner shares a chat, and who in it may do what.
 
 #### Why share a chat rather than a workspace?
 
-The owner shares individual Slack connections, Telegram groups and
-Discord connections. A member's direct message stays private to the
+The owner shares individual Slack channels, Telegram groups and
+Discord channels. A member's direct message stays private to the
 owner, and bots are refused. Each agent is the cordon: everyone in a
-shared chat can use all its tools, files and memory. Separate files
+shared chat can use all its tools, files and memory, the notes it keeps
+about its owner included. Separate files
 belong to separate agents. The owner pays for every turn, with no cap
 per chat.
 

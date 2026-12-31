@@ -2,7 +2,7 @@
 
 > Shared Files, Commands, and Runtime Contracts
 
-Find the inputs and interfaces that apply across Local Link's programs.
+**Find the inputs and interfaces that apply across Local Link's programs.**
 Each feature's guide explains the feature's own tasks and links here for shared rules.
 
 ## Find a Command
@@ -11,7 +11,9 @@ The [command index](commands.md) lists the commands declared by this build.
 A command's help and owning guide explain arguments and behavior.
 Learn how installed programs are found and how their declarations reach the
 command line in [Link Modules](../modules/README.md). See each command a module
-declares, with usage, arguments, and answer, in [Module Commands](modules.md).
+declares, with usage, arguments, and answer, in [Module Commands](modules.md),
+with [Agents Modules](modules/agents.md) and
+[Tooling Modules](modules/tooling.md) holding those two domains' commands.
 Let bash and zsh finish those commands and their flags on Tab with
 [Shell Completion](../../../core/cli/docs/more/reference/completion.md).
 
@@ -38,9 +40,9 @@ Contributor setup and checks are in [Developing](../developing/README.md).
 ### Pages
 
 - [Environment Variables](environment.md): Find the environment variables declared by Link's commands and libraries, including internal and test overrides
-- [Where Local Link Keeps Things](locations.md): Local Link keeps what's yours in `~/Link` and what it needs in `~/.lnk`
-- [Repository Files](files.md): What each recurring file in the repository is, who reads it and who edits it, so a contributor can tell a declaration from generated data
-- [Command Index](commands.md): Find the commands declared by the core and registered modules
+- [File Locations](locations.md): Local Link keeps what's yours in `~/Link` and what Local Link needs in `~/.lnk`
+- [Repository Files](files.md): Repository Files lists what each recurring file in the repository is, who reads the file, and who edits the file
+- [Command Index](commands.md): Find any `lnk` command here, then open its flags and what each one does
 
 ### References
 

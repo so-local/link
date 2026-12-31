@@ -41,11 +41,8 @@ fn doc_tests(tree: &Tree) -> Vec<Finding> {
             == Some(false);
         let src = root.parent().unwrap_or(package);
         let example = tree
-            .files
-            .iter()
-            .filter(|(path, _)| {
-                path.starts_with(src) && path.extension().is_some_and(|e| e == "rs")
-            })
+            .below(src)
+            .filter(|(path, _)| path.extension().is_some_and(|e| e == "rs"))
             .filter(|(path, _)| owner(&packages, path) == Some(package))
             .find_map(|(path, text)| example(text).map(|line| (path, line)));
         match (off, example) {

@@ -386,6 +386,12 @@ test("agent instructions and files in a program's or test's folder are no pages"
   assert.doesNotThrow(() => docs.tree("en"));
 });
 
+test("generated files in an artifacts folder are no pages", () => {
+  put("agents/artifacts/report.md", "# Report\n\nWhat a tool wrote.\n");
+  assert.equal(docs.page("en", ["agents", "artifacts", "report"]), undefined);
+  assert.doesNotThrow(() => docs.tree("en"));
+});
+
 test("documentation owners cannot escape the repository", () => {
   index(["web/apps/first", "../outside"]);
   assert.throws(() => docs.pages("en"), /owner escapes the repository/);
@@ -556,6 +562,13 @@ test("reference sections open directly and list their child pages in Docs", () =
   assert.deepEqual(docs.page("en", ["config"])!.contents, [{ label: "Specs", href: "/config/specs", description: "Spec formats" }]);
   put("agents/README.md", "# Agents\n\nAgent references.\n");
   assert.deepEqual(docs.tree("en")[1].children.map((node) => node.label), ["Guide"]);
+});
+
+test("the home page shares the site name even when it has a headline", () => {
+  index(["web/apps/first"], [], "heading");
+  put("README.md", "# Home\n\n> Portable Superintelligence\n\nWelcome.\n");
+  assert.equal(docs.page("en", [])?.hook, "Portable Superintelligence");
+  assert.equal(docs.shareTitle("en"), "Example");
 });
 
 test("metadata comes from the homepage and shared labels fall back and refresh", () => {

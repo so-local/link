@@ -1,0 +1,11 @@
+schema = 1
+# What this machine last knew of an agent that left it, held to when it
+# comes back: `~/.lnk/safe/agents/transfers/moved/<id>.known`.
+kind = "moved agent's settings"
+current = 1
+command = "lnk agent move"
+
+[[files]]
+location = "lnk.moved"
+path = "*.known"
+encoding = "json"

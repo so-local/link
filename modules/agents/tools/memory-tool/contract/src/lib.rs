@@ -38,6 +38,16 @@ pub mod tool {
     include!(concat!(env!("OUT_DIR"), "/tool.rs"));
 }
 
+/// About how long `left` is, as a person says it.
+pub fn about(left: std::time::Duration) -> String {
+    let minutes = left.as_secs().div_ceil(60);
+    match minutes {
+        0..=1 => "under a minute".into(),
+        2..=90 => format!("about {minutes} minutes"),
+        _ => format!("about {} hours", (minutes + 30) / 60),
+    }
+}
+
 // The agents file `serve-many` reads, written by Link for each start,
 // naming its schema.
 link_files::specification!(declared::Agents, include_str!("agents.schema.toml"));
@@ -71,8 +81,7 @@ pub fn embedding_together(embed: bool, url: bool) -> Result<(), String> {
 }
 
 /// `bridge`'s flags that go together: a team's name and whether it
-/// writes go with its ID, and notes with the storage bridge they're
-/// written through. Its check hook, for the machine building the line and
+/// writes go with its ID. Its check hook, for the machine building the line and
 /// the program reading it.
 pub fn bridge_flags(args: &tool::MemoryToolBridgeArgs) -> Result<(), String> {
     if args.team.is_none() && (args.team_name.is_some() || args.team_writes) {
@@ -80,9 +89,6 @@ pub fn bridge_flags(args: &tool::MemoryToolBridgeArgs) -> Result<(), String> {
     }
     if args.team.is_some() && args.team_name.is_none() {
         return Err("--team needs --team-name".into());
-    }
-    if args.notes_most.is_some() && args.store.is_none() {
-        return Err("--notes-most needs --store".into());
     }
     Ok(())
 }

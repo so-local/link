@@ -20,6 +20,9 @@ pub fn saved() -> link_files::upgrade::Saved {
 pub struct Config {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub read_sources: Vec<link_harness_wire::evidence::ReadRegistration>,
+    /// What each tool's list was decided by ([`crate::tools::Lists`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_marks: Vec<link_harness_contract::harness::ToolMark>,
     #[serde(default)]
     pub actions: link_harness_contract::sandbox::namespace::Endpoints,
     /// The model and how to reach it: behind its proxy, the proxy's
@@ -80,6 +83,7 @@ impl Config {
     pub fn from_settings(settings: &Settings) -> Self {
         Self {
             read_sources: settings.read_sources.clone(),
+            tool_marks: settings.tool_marks.clone(),
             actions: settings.actions.clone(),
             model: settings.model.duplicate(),
             fallback: settings.fallback.duplicate(),
@@ -155,9 +159,7 @@ impl Config {
     /// `voice`, its
     /// connection's own over them. Left out, it doesn't.
     pub fn takes(&self, thread: &str, kind: crate::event::Kind) -> bool {
-        let connection = thread
-            .split_once(':')
-            .map_or("", |(connection, _)| connection);
+        let connection = link_connection_contract::connection_of(thread).unwrap_or_default();
         let connection = self.opinions().connection(connection);
         let on = match kind {
             crate::event::Kind::Image => connection.images,

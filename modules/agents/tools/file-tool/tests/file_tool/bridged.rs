@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use link_file_tool::{Bridges, Offer, Seen, answer_with};
+use link_file_tool::{Bridges, Caller, Offer, Seen, answer_with};
 use link_sandbox_binding::Binding;
 use link_sandbox_binding::Identity;
 use link_sandbox_binding::Keyring;
@@ -118,15 +118,21 @@ fn encrypted_name(name: &str) -> String {
 }
 
 fn call(session: &Session, name: &str, arguments: Value) -> Value {
+    call_in("telegram:1", session, name, arguments)
+}
+
+/// Call `name` in conversation `thread`, as its harness names it.
+fn call_in(thread: &str, session: &Session, name: &str, arguments: Value) -> Value {
     let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
-        "params": {"name": name, "arguments": arguments}});
+        "params": {"name": name, "arguments": arguments,
+            "_meta": {"link.local/thread": thread, "link.local/standing": "member"}}});
     let write = ["work".to_string(), "skills".to_string()];
     let bridges = Bridges {
         files: &session.client,
         store: session.store.as_ref(),
     };
-    let run = |name: &str, arguments: &Value| {
-        link_file_tool::bridged(&bridges, &write, &session.seen, name, arguments)
+    let run = |caller: &Caller, name: &str, arguments: &Value| {
+        link_file_tool::bridged(&bridges, &write, &session.seen, caller, name, arguments)
     };
     answer_with(&run, &Offer::default(), &message.to_string()).unwrap()["result"].clone()
 }
@@ -312,6 +318,31 @@ fn a_large_change_answers_its_sha256_through_the_bridge() {
         replaced["structuredContent"]["sha256"],
         link_digest::sha256(long.replace("line", "row").as_bytes())
     );
+}
+
+/// A file another conversation of the same session wrote since this one's
+/// read is refused through the bridge too, and its pages are its own.
+#[test]
+fn a_file_another_conversation_changed_is_refused_through_the_bridge() {
+    let dir = TempDir::short("file-bridged-two");
+    let (bridge, _) = bridge(&dir, "work/race.md");
+    let plan = "work/plan.md";
+    let read = |thread: &str| call_in(thread, &bridge, "read", json!({"file_path": plan}));
+    let write = |thread: &str, content: &str| {
+        let arguments = json!({"file_path": plan, "content": content});
+        call_in(thread, &bridge, "write", arguments)
+    };
+    write("telegram:2", "one\n");
+    read("telegram:1");
+    read("telegram:2");
+    write("telegram:2", "b's\n");
+    let why = refused(&write("telegram:1", "a's\n"));
+    assert!(why.contains("changed since it was read"), "{why}");
+    let edit = json!({"file_path": plan, "old_string": "b", "new_string": "a"});
+    let why = refused(&call_in("telegram:1", &bridge, "edit", edit));
+    assert!(why.contains("changed since it was read"), "{why}");
+    assert_eq!(said(&read("telegram:1")), numbered("b's\n"));
+    assert_eq!(write("telegram:1", "a's\n")["isError"], Value::Null);
 }
 
 /// A file read on from a later line is paged from the text read from its

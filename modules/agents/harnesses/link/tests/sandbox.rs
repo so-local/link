@@ -19,25 +19,21 @@ use serde_json::{Value, json};
 /// An OpenAI-compatible model: offered `memory__search`, it calls it for
 /// "Albuquerque"; given its answer, it says it back. It keeps what it
 /// was asked.
-async fn fake_model() -> (u16, common::Asked) {
-    common::fake_model(|body, _| {
-        let last = body["messages"].as_array().unwrap().last().unwrap().clone();
-        let offered = body["tools"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .any(|t| t["function"]["name"] == "memory__search");
-        let delta = match (last["role"].as_str(), offered) {
-            (Some("user"), true) => json!({"tool_calls": [{"index": 0, "id": "call_1",
-                "type": "function", "function": {"name": "memory__search",
-                "arguments": "{\"query\": \"Albuquerque\"}"}}]}),
-            _ => {
-                json!({"content": format!("Found: {}", link_untrusted::unfenced(last["content"].as_str().unwrap_or("nothing")))})
-            }
-        };
-        vec![common::delta(delta)]
+fn fake_model() -> common::Model {
+    common::model(common::Script {
+        rules: vec![link_model_stand_in::Rule {
+            when: String::new(),
+            tool: Some("^memory__search$".into()),
+            arguments: Some(json!({"query": "Albuquerque"})),
+            say: "Found: {result}".into(),
+            no_tool: "Found: {result}".into(),
+            calls: Vec::new(),
+            pick: None,
+            before: String::new(),
+            again: false,
+        }],
+        ..common::Script::default()
     })
-    .await
 }
 
 /// In the sandbox: Link Harness as `lnk agent start` runs it, and one
@@ -66,7 +62,8 @@ async fn link_harness_searches_memory_through_the_tool_bridge() {
         "# Trip\n\nWe drive to Albuquerque on Friday, leaving at 7.\n",
     )
     .unwrap();
-    let (port, asked) = fake_model().await;
+    let asked = fake_model();
+    let port = asked.port();
     std::fs::write(
         harness_home.join("config.json"),
         json!({"schema": 1, "endpoint_key": "test-key", "model": {"provider": "local", "name": "fake",
@@ -119,14 +116,14 @@ async fn link_harness_searches_memory_through_the_tool_bridge() {
         .lines()
         .find_map(|l| l.strip_prefix("ANSWER "))
         .unwrap_or_else(|| panic!("{text}\n{log}"));
-    let said = answer;
+    assert!(answer.starts_with("Found: "), "{answer}\n{log}");
+    // The model was offered Link Memory's tools, by their own names.
+    let asked = asked.asked();
+    assert_eq!(asked.len(), 2, "{asked:?}");
     // Link Memory's answer: the note, found by the model's call.
+    let said = asked[1]["messages"].to_string();
     assert!(said.contains("memory/notes/trip.md"), "{said}\n{log}");
     assert!(said.contains("leaving at 7"), "{said}");
-
-    // The model was offered Link Memory's tools, by their own names.
-    let asked = asked.lock().unwrap().clone();
-    assert_eq!(asked.len(), 2, "{asked:?}");
     let mut offered: Vec<&str> = asked[0]["tools"]
         .as_array()
         .unwrap()

@@ -1,4 +1,4 @@
-# Specifications and Command Lines
+# Specification Flags
 
 Specifications and command-line flags are two inputs to the same typed configuration. Every specification field has a flag spelled as its key in the file, and every flag without a dot is a runtime argument.
 
@@ -47,7 +47,7 @@ A key at the top of the file is its own flag, such as `--os` for `os` or `--env`
 
 #### Runtime Flags
 
-A flag whose first word is a top-level field is a field flag, unless the command's runtime flags claim it. No runtime flag shares a top-level field's name, which a check over every command's declaration holds, so [`lnk box create --name`](../../../../modules/compute/box/docs/services/boxes/guide.md#create-a-box) keeps naming the box while its specification's own name is `--spec.name`. Help lists the field flags under their own heading, after the runtime flags.
+A flag whose first word is a top-level field is a field flag, unless the command's runtime flags claim it. No runtime flag shares a top-level field's name, which a check over every command's declaration holds, so [`lnk box create --name`](../../../../modules/compute/box/docs/services/boxes/README.md#create-a-box) keeps naming the box while its specification's own name is `--spec.name`. Help lists the field flags under their own heading, after the runtime flags.
 
 #### Shorthands
 
@@ -258,7 +258,7 @@ Every command reads `lnk <group> <verb> [<object>] [--flags]`, so a word in one 
 
 #### The positional
 
-A positional is what the verb acts on, and only that. Anything else is a flag: [`lnk agent move here --agent work`](../../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud), never `lnk agent move work here`. The agent is `--agent` on every [`lnk agent`](../../../../modules/agents/agent/docs/agents/README.md#agents) command but those that make or end it, where it's the object: [`lnk agent create work`](../../../../modules/agents/agent/docs/agents/start/create.md#create-on-a-hosting-account) and [`lnk agent delete work`](../../../../modules/agents/agent/docs/agents/start/create.md#delete-an-agent).
+A positional is what the verb acts on, and only that. Anything else is a flag: [`lnk agent move here --agent work`](../../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud), never `lnk agent move work here`. The agent is `--agent` on every [`lnk agent`](../../../../modules/agents/agent/docs/agents/README.md#agents) command but those that make or end it, where it's the object: [`lnk agent create work`](../../../../modules/agents/agent/docs/agents/start/create.md#name-your-agent) and [`lnk agent delete work`](../../../../modules/agents/agent/docs/agents/start/create.md#delete-an-agent).
 
 #### One slot, one kind
 
@@ -391,7 +391,7 @@ A specification still names what belongs to whoever runs it, such as a sandbox's
 
 #### A specification shown, not run
 
-A command shows what a specification would do and does nothing, as [`lnk box size list`](../../../../modules/compute/box/docs/services/boxes/size/README.md#list-matching-machines) and [`lnk sandbox check`](../../../../modules/security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) do. [Decisions](../../../config/specs/decisions.md#does-each-specification-keep-its-own-rules) says why specifications work this way.
+A command shows what a specification would do and does nothing, as [`lnk box size list`](../../../../modules/compute/box/docs/services/boxes/size/README.md#list-matching-machines) and [`lnk sandbox check`](../../../../modules/security/sandbox/docs/tooling/sandbox/README.md#sandbox) do. [Decisions](../../../config/specs/decisions.md#does-each-specification-keep-its-own-rules) says why specifications work this way.
 
 ### Control and Publication
 
@@ -458,7 +458,7 @@ runs = ["curl"]
 refused_commands = ["sh", "ls"]
 ```
 
-One runner per group reads every case, in the tests of the crate that owns the specification, and every specification that reads is printed and read back as itself. The sandbox's runner (`modules/security/sandbox/tests/specs.rs`) runs [`lnk sandbox check --spec`](../../../../modules/security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) on it, and the box module's (`modules/compute/box/tests/box/specs.rs`) runs its matching against a fake cloud's sizes, with `[expect] size = ...` or `error = ...`. A specification that must be refused is a case too, and its `[expect] invalid` holds the words of the error it gets.
+One runner per group reads every case, in the tests of the crate that owns the specification, and every specification that reads is printed and read back as itself. The sandbox's runner (`modules/security/sandbox/tests/specs.rs`) runs [`lnk sandbox check --spec`](../../../../modules/security/sandbox/docs/tooling/sandbox/README.md#sandbox) on it, and the box module's (`modules/compute/box/tests/box/specs.rs`) runs its matching against a fake cloud's sizes, with `[expect] size = ...` or `error = ...`. A specification that must be refused is a case too, and its `[expect] invalid` holds the words of the error it gets.
 
 ### Policy cases
 

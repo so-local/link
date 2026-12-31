@@ -8,7 +8,7 @@ const CHILD_HOME: &str = "LNK_TEST_WRITE_HOME";
 fn a_private_write_completes_under_its_callers_directory_lock() {
     let root = link_test_kit::TempDir::new("write-directory-lock");
     let child = link_test_kit::process::ChildGroup::spawn(
-        link_test_kit::env::command(std::env::current_exe().unwrap(), &root)
+        link_test_kit::env::command(link_secretive::process::program().unwrap(), &root)
             .args([
                 "--exact",
                 "maintenance::tests::directory_lock_child",

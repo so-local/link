@@ -103,10 +103,26 @@ pub fn default_programs(
     first: &Path,
     release: bool,
 ) -> Vec<String> {
+    with_components(found, first, release, &[])
+}
+
+/// The default module set plus the bundle's named component modules.
+/// An additional workspace contributes only those explicitly selected
+/// components, never its service programs or test fixtures.
+pub(crate) fn with_components(
+    found: &BTreeMap<String, Found>,
+    first: &Path,
+    release: bool,
+    components: &[PathBuf],
+) -> Vec<String> {
     found
         .iter()
         .filter(|(name, f)| {
-            f.source == first && (*name == "lnk" || (f.module && (!release || f.released)))
+            let selected = f.source == first
+                || components
+                    .iter()
+                    .any(|component| f.manifest == component.join("Cargo.toml"));
+            selected && (*name == "lnk" || (f.module && (!release || f.released)))
         })
         .map(|(name, _)| name.clone())
         .collect()
@@ -142,5 +158,48 @@ mod tests {
             ["lnk", "lnk-agent", "lnk-box"]
         );
         assert!(default_programs(&found, Path::new("/other"), false).is_empty());
+    }
+
+    #[test]
+    fn named_components_are_downloadable_without_packing_other_workspaces_whole() {
+        let public = PathBuf::from("/public");
+        let extra = PathBuf::from("/tools");
+        let component = extra.join("example");
+        let program = |source: &Path, folder: &Path, module: bool, released: bool| Found {
+            package: String::new(),
+            manifest: folder.join("Cargo.toml"),
+            target_dir: PathBuf::new(),
+            source: source.into(),
+            module,
+            released,
+        };
+        let found = BTreeMap::from([
+            ("lnk".into(), program(&public, &public, false, true)),
+            ("lnk-agent".into(), program(&public, &public, true, true)),
+            (
+                "lnk-example".into(),
+                program(&extra, &component, true, false),
+            ),
+            (
+                "lnk-fixture".into(),
+                program(&extra, &component, false, true),
+            ),
+            (
+                "lnk-other".into(),
+                program(&extra, &extra.join("other"), true, true),
+            ),
+        ]);
+        assert_eq!(
+            default_programs(&found, &public, false),
+            ["lnk", "lnk-agent"]
+        );
+        assert_eq!(
+            with_components(&found, &public, false, std::slice::from_ref(&component)),
+            ["lnk", "lnk-agent", "lnk-example"]
+        );
+        assert_eq!(
+            with_components(&found, &public, true, &[component]),
+            ["lnk", "lnk-agent"]
+        );
     }
 }

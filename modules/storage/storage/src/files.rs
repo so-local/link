@@ -5,10 +5,13 @@
 //! Paths inside a folder are always relative and `/`-separated
 //! (`photos/2019/a.jpg`), the same in its bucket.
 
+use link_storage_contract::kept_here;
+use std::ffi::OsStr;
 use std::path::{Component, Path, PathBuf};
 
 use crate::said;
 use anyhow::{anyhow, bail};
+use link_files::nofollow::step_down;
 use link_format::{Foreign, WithinExt, sentence};
 use link_storage_contract::{FOLDERS, Folders, Owned};
 pub use link_storage_contract::{Owner, OwnerKind};
@@ -462,11 +465,19 @@ pub fn check_folders(folders: &[Folder], home: &Path, config: &Path) -> anyhow::
 pub fn config_lock() -> anyhow::Result<std::fs::File> {
     let dir = config_dir()?;
     link_files::create_private_dir(&dir)?;
+    waited_lock(&dir.join("lock-config"))
+}
+
+/// The lock file `path`, held until it's dropped: waited for, and said
+/// while another command holds it.
+pub(crate) fn waited_lock(path: &Path) -> anyhow::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.create(true).truncate(false).write(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let lock = options.open(dir.join("lock-config"))?;
+    let lock = options
+        .open(path)
+        .within(format!("opening {}", path.display()))?;
     if lock.try_lock().is_err() {
         said::note(sentence!(
             "Waiting for another lnk storage command to finish."
@@ -479,12 +490,6 @@ pub fn config_lock() -> anyhow::Result<std::fs::File> {
 /// The module's settings, keys and engine: `~/.lnk/safe/storage`.
 pub fn config_dir() -> anyhow::Result<PathBuf> {
     link_files::layout::Hidden::Storage.try_path()
-}
-
-/// Names a folder keeps for itself, never pushed: `.link` at the top
-/// (Link's own objects in a cloud) and Finder's `.DS_Store`.
-fn skipped(relative: &str) -> bool {
-    relative == ".link" || relative.starts_with(".link/") || relative.ends_with(".DS_Store")
 }
 
 /// What the user typed, as a folder (its index in `folders`) and a path
@@ -528,7 +533,7 @@ pub fn locate(folders: &[Folder], cwd: &Path, arg: &str) -> anyhow::Result<(usiz
         .map(|c| c.as_os_str().to_str().within("paths must be UTF-8"))
         .collect::<anyhow::Result<Vec<_>>>()?
         .join("/");
-    if skipped(&relative) {
+    if kept_here(&relative) {
         bail!("{arg} is Link's own, not something to push");
     }
     Ok((index, relative))
@@ -598,17 +603,7 @@ impl Stamp {
     }
 }
 
-/// Whether rclone would store `name` under another name: control
-/// characters, and the look-alikes rclone itself uses for them and for
-/// `.` and `/`. Two such files could be taken for one another, so they
-/// aren't backed up.
-pub fn reencoded(name: &str) -> bool {
-    name.chars().any(|c| {
-        c.is_control()
-            || ('\u{2400}'..='\u{2421}').contains(&c)
-            || matches!(c, '\u{201B}' | '\u{FF0E}' | '\u{FF0F}')
-    })
-}
+pub use link_storage_contract::reencoded;
 
 /// Whether `path` (from a cloud's listing) stays inside a folder:
 /// relative, with no empty, `.` or `..` part.
@@ -616,6 +611,12 @@ pub fn safe_path(path: &str) -> bool {
     !path.is_empty()
         && !path.starts_with('/')
         && path.split('/').all(|part| !matches!(part, "" | "." | ".."))
+}
+
+/// The folder `path` (in the bucket, with `/`) is in, and its name there.
+pub fn split(path: &str) -> (&Path, &OsStr) {
+    let (within, name) = path.rsplit_once('/').unwrap_or(("", path));
+    (Path::new(within), OsStr::new(name))
 }
 
 /// Whether every folder on the way from `root` to `relative` (not its
@@ -659,7 +660,7 @@ pub fn walk(root: &Path, relative: &str) -> anyhow::Result<Vec<Local>> {
 
 fn visit(path: &Path, relative: &str, found: &mut Vec<Local>) -> anyhow::Result<()> {
     let meta = std::fs::symlink_metadata(path).within(format!("reading {}", path.display()))?;
-    if skipped(relative) {
+    if kept_here(relative) {
         return Ok(());
     }
     // Checked on every name, including one given directly.
@@ -758,11 +759,14 @@ pub fn remove_empty_parents(root: &Path, files: &[&str]) {
     }
     dirs.sort_by_key(|d| std::cmp::Reverse(d.matches('/').count()));
     for dir in dirs {
-        let path = root.join(&dir);
-        if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_dir()) {
-            // Fails, harmlessly, unless it's empty.
-            let _ = std::fs::remove_dir(&path);
-        }
+        let (within, name) = split(&dir);
+        let removed = step_down(root, within, None).and_then(|within| within.remove_folder(name));
+        // One with files left in it stays, as it's to.
+        let removed = match removed {
+            Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty => Ok(()),
+            removed => removed,
+        };
+        link_format::aside_unless_missing(&root.join(&dir), removed);
     }
 }
 

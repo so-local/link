@@ -1,5 +1,5 @@
 //! Crossing harnesses: a command of Link's namespaces, or a name another
-//! harness gives one (`/chat:create`, `/new`, `/clear`), typed to a harness
+//! harness gives one (`/chat:reset`, `/new`, `/clear`, `/reset`), typed to a harness
 //! that knows the action by another of its names, goes to it by that
 //! one, so nothing an owner used is lost in the move.
 
@@ -7,6 +7,10 @@ use std::collections::HashSet;
 
 use agent_client_protocol::schema::v1::{ContentBlock, PromptRequest, TextContent};
 use link_component::actions::{Actions, Surface, command_name};
+use link_harness_contract::store::conversations::NEW;
+
+/// Those of Link's actions whose command carries a message to the model.
+const ASKS: [&str; 4] = ["chat:goal", "chat:queue", "chat:steer", "skill:write"];
 
 /// Each action an agent's commands offer: its name, then its aliases,
 /// without their `/`, as the namespaces' modules' `actions.toml` say.
@@ -14,12 +18,17 @@ pub(crate) struct Names(Vec<Vec<String>>);
 
 impl Names {
     /// Of Link's namespaces: the agent module's (`chat`, `skill`) and the
-    /// model module's.
-    pub fn link() -> Self {
-        Self::of([
-            link_agent_contract::actions(),
-            link_model_contract::actions(),
-        ])
+    /// model module's. Read once, and only the names kept: each message
+    /// asks for them, and the files hold every command of Link's, flags
+    /// and all.
+    pub fn link() -> &'static Self {
+        static NAMES: std::sync::LazyLock<Names> = std::sync::LazyLock::new(|| {
+            Names::of([
+                link_agent_contract::read_actions(),
+                link_model_contract::actions(),
+            ])
+        });
+        &NAMES
     }
 
     pub fn of(actions: impl IntoIterator<Item = Actions>) -> Self {
@@ -44,10 +53,34 @@ impl Names {
     /// Whether `text` names a registered command whose spelling may need
     /// the session's advertised commands.
     pub fn recognizes(&self, text: &str) -> bool {
-        text.trim()
-            .strip_prefix('/')
-            .and_then(|text| text.split_whitespace().next())
-            .is_some_and(|name| self.0.iter().any(|names| names.iter().any(|n| n == name)))
+        self.typed(text).is_some()
+    }
+
+    /// The action `text` is the command of, by the name Link's commands
+    /// give it (`chat:stop`), whichever of its names was typed.
+    pub fn typed(&self, text: &str) -> Option<&str> {
+        let typed = text.trim().strip_prefix('/')?;
+        let name = typed.split_whitespace().next()?;
+        let named = self.0.iter().find(|names| names.iter().any(|n| n == name));
+        named?.first().map(String::as_str)
+    }
+
+    /// Whether `text`, a command its harness offers, controls the harness: one
+    /// of its own `controls`, or an action of Link's. Any other, such as a
+    /// skill's, asks the model something, and so is a message.
+    pub fn controls(&self, text: &str, controls: &[&str]) -> bool {
+        let typed = text.trim().strip_prefix('/').unwrap_or_default();
+        let name = typed.split_whitespace().next().unwrap_or_default();
+        controls.contains(&name)
+            || self
+                .typed(text)
+                .is_some_and(|action| !ASKS.contains(&action))
+    }
+
+    /// Whether `text` begins the conversation anew, whichever of the
+    /// command's names was typed.
+    pub fn clears(&self, text: &str) -> bool {
+        self.typed(text) == NEW.strip_prefix('/')
     }
 
     /// `text` as the harness, which offers the commands `offered`, knows
@@ -81,6 +114,31 @@ impl Names {
     }
 }
 
+/// `prompt`, a harness's own command that begins a conversation anew, as
+/// Link names it, then what was typed after it, where its harness
+/// `takes_words` as the new one's first message.
+pub(crate) fn cleared(prompt: &PromptRequest, takes_words: bool) -> PromptRequest {
+    let words = match prompt.prompt.as_slice() {
+        [ContentBlock::Text(said)] if takes_words => {
+            let after = said.text.trim().split_once(char::is_whitespace);
+            after.map(|(_, words)| words.trim())
+        }
+        _ => None,
+    };
+    let texts = std::iter::once(NEW).chain(words);
+    let blocks = texts.map(|text| ContentBlock::Text(TextContent::new(text)));
+    let mut named = prompt.clone();
+    named.prompt = blocks.collect();
+    named
+}
+
+/// Whether `text` is one of the commands a harness has `offered`.
+pub(crate) fn offers(offered: &HashSet<String>, text: &str) -> bool {
+    let typed = text.trim().strip_prefix('/');
+    let name = typed.and_then(|typed| typed.split_whitespace().next());
+    name.is_some_and(|name| offered.contains(name))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,7 +153,7 @@ mod tests {
         // Claude Code's: a new conversation is its /clear.
         let claude = offered(&["clear", "model", "compact"]);
         assert_eq!(
-            names.crossed("/chat:create", &claude).as_deref(),
+            names.crossed("/chat:reset", &claude).as_deref(),
             Some("/clear")
         );
         assert_eq!(names.crossed("/new", &claude).as_deref(), Some("/clear"));
@@ -107,12 +165,12 @@ mod tests {
         let codex = offered(&["new", "status"]);
         assert_eq!(names.crossed("/new", &codex), None);
         assert_eq!(
-            names.crossed("/chat:create", &codex).as_deref(),
+            names.crossed("/chat:reset", &codex).as_deref(),
             Some("/new")
         );
         // Link Harness's names: as they are.
         assert_eq!(
-            names.crossed("/chat:create", &offered(&["chat:create"])),
+            names.crossed("/chat:reset", &offered(&["chat:reset"])),
             None
         );
     }

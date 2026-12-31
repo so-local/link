@@ -1,6 +1,6 @@
 # Delivery Protocol
 
-The Telegram adapter’s delivery commands connect a shared hosting process to its native service. These commands are run by Link; the normal connection workflow stays in the [guide](../guide.md).
+The Telegram adapter’s delivery commands connect a shared hosting process to its native service. These commands are run by Link; [Telegram](../README.md) says how to connect a bot yourself.
 
 ## Pushed to a webhook
 
@@ -23,7 +23,24 @@ refuses `setWebhook`, `logOut` and `close`.
 secret is refused ([Security](../security.md) has how, and how the secret
 rolls), one from anyone you didn't allow is dropped, and yours or a
 shared group's member's is kept, as the bridge keeps it (in a group,
-only a mention of the bot or a reply to it).
+only a mention of the bot or a reply to it, whatever `groups` says).
+
+### One Bot Every Owner Shares
+
+A bot many owners share, each pairing their own direct message with it,
+is handed `"pairs": true` in its settings. Its `sift` reads direct
+messages alone: `/start <code>` asks to pair the chat by the
+single-use code its owner was given, `/stop` or blocking the bot ends
+the pairing, and any other direct message is kept whoever sent it, with
+the chat it came in. The host that holds the pairings checks that chat
+against them and wakes no agent for a chat no pairing names.
+
+### Groups and Blocks
+
+A group's message is dropped, and
+when someone adds the bot to a group, `sift` answers the push by
+leaving it. `hook` asks Telegram for the bot's own membership changes
+beside its messages, which is how a block or a group is learned.
 
 ### Answer it
 

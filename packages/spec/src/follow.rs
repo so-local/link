@@ -7,7 +7,7 @@
 //! is asked until a name is read.
 //!
 //! A model's tool is the module `<tool>-tool`, so a tool renamed is its
-//! module renamed in the core's history, and a call (`memory__remember`)
+//! module renamed in the core's history, and a call (`memory__search`)
 //! is the command `<tool>-tool <call>`, renamed in its module's history.
 
 use std::{
@@ -92,7 +92,7 @@ impl References {
         Ok(now)
     }
 
-    /// The name a recorded call (`memory__remember`) has today, for a
+    /// The name a recorded call (`memory__search`) has today, for a
     /// program replaying a conversation to its model. It's never refused:
     /// a call to a tool or command since removed keeps its name, as does
     /// one that names no tool of Link's.
@@ -132,6 +132,9 @@ impl Follow for References {
             Reference::Module => self.module(name),
             Reference::Tool => self.tool(name),
             Reference::Command => self.command(name),
+            // A model follows retirement, never history: the models'
+            // follower answers it before this one is asked.
+            Reference::Model => Ok(name.to_string()),
         }
     }
 }
@@ -162,7 +165,7 @@ pub fn release() -> anyhow::Result<&'static References> {
         .map_err(|e| anyhow::anyhow!("the release's history couldn't be read: {e}"))
 }
 
-/// The name a recorded call (`memory__remember`) has today, for a program
+/// The name a recorded call (`memory__search`) has today, for a program
 /// replaying a conversation to its model ([`References::call`]). The
 /// release's history is asked only for a name a call of Link's tools can
 /// have, holding [`TOOL_SEPARATOR`]. Never refused: where the history

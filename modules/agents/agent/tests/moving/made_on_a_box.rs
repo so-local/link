@@ -23,14 +23,42 @@ fn made_on_b1(world: &World) -> Output {
             "b1",
             "--harness",
             "plain",
+            "--model.service",
+            "anthropic",
             "--no-sandbox",
             "--run.files",
             &files,
             "--yes",
         ])
         .env("ANTHROPIC_API_KEY", "sk-ant-handed")
+        .env("HTTPS_PROXY", crate::common::UNREACHED)
+        .env("NO_PROXY", "")
         .output()
         .unwrap()
+}
+
+#[test]
+fn an_available_remote_key_never_selects_the_targets_service() {
+    let world = World::new("remote-unselected-service");
+    let made = world
+        .lnk_agent_command(&["create", "side", "--on", "b1", "--no-sandbox", "--yes"])
+        .env("ANTHROPIC_API_KEY", "sk-ant-unselected-service")
+        .env("HTTPS_PROXY", crate::common::UNREACHED)
+        .env("NO_PROXY", "")
+        .output()
+        .unwrap();
+    let said = text(&made);
+    assert!(!made.status.success(), "{said}");
+    assert!(
+        said.contains("Which model service") && said.contains("--model.service"),
+        "{said}"
+    );
+    assert!(!on_b1(&world));
+    let ran = std::fs::read_to_string(world.root.join("ran-there")).unwrap();
+    assert!(
+        !ran.contains("--key-on-stdin") && !ran.contains("sk-ant-unselected-service"),
+        "{ran}"
+    );
 }
 
 /// This computer's notes of where its agents went.
@@ -60,6 +88,12 @@ fn listed(world: &World, name: &str) -> Vec<serde_json::Value> {
 
 /// `lnk box delete b1`'s question to this module: what lives only on b1.
 fn held_on_b1(world: &World) -> serde_json::Value {
+    held_on(world, "b1")
+}
+
+/// `lnk box delete <name>`'s question to this module: what lives only on
+/// that box.
+pub(super) fn held_on(world: &World, name: &str) -> serde_json::Value {
     let mut asking = world
         .lnk_agent_command(&["--link-answer", "box.held"])
         .stdin(Stdio::piped())
@@ -69,7 +103,9 @@ fn held_on_b1(world: &World) -> serde_json::Value {
         .unwrap();
     std::io::Write::write_all(
         &mut asking.stdin.take().unwrap(),
-        br#"{"protocol": 1, "question": {"name": "b1", "machine_id": ""}}"#,
+        serde_json::json!({"protocol": 1, "question": {"name": name, "machine_id": ""}})
+            .to_string()
+            .as_bytes(),
     )
     .unwrap();
     let answered = asking.wait_with_output().unwrap();

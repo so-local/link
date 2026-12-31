@@ -14,9 +14,13 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use anyhow::{bail, ensure};
-use link_sandbox_client::{Confinement, Net, Programs, SYSTEM_FOLDERS, socket_folders};
+use link_sandbox_client::{Confinement, Net, Programs, WriteRefused};
 
+mod on_path;
+mod programs;
 mod resolved;
+mod sockets;
+pub use programs::programs;
 pub use resolved::Resolved;
 
 pub use link_sandbox_contract::spec::{
@@ -125,7 +129,7 @@ fn things_data(link: &Path, hidden: &Path) -> anyhow::Result<Vec<PathBuf>> {
 /// An error if `c`, from a spec, reaches what no spec may: Link's settings
 /// and agents' folders (`hidden`, `link_sandbox_contract::hidden_dirs`), a write
 /// that leads out of the sandbox ([`written`]), a folder of other
-/// programs' sockets ([`socket_folders`]), or the spec itself (when it's
+/// programs' sockets ([`sockets`]), or the spec itself (when it's
 /// from a file). What it refuses is the spec's writer's to change, never
 /// a fault of Link's ([`link_format::refused`]).
 pub fn check(c: &Confinement, machine: &Machine) -> anyhow::Result<()> {
@@ -143,14 +147,14 @@ fn checked(c: &Confinement, machine: &Machine) -> anyhow::Result<()> {
             path.display()
         );
     }
-    for path in c.read.iter().chain(&c.hide) {
+    for path in c.read.iter().chain(&c.keep).chain(&c.hide) {
         inside_closed(path, &closed)?;
     }
     for path in &c.write {
-        written(path, machine)?;
+        written(path, &c.keep, machine, false)?;
     }
     for path in &c.read {
-        sockets(path)?;
+        sockets::refused(path)?;
     }
     Ok(())
 }
@@ -169,7 +173,48 @@ pub fn given_write(folder: &Path, machine: &Machine) -> anyhow::Result<()> {
         "{} isn't a folder, in full, to write",
         folder.display()
     );
-    written(folder, machine)
+    written(folder, &[], machine, false)
+}
+
+/// Which of `folders`, writes named in a file, no file may write
+/// ([`written`]), with `keep` kept read only, and why: for a file another command reads, such as an
+/// agent's sandbox file.
+pub fn writes_refused(
+    folders: &[PathBuf],
+    keep: &[PathBuf],
+    machine: &Machine,
+) -> anyhow::Result<Vec<WriteRefused>> {
+    // What fails to be found of this machine is no refusal of a folder's.
+    machine.closed()?;
+    // A tool runs outside every sandbox, so what it runs is yours to give.
+    let tools = crate::bridges::tools::list(&link_sandbox_proxy::wire::dir()?);
+    let mut refused: Vec<WriteRefused> = folders
+        .iter()
+        .filter_map(|folder| {
+            let why = written(folder, keep, machine, true).err()?;
+            Some(WriteRefused {
+                tool: false,
+                folder: folder.clone(),
+                why: format!("{why:#}"),
+            })
+        })
+        .collect();
+    for folder in folders {
+        for tool in &tools {
+            if crate::bridges::tools::writable::runs_in(tool, folder)? {
+                refused.push(WriteRefused {
+                    tool: true,
+                    folder: folder.clone(),
+                    why: format!(
+                        "tool {} runs from or reads it, outside every sandbox",
+                        tool.name
+                    ),
+                });
+                break;
+            }
+        }
+    }
+    Ok(refused)
 }
 
 /// An error if `path`, as written or resolved, is inside Link's settings
@@ -186,12 +231,20 @@ fn inside_closed(path: &Path, closed: &[PathBuf]) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// The folders of Link's data in `settings` a spec may write: a harness's
+/// own home. Programs outside a sandbox trust what the rest holds.
+fn written_data(settings: &Path) -> impl Iterator<Item = PathBuf> {
+    crate::constants::WRITTEN_DATA
+        .iter()
+        .map(|place| link_sandbox_confine::resolve(&place.at(settings)))
+}
+
 /// An error if writing `path` leads out of the sandbox: inside or holding
 /// Link's settings or an agent's folder, in a project's dot files, your
 /// home itself, a dot folder in it, `~/bin`, `~/Library`, the system's, a
-/// folder on the run's `PATH`, one of other programs' sockets, or holding
+/// folder on the run's `PATH` that isn't one of `keep`, one of other programs' sockets, or holding
 /// the spec itself.
-fn written(path: &Path, machine: &Machine) -> anyhow::Result<()> {
+fn written(path: &Path, keep: &[PathBuf], machine: &Machine, linked: bool) -> anyhow::Result<()> {
     let real = link_sandbox_confine::resolve;
     let mut closed = machine.closed()?;
     let programs = machine
@@ -200,6 +253,15 @@ fn written(path: &Path, machine: &Machine) -> anyhow::Result<()> {
     closed.extend([programs.clone(), real(&programs)]);
     let system_programs = link_files::layout::SystemRoot::Exec.path();
     closed.extend([system_programs.clone(), real(&system_programs)]);
+    let run_path: Vec<PathBuf> = std::env::split_paths(machine.run_path)
+        .filter(|dir| dir.is_absolute())
+        .collect();
+    let mut named = vec![machine.home.join("bin"), machine.home.join("Library")];
+    named.extend(closed.iter().chain(&run_path).cloned());
+    let path = &match cfg!(target_os = "macos") {
+        true => spelled(path, &named),
+        false => path.to_path_buf(),
+    };
     inside_closed(path, &closed)?;
     let at = real(path);
     // The literal snapshot stays protected even if its name now resolves
@@ -241,11 +303,7 @@ fn written(path: &Path, machine: &Machine) -> anyhow::Result<()> {
             .unwrap_or_default();
         ensure!(
             !first.starts_with('.')
-                || at.starts_with(
-                    machine
-                        .settings
-                        .join(&link_files::layout::LAYOUT.boundaries.data)
-                ),
+                || written_data(machine.settings).any(|data| at.starts_with(data)),
             "{}: a dot folder in your home (~/{first}) holds what runs outside the \
              sandbox (a shell's startup files, SSH's keys); no spec writes it",
             path.display()
@@ -262,27 +320,21 @@ fn written(path: &Path, machine: &Machine) -> anyhow::Result<()> {
         );
     }
     ensure!(!places.contains(&Path::new("/")), "/ can't be written");
-    for system in SYSTEM_FOLDERS {
+    // A project beside the system's folders is written, never what the
+    // system or Link keeps there.
+    let state = link_files::layout::SystemRoot::State.path();
+    for at in places {
         ensure!(
-            places.iter().all(|at| !at.starts_with(system)),
+            !at.starts_with(&state) && !link_sandbox_confine::systems(at)?,
             "{}: the system's folders can't be written",
             path.display()
         );
     }
-    // What your shell finds on PATH runs outside, as you.
-    for dir in std::env::split_paths(machine.run_path).filter(|d| d.is_absolute()) {
-        let dir = real(&dir);
-        ensure!(
-            places
-                .iter()
-                .all(|at| !at.starts_with(&dir) && !dir.starts_with(at)),
-            "{}: {} is on your PATH, so what's written there runs outside the \
-             sandbox; no spec writes it",
-            path.display(),
-            dir.display()
-        );
-    }
-    sockets(path)?;
+    // Root's own rule too, as for a flag.
+    link_sandbox_confine::never_written(&places.map(Path::to_path_buf))
+        .map_err(|why| anyhow::anyhow!("the system's folders can't be written: {why:#}"))?;
+    on_path::refused(path, &places, keep, &run_path, linked)?;
+    sockets::refused(path)?;
     if let Some(spec) = machine.spec {
         let spec = real(spec);
         ensure!(
@@ -296,67 +348,20 @@ fn written(path: &Path, machine: &Machine) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// An error if `path` is in a folder of other programs' sockets, or holds
-/// one, as written or resolved: `/` holds `/run`.
-fn sockets(path: &Path) -> anyhow::Result<()> {
-    let overlap = |a: &Path, b: &Path| a.starts_with(b) || b.starts_with(a);
-    let at = link_sandbox_confine::resolve(path);
-    for folder in socket_folders() {
-        ensure!(
-            !overlap(path, &folder) && !overlap(&at, &link_sandbox_confine::resolve(&folder)),
-            "{}: {} holds other programs' sockets (a session's bus, Docker's), which \
-             run what they're sent outside the sandbox; no spec reads or writes it",
-            path.display(),
-            folder.display()
-        );
-    }
-    Ok(())
-}
-
-/// `c`'s programs resolved through links. One in a folder it may write,
-/// or in `temp` ([`link_sandbox_confine::programs::temp_folders`]), is refused: the program would write
-/// the program it runs. So is a folder holding one of those. A
-/// build folder is the one exception ([`Confinement::builds`]): what a
-/// build makes there (build scripts, tests), or an install unpacks, runs
-/// by design. None: any program.
-pub fn programs(c: &Confinement, temp: &[PathBuf]) -> anyhow::Result<Programs> {
-    let Programs::Only(allowed) = &c.commands else {
-        return Ok(Programs::Any);
+/// `path` with as much of it as is one of `named`, or on the way to one, in
+/// any case of its letters, spelled as there. A Mac's disk takes `~/BIN` for
+/// `~/bin`, and neither may be there yet to say which it is.
+fn spelled(path: &Path, named: &[PathBuf]) -> PathBuf {
+    let same = |named: &PathBuf| {
+        let each = path.components().zip(named.components());
+        each.take_while(|(a, b)| a.as_os_str().eq_ignore_ascii_case(b.as_os_str()))
+            .count()
     };
-    let mut programs = Vec::new();
-    for entry in allowed {
-        if c.builds.contains(entry) {
-            programs.push(link_sandbox_confine::resolve(entry));
-            continue;
-        }
-        let program = link_sandbox_confine::resolve(entry);
-        // A folder, or what may become one: only a file is judged as one.
-        let folder = !program.is_file();
-        for written in c
-            .write
-            .iter()
-            .flat_map(|w| [w.clone(), link_sandbox_confine::resolve(w)])
-            .chain(temp.iter().cloned())
-        {
-            ensure!(
-                !program.starts_with(&written),
-                "[commands] {} is {}, in {}, which the sandbox may write: it could replace it",
-                entry.display(),
-                program.display(),
-                written.display()
-            );
-            ensure!(
-                !(folder && written.starts_with(&program)),
-                "[commands] {} is {}, which holds {}, a folder the sandbox may write: it \
-                 could put a program there",
-                entry.display(),
-                program.display(),
-                written.display()
-            );
-        }
-        programs.push(program);
-    }
-    Ok(Programs::Only(programs))
+    let Some((many, nearest)) = named.iter().map(|named| (same(named), named)).max() else {
+        return path.to_path_buf();
+    };
+    let nearest = nearest.components().take(many);
+    nearest.chain(path.components().skip(many)).collect()
 }
 
 /// What `c` opens, as Link remembers a spec it ran
@@ -383,7 +388,8 @@ fn opens_at(c: &Confinement, programs: Option<&[PathBuf]>, resolved: bool) -> St
     let mut lines = vec![
         format!("write {:?}", real(&c.write)),
         format!("read {:?}", real(&c.read)),
-        format!("hide {:?}", real(&c.hide)),
+        // By name: each run hides it where it leads by then.
+        format!("hide {:?}", c.hide),
         format!("read_home {}", c.read_home),
         format!("internet {:?}", s.internet),
         format!("tcp {:?}", s.tcp),
@@ -398,6 +404,9 @@ fn opens_at(c: &Confinement, programs: Option<&[PathBuf]>, resolved: bool) -> St
     // same spec still.
     if !c.write_dot_files.is_empty() {
         lines.push(format!("write_dot_files {:?}", real(&c.write_dot_files)));
+    }
+    if !c.keep.is_empty() {
+        lines.push(format!("keep {:?}", real(&c.keep)));
     }
     if let Some(every_port) = s.host {
         lines.push(format!("network host, every port {every_port}"));
@@ -446,6 +455,9 @@ fn describe_at(c: &Confinement, resolved: bool) -> Vec<String> {
              .vscode, .idea",
             paths(&c.write_dot_files)
         ));
+    }
+    if !c.keep.is_empty() {
+        lines.push(format!("only reads {} there", paths(&c.keep)));
     }
     if c.read_home {
         lines.push("reads your whole home folder".into());
@@ -499,7 +511,15 @@ fn describe_at(c: &Confinement, resolved: bool) -> Vec<String> {
     match &c.commands {
         Programs::Any => lines.push("runs any program".into()),
         Programs::Only(c) if c.is_empty() => lines.push("runs no program".into()),
-        Programs::Only(c) => lines.push(format!("runs {}", paths(c))),
+        Programs::Only(programs) => {
+            let whole = |p: &&PathBuf| c.builds.contains(p) && c.write.contains(p);
+            let (made, listed): (Vec<_>, Vec<_>) = programs.iter().partition(whole);
+            let named = |v: Vec<&PathBuf>| v.into_iter().map(shown).collect::<Vec<_>>().join(", ");
+            lines.push(format!("runs {}", named(listed)));
+            if !made.is_empty() {
+                lines.push(format!("runs any program made in {}", named(made)));
+            }
+        }
     }
     lines
 }
@@ -524,14 +544,14 @@ pub fn network_here(c: &Confinement, cloud: bool) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    fn confined(text: &str) -> anyhow::Result<Confinement> {
+    pub(super) fn confined(text: &str) -> anyhow::Result<Confinement> {
         let spec: Spec = link_spec::parse_spec(&format!("schema = 1\n{text}"))?;
         Confinement::of(
             &spec,
             link_sandbox_client::At {
                 name: "x",
                 dir: Path::new("/specs"),
-                home: Path::new("/home/me"),
+                home: Path::new("/Users/me"),
                 account: None,
                 path: Some(&std::ffi::OsString::from("/usr/bin:/bin")),
                 way: link_sandbox_client::Way::Proxy(Default::default()),
@@ -547,14 +567,65 @@ mod tests {
         c
     }
 
+    /// A sandbox writes a project beside the system's folders when a
+    /// file names it, root's or anyone's, and nothing the system or Link
+    /// keeps there.
+    #[test]
+    fn a_file_names_the_projects_a_sandbox_may_write() {
+        let path = std::ffi::OsString::from("/usr/bin:/bin");
+        let machine = Machine {
+            home: Path::new("/Users/me"),
+            settings: Path::new("/Users/me/.lnk"),
+            hidden: &[],
+            spec: None,
+            run_path: &path,
+        };
+        let check = |folder: &str| {
+            confined(&format!("[files]\nwrite = [\"{folder}\"]")).and_then(|c| check(&c, &machine))
+        };
+        for folder in ["/opt/app", "/var/www", "/usr/local/src/app"] {
+            check(folder).unwrap();
+        }
+        // Link's own state is elsewhere on each system.
+        let state = link_files::layout::SystemRoot::State.path().join("app");
+        for folder in [
+            "/opt",
+            "/opt/homebrew",
+            "/usr/local/bin",
+            "/usr/share/app",
+            "/etc/app",
+            state.to_str().unwrap(),
+        ] {
+            let refused = check(folder).unwrap_err().to_string();
+            assert!(refused.contains("system's"), "{folder}: {refused}");
+        }
+    }
+
+    /// On a Mac, whose disk takes names in any case of their letters.
+    #[test]
+    fn a_folder_is_known_in_any_case_of_its_letters() {
+        let named = ["/Users/me/bin", "/Users/me/go/bin", "/Users/me/Link/Agents"];
+        let named = named.map(PathBuf::from);
+        for (path, known) in [
+            ("/Users/me/BIN", "/Users/me/bin"),
+            ("/Users/me/Go/BIN/x", "/Users/me/go/bin/x"),
+            ("/Users/me/link", "/Users/me/Link"),
+            ("/Users/me/Code/BIN", "/Users/me/Code/BIN"),
+            ("/", "/"),
+        ] {
+            assert_eq!(spelled(Path::new(path), &named), Path::new(known));
+        }
+        assert_eq!(spelled(Path::new("/x"), &[]), Path::new("/x"));
+    }
+
     #[test]
     fn writes_that_lead_out_and_links_folders_are_refused() {
-        let (home, settings) = (Path::new("/home/me"), Path::new("/home/me/.lnk"));
+        let (home, settings) = (Path::new("/Users/me"), Path::new("/Users/me/.lnk"));
         let hidden = [
-            PathBuf::from("/home/me/Link/Agents"),
-            PathBuf::from("/home/me/Link/Archive"),
+            PathBuf::from("/Users/me/Link/Agents"),
+            PathBuf::from("/Users/me/Link/Archive"),
         ];
-        let path = std::ffi::OsString::from("/usr/bin:/home/me/go/bin:relative/bin");
+        let path = std::ffi::OsString::from("/usr/bin:/Users/me/go/bin:relative/bin");
         let machine = Machine {
             home,
             settings,
@@ -600,7 +671,8 @@ mod tests {
             ("[files]\nread = [\"/run\"]", "sockets"),
             ("[files]\nread = [\"/run/docker.sock\"]", "sockets"),
             ("[files]\nread = [\"/var\"]", "sockets"),
-            ("[files]\nwrite = [\"/tmp\"]", "sockets"),
+            ("[files]\nwrite = [\"/tmp\"]", "system's"),
+            ("[files]\nwrite = [\"/var/tmp\"]", "system's"),
             ("[files]\nwrite = [\"/tmp/tmux-1000\"]", "sockets"),
             ("[files]\nread = [\"/private/var/folders\"]", "sockets"),
             ("[files]\nwrite = [\".\"]", "change its own next run"),
@@ -626,10 +698,17 @@ mod tests {
             }
         }
         check("[files]\nwrite = [\"~/code/app\"]\nread = [\"~\", \"~/.config/gh\"]").unwrap();
+        // Of Link's data, a harness's own home alone is written: programs
+        // outside trust the rest.
         check(
-            "[files]\nwrite = [\"~/.lnk/data/context\"]\nread = [\"~/.lnk/exec/harnesses/claude\"]",
+            "[files]\nwrite = [\"~/.lnk/data/harnesses/claude\"]\n\
+             read = [\"~/.lnk/exec/harnesses/claude\"]",
         )
         .unwrap();
+        for records in ["logs", "envs/logs", "bundles", "archives", "harnesses", ""] {
+            let text = format!("[files]\nwrite = [\"~/.lnk/data/{records}\"]");
+            assert!(check(&text).is_err(), "{text}");
+        }
     }
 
     #[test]

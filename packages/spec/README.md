@@ -7,7 +7,7 @@
 ## Docs
 
 - [Specifications](docs/more/libraries/types/specifications.md): `link-spec` reads specifications strictly, as typed TOML, and the paths in them, written so a specification means the same on any machine
-- [Specifications](docs/more/reference/specs.md): Write repeatable configuration in TOML and supply it to a command as a file or field flags
+- [Specification Inputs](docs/more/reference/specs.md): Write repeatable configuration in a specification and supply the specification to a command as a file or field flags
 
 <!-- docs-tree:end -->
 

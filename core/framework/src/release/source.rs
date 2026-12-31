@@ -23,6 +23,8 @@ pub const RELEASES_VAR: &str = "LNK_RELEASES_URL";
 pub enum Source {
     /// Served at an address anyone may read.
     Web(HttpsUrl),
+    /// GitHub release assets, read with this machine's GitHub CLI login.
+    Github(super::Github),
     /// A bucket of the user's own, read with its cloud's CLI as this
     /// machine is logged in to it: nothing about it need be public.
     Bucket(Bucket),
@@ -89,13 +91,14 @@ impl std::str::FromStr for Source {
         let (scheme, rest) = text.split_once("://").unwrap_or(("", text));
         let cloud = match scheme {
             "https" | "http" => return text.parse().map(Source::Web),
+            "github" => return super::Github::parse(rest).map(Source::Github),
             "file" => return folder(rest).map(Source::Folder),
             "s3" => Cloud::S3,
             "gs" => Cloud::Gs,
             _ => {
                 return Err(format!(
                     "{} isn't where releases are: give an https://, s3://<bucket>/<folder>, \
-                     gs://<bucket>/<folder> or file:///<folder> location",
+                     gs://<bucket>/<folder>, github://<owner>/<repository> or file:///<folder> location",
                     link_format::clean(text)
                 ));
             }
@@ -148,7 +151,7 @@ fn folder(rest: &str) -> Result<Folder, String> {
 
 /// A part of a path releases are in: nothing a shell, a URL or a cloud's
 /// CLI reads apart, and never `.` or `..`.
-fn part(part: &str) -> bool {
+pub(super) fn part(part: &str) -> bool {
     !part.is_empty()
         && part != "."
         && part != ".."
@@ -161,6 +164,7 @@ impl fmt::Display for Source {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Source::Web(url) => write!(f, "{url}"),
+            Source::Github(source) => write!(f, "{source}"),
             Source::Bucket(bucket) => write!(f, "{bucket}"),
             Source::Folder(Folder(path)) => write!(f, "file://{}", path.display()),
         }
@@ -183,6 +187,8 @@ impl fmt::Display for Bucket {
 pub enum Followed {
     /// Those `LNK_RELEASES_URL` names.
     Named(Source),
+    /// The download source chosen when this bundle was compiled.
+    Built(Source),
     /// The bundle it runs from ([`Source::bundle_of`]).
     Bundle(Source),
     /// This machine's copy of the release it is ([`Source::copy_in`]),
@@ -195,15 +201,19 @@ impl Followed {
     /// else the copy of the release it is kept by the install it runs
     /// from, or by this user's installation folder, if any.
     pub fn here() -> anyhow::Result<Option<Followed>> {
-        Self::of(
+        let followed = Self::of(
             std::env::var(RELEASES_VAR).ok(),
-            std::env::current_exe().ok().as_deref(),
+            link_secretive::process::program().ok().as_deref(),
             link_files::layout::Hidden::Releases
                 .try_path()
                 .ok()
                 .as_deref(),
             &link_version::version(),
-        )
+        )?;
+        if followed.is_some() {
+            return Ok(followed);
+        }
+        Ok(Source::built()?.map(Followed::Built))
     }
 
     /// Those followed with `named` (`LNK_RELEASES_URL`'s value), by the
@@ -244,19 +254,33 @@ impl Followed {
                 Source::copy_in(root, version).is_none()
             }
             (Followed::Copy(_), _) => true,
-            (Followed::Named(_) | Followed::Bundle(_), _) => false,
+            (Followed::Named(_) | Followed::Built(_) | Followed::Bundle(_), _) => false,
         }
     }
 
     /// Where they are.
     pub fn into_source(self) -> Source {
         match self {
-            Followed::Named(source) | Followed::Bundle(source) | Followed::Copy(source) => source,
+            Followed::Named(source)
+            | Followed::Built(source)
+            | Followed::Bundle(source)
+            | Followed::Copy(source) => source,
         }
     }
 }
 
 impl Source {
+    /// The releases this build was made to follow, which its bundle's
+    /// `releases` named when it was compiled (`LNK_BUNDLE_RELEASES`), if
+    /// any. Its installer pins this build's own version there, and so does
+    /// a lookup of their latest ([`super::base`]).
+    pub fn built() -> anyhow::Result<Option<Source>> {
+        option_env!("LNK_BUNDLE_RELEASES")
+            .filter(|source| !source.is_empty())
+            .map(|source| source.parse().map_err(anyhow::Error::msg))
+            .transpose()
+    }
+
     /// The releases this program follows rather than Link's own
     /// ([`Followed`]), whichever kind they are.
     pub fn followed() -> anyhow::Result<Option<Source>> {
@@ -290,7 +314,16 @@ impl Source {
             .components()
             .count();
         let hidden = bin.ancestors().nth(depth)?;
-        (Hidden::Bin.at(hidden) == bin).then(|| Hidden::Releases.at(hidden))
+        let kept = Hidden::Bin
+            .try_at(hidden)
+            .and_then(|at| Ok((at, Hidden::Releases.try_at(hidden)?)));
+        match kept {
+            Ok((at, releases)) => (at == bin).then_some(releases),
+            Err(why) => {
+                link_format::daemon::debug!("no release's copies are known: {why:#}");
+                None
+            }
+        }
     }
 
     /// The folder of the bundle `program` is part of: one `lnk bundle create` made,
@@ -337,6 +370,7 @@ impl Source {
                 },
                 ..bucket.clone()
             }),
+            Source::Github(source) => Source::Github(source.join(path)),
             Source::Folder(Folder(dir)) => Source::Folder(Folder(dir.join(path))),
         })
     }
@@ -359,6 +393,10 @@ impl Source {
         ensure!(part(name), "{name:?} isn't a file of a release");
         let too_large = || anyhow::anyhow!("{name} is larger than {max} bytes; not downloading it");
         match self {
+            Source::Github(source) => match source.read(name, max).await? {
+                Some(bytes) => Ok(bytes),
+                None => Err(too_large()),
+            },
             Source::Web(url) => {
                 let url = format!("{url}/{name}");
                 match http.get(&url).limit(max).bytes().await {
@@ -425,7 +463,10 @@ fn cloud_command(cloud: Cloud, args: &[String]) -> std::process::Command {
 
 /// What `command` writes to standard output; `None` once it's over `max`
 /// bytes (and it's stopped); an error with what it said when it fails.
-fn read_output(mut command: std::process::Command, max: u64) -> anyhow::Result<Option<Vec<u8>>> {
+pub(super) fn read_output(
+    mut command: std::process::Command,
+    max: u64,
+) -> anyhow::Result<Option<Vec<u8>>> {
     use std::process::Stdio;
     let program = command.get_program().to_string_lossy().into_owned();
     let mut child = command
@@ -438,8 +479,8 @@ fn read_output(mut command: std::process::Command, max: u64) -> anyhow::Result<O
     // Read beside the output, so a CLI saying much can't stall on it.
     let said = std::thread::spawn(move || {
         let mut said = Vec::new();
-        let _ = (&mut stderr).take(64 * 1024).read_to_end(&mut said);
-        said
+        let read = (&mut stderr).take(64 * 1024).read_to_end(&mut said);
+        (said, read)
     });
     let mut bytes = Vec::new();
     let read = child
@@ -449,20 +490,27 @@ fn read_output(mut command: std::process::Command, max: u64) -> anyhow::Result<O
         .take(max + 1)
         .read_to_end(&mut bytes);
     if bytes.len() as u64 > max {
-        let _ = child.kill();
-        let _ = child.wait();
+        link_format::Reported::reported(child.kill(), &format!("stop {program}"));
+        link_format::Reported::reported(child.wait(), &format!("wait for {program}"));
         return Ok(None);
     }
     let status = child.wait()?;
-    let said = said.join().unwrap_or_default();
+    let (said, said_read) = said
+        .join()
+        .map_err(|_| anyhow::anyhow!("reading what {program} said stopped"))?;
     read.within(format!("reading what {program} wrote"))?;
     if !status.success() {
         let said = String::from_utf8_lossy(&said);
+        let unread = match said_read {
+            Ok(_) => String::new(),
+            Err(why) => format!(" (and what it said couldn't be read: {why})"),
+        };
         bail!(
-            "{program} failed ({status}): {}",
+            "{program} failed ({status}): {}{unread}",
             link_format::clean(said.trim())
         );
     }
+    said_read.within(format!("reading what {program} said"))?;
     Ok(Some(bytes))
 }
 

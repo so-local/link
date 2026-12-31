@@ -76,7 +76,9 @@ pub fn made_runtime(home: &Path) -> PathBuf {
 /// made here, the runtime directory private to its user), then `PATH`, [`PASSED`] and
 /// the test's `LNK_*` as the test has them, but for the one test a system
 /// program's process runs ([`ONE`](crate::program::ONE)) and any that holds a
-/// secret (`link_secretive::process::variables`). A variable the test sets on
+/// secret (`link_secretive::process::variables`), then
+/// `LNK_TEST_USER_RUNTIME` its `.run`, so the systemd this machine may run
+/// for its user is never the child's. A variable the test sets on
 /// `command` afterwards is added to these.
 pub fn clean<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
     let tmp = home.join(".tmp");
@@ -93,6 +95,7 @@ pub fn clean<'a>(command: &'a mut Command, home: &Path) -> &'a mut Command {
             || (name.starts_with("LNK_") && name != crate::program::ONE)
             || PASSED.contains(&name)
     }));
+    command.env("LNK_TEST_USER_RUNTIME", &run);
     default_stops(command);
     command.envs(crate::keychain::isolated(home))
 }

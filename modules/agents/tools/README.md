@@ -8,7 +8,7 @@ Tools let your agent do more than talk. Each tool is a module that runs outside 
 
 ### Pages
 
-- [Tools](docs/agents/tools/README.md): Tools let your agent work with files, programs, web pages, and screens, keep searchable memory, and delegate or schedule work
+- [Tools](docs/agents/tools/README.md): Tools let your agent work with files, programs, web pages, and screens
   - [How a Tool Call Runs](docs/agents/tools/calls.md): A tool call travels from your agent's model to a program outside its sandbox and back
 
 ### Modules
@@ -19,6 +19,7 @@ Tools let your agent do more than talk. Each tool is a module that runs outside 
 - [Link File](file-tool/README.md): Link File (`lnk-file-tool`) lets an agent `read`, `write`, `edit`, `glob`, and `grep` its files, each call in a sandbox of its own
 - [Link MCP](mcp/README.md): Link MCP gives a client that speaks the Model Context Protocol (MCP) one tool, `lnk`, which runs any Local Link command as the person who started it
 - [Link Memory](memory-tool/README.md): Link Memory (`lnk-memory-tool`) runs locally and lets an agent search, read, and list its folder with no API key
+- [Link Notepad](notepad-tool/README.md): Link Notepad (`lnk-notepad-tool`) lets an agent keep notes for itself with one call, `remember`, which its harness puts in every prompt of its owner's conversations
 - [Link Run](run-tool/README.md): Link Run (`lnk-run-tool`) lets an agent run programs in its files folder, each call in a sandbox of its own, and keeps background commands running past the turn
 - [Link Scheduler](scheduler-tool/README.md): Link Scheduler (`lnk-scheduler-tool`) sends an agent messages from someone other than you, now or later
 - [Link Web](web-tool/README.md): Link Web (`lnk-web-tool`) lets an agent fetch a page as Markdown and search the web through a search API with a secret of yours

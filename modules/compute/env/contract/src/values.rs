@@ -201,7 +201,7 @@ impl Asked<'_> {
         let kept = |id: &str| yours.iter().any(|y| y.id == id);
         let approved = approvals::read_at(file, &kept)?;
         let mut ids = Vec::new();
-        for (asks, _) in self.all() {
+        for (asks, sealed) in self.all() {
             let found = approved
                 .iter()
                 .filter(|_| self.as_written)
@@ -211,8 +211,13 @@ impl Asked<'_> {
                 continue;
             }
             let Some(secret) = yours.iter().find(|y| y.name == *asks) else {
+                let host = if sealed {
+                    " --internet-host <host>"
+                } else {
+                    ""
+                };
                 return Err(link_format::refused(anyhow!(
-                    "{asks}: no secret of that name is kept here: lnk secret create {asks}"
+                    "{asks}: no secret of that name is kept here: lnk secret create {asks}{host}"
                 )));
             };
             let ask = Ask {
@@ -632,7 +637,7 @@ mod tests {
         assert!(err(&plain, &none).contains("kept sealed"));
         assert!(err(&none, &sealed).contains("kept plain"));
         // One you don't hold is refused, naming how to keep it.
-        assert!(err(&owned(&["QA_TOKEN"]), &none).contains("lnk secret create QA_TOKEN"));
+        assert!(err(&owned(&["TEST_TOKEN"]), &none).contains("lnk secret create TEST_TOKEN"));
     }
 
     /// A file naming secrets for a stage run at every start builds: its

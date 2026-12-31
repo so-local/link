@@ -33,7 +33,7 @@ then `session/prompt`.
 The session's ID: `<connection>:<chat id>`: `telegram:123456789`, a forum
 topic's `telegram:<group>.<topic id>`, `slack:D0123ABCDEF`, a channel's
 Slack thread `slack:<channel>.<thread ts>`, `discord:<channel id>`,
-`signal:15551234567`, and `link:<name>` from [`lnk agent chat send`](../../../../../../../../agent/docs/agents/chat/README.md#talk-to-it-here), Link's
+`signal:15551234567`, and a chat, `chat:<id>`, from [`lnk agent chat send`](../../../../../../../../agent/docs/agents/chat/README.md#send-one-message-from-a-script), Link's
 own connection, sent the same way; `default` for none.
 
 ### The prompt
@@ -51,6 +51,15 @@ as a `tool_call_update`, which the bridge shows where the agent's specification
 says `[connections] activity`. The prompt answers once the turn ends. An
 answer is read up to 16 MiB; past that the owner is told the agent
 failed.
+
+### Quiet Turns
+
+A bridge waits for a turn's end however long nothing streams, since a build, a
+subagent, or a question nobody has answered may take hours. After 30 seconds of
+quiet, the bridge sends a WebSocket ping, which a harness's WebSocket library
+answers by itself while its program runs. A harness that leaves four pings in a
+row unanswered is stuck, and the owner is told the agent stopped answering
+within three minutes.
 
 ### `_meta.link`
 
@@ -72,6 +81,13 @@ characters>` and `Link-Agent`, answered 200 with `Link-Proof`: the
 HMAC-SHA256 of "link endpoint proof", a zero byte and the challenge,
 keyed with `endpoint_key`, in hex
 (`link_harness_contract::harness::endpoint_proof`).
+
+### `Link-Starting`
+
+An endpoint that listens before the gateway behind it does adds
+`Link-Starting: 1` to its answer to `HEAD /`, until that gateway has
+opened. So a bridge can tell what the harness starts for itself from work,
+which keeps an idle agent awake. No other endpoint sends it.
 
 ### `TCP_NODELAY`
 
@@ -129,7 +145,7 @@ webhooks, a stranger's.
 
 A subagent's message (`from` `task:<id>`) names the conversation that
 started it, as its scheduler keeps it with the firing. A harness that
-keeps its work in a store of its own, as one behind its sandbox does,
+keeps its work in a store of its own
 records the subagent as that conversation's child before taking it: the
 lineage the scheduler's delegation records in the machine's store.
 Without it, such a harness refuses the subagent as having no lineage. A
@@ -194,9 +210,17 @@ reads so a subagent gets its parent's tools or fewer.
 ### `link.local/standing`
 
 A call also carries `_meta` `"link.local/standing"`, the standing of the
-message its turn answers: its sender's (`Said::from`), at most the
-firing's (`Said::standing`), as `owner`, `member` or `stranger`. The
-scheduler keeps it on what the call makes, so it never fires as more.
+newest message the model had read when it wrote the call: its sender's
+(`Said::from`), at most the firing's (`Said::standing`), as `owner`,
+`member` or `stranger`. A message that joins the turn while the model
+writes lends a call nothing until the model has read it. The scheduler
+keeps the standing on what the call makes, so it never fires as more.
+
+### Calls Held to Their Turn
+
+Local Link holds each call to [the turns it recorded](../../../../../../../../../../packages/interactions/docs/more/libraries/interactions/interactions/turns.md)
+unless the contract says `vouches`: nothing the model runs is in the
+harness's sandbox, where it could make a call of its own.
 
 ### `link.local/spec`
 
@@ -254,7 +278,10 @@ before it.
 
 With the contract's `recover`, the request `_link/recover`
 (`link_connection_contract::acp::RECOVER`) answers `{"answers":
-[{"thread", "text"}]}`, on a connection opened as a message's is.
+[{"thread", "text"}], "running": ["<thread>"]}`, on a connection opened as
+a message's is. `running` names the conversations a turn ran in just before
+the answers were read, and a message that joined a turn waits while its
+conversation is there. Without it, the wait ends a minute after the message.
 
 ### What it hands over
 
@@ -272,15 +299,32 @@ again at each ask, until a request with `{"done": ["<id>", ...]}`, sent
 once it went to the chat, lets those go. That one answers `{"answers":
 []}`, and an id that isn't one is passed over.
 
+### Whose answer it is
+
+An answer may say `"for_chat": true` where it read what a person said,
+and `"from"`, the schedule, webhook or agent whose message it also read.
+The bridge sends one to a person to their chat, one to a `from` where
+that sender's answer goes, and one to both to both. With neither, it goes
+where the thread's last sender said. One that says `"along": true` is in
+its chat already, as the answer to a person, so the bridge sends it only
+where its `"from"` asked for it elsewhere, or to the chat where that
+isn't known any more.
+
+### An answer from before a message
+
+One that says `"unread": true` was written before it read a message a person
+had sent. A chat that sent that message shows this answer apart, and waits for
+the one that read it.
+
 ### When the bridge asks
 
 The agent's bridge asks as it starts, again each time the harness
 answers after it couldn't be reached, and every 30 seconds while it
-runs, and sends each to the chat its thread is, but for a `link:<name>`
-thread's.
+runs, and sends each to the chat its thread is, but for a chat's,
+`chat:<id>`.
 
 ### `lnk agent chat send`'s answers
 
-The bridge leaves a `link:<name>` thread's answers kept, and `lnk agent
+The bridge leaves a chat's answers kept, and `lnk agent
 chat` asks for its thread's itself, at its start and before each
 message, and shows them.

@@ -43,21 +43,43 @@ static LAYOUT: LazyLock<Layout> = LazyLock::new(|| {
 /// The first bytes of every SQLite database file.
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
 
+/// Each agent's folder in OpenClaw home `root`, in order: none when it
+/// has no agents. Whatever else is among them, such as a Mac's `.DS_Store`
+/// or a link to nothing, is no agent.
+pub(super) fn agents(root: &Path) -> anyhow::Result<Vec<PathBuf>> {
+    let folder = root.join("agents");
+    let reading = || format!("reading {}", folder.display());
+    let entries = match std::fs::read_dir(&folder) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries.within(reading())?,
+    };
+    let mut agents = Vec::new();
+    for entry in entries {
+        let agent = entry.within(reading())?.path();
+        match agent.metadata() {
+            Ok(there) if there.is_dir() => agents.push(agent),
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(err).within(format!("reading {}", agent.display()));
+            }
+        }
+    }
+    agents.sort();
+    Ok(agents)
+}
+
 /// Each store's databases in OpenClaw home `root`, that are there.
-fn databases<'a>(root: &'a Path, store: &'a Store) -> Vec<PathBuf> {
-    let mut found: Vec<PathBuf> = if store.each_agent {
-        std::fs::read_dir(root.join("agents"))
+fn databases(root: &Path, store: &Store) -> anyhow::Result<Vec<PathBuf>> {
+    let mut found: Vec<PathBuf> = match store.each_agent {
+        true => agents(root)?
             .into_iter()
-            .flatten()
-            .flatten()
-            .map(|agent| agent.path().join(&store.database))
-            .collect()
-    } else {
-        vec![root.join(&store.database)]
+            .map(|agent| agent.join(&store.database))
+            .collect(),
+        false => vec![root.join(&store.database)],
     };
     found.retain(|p| p.is_file());
-    found.sort();
-    found
+    Ok(found)
 }
 
 fn quoted(name: &str) -> String {
@@ -73,54 +95,27 @@ fn has_table(db: &Connection, table: &str) -> rusqlite::Result<bool> {
 }
 
 /// Each auth profile store OpenClaw keeps in its databases in its home
-/// `root`, an original: read from a copy of each database's files (its
+/// `root`, an original, by its database: read from a copy of each database's files (its
 /// log and journal with it) in a private folder of the system's, removed
 /// once read.
-pub(super) fn stores(root: &Path) -> anyhow::Result<Vec<serde_json::Value>> {
+pub(super) fn stores(root: &Path) -> anyhow::Result<Vec<(PathBuf, serde_json::Value)>> {
     let mut found = Vec::new();
     for store in &LAYOUT.store {
-        for database in databases(root, store) {
+        for database in databases(root, store)? {
             if let Some(held) = read_copy(&database, store)? {
-                found.push(held);
+                found.push((database, held));
             }
         }
     }
     Ok(found)
 }
 
-/// Store `store`'s JSON in database `live`, read from a copy.
+/// Store `store`'s JSON in database `live`, read from a copy of one
+/// moment, however busy OpenClaw is with it: none when it keeps no such
+/// store, and an error when what it keeps can't be read.
 fn read_copy(live: &Path, store: &Store) -> anyhow::Result<Option<serde_json::Value>> {
-    use std::os::unix::fs::DirBuilderExt;
-    // The copy opens with NOFOLLOW, which refuses a path through any
-    // symlink, and a Mac's temporary folder is under /var, a symlink to
-    // /private/var: so the folder's real path.
-    let folder = std::env::temp_dir()
-        .canonicalize()
-        .within("finding the temporary folder")?
-        .join(link_files::layout::temporary_name());
-    std::fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&folder)
-        .within(format!("making {}", folder.display()))?;
-    let read = (|| -> anyhow::Result<Option<serde_json::Value>> {
-        let copy = folder.join("store.sqlite");
-        for end in ["", "-wal", "-journal"] {
-            let mut from = live.as_os_str().to_owned();
-            from.push(end);
-            let from = PathBuf::from(from);
-            if from.is_file() {
-                let mut to = copy.as_os_str().to_owned();
-                to.push(end);
-                std::fs::copy(&from, PathBuf::from(to))
-                    .within(format!("copying {}", from.display()))?;
-            }
-        }
-        let db = Connection::open_with_flags(
-            &copy,
-            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
-        )
-        .within(format!("opening a copy of {}", live.display()))?;
-        if !has_table(&db, &store.table)? {
+    with_copy(live, |db| {
+        if !has_table(db, &store.table).within(format!("reading {}", live.display()))? {
             return Ok(None);
         }
         let text: Option<String> = db
@@ -136,10 +131,45 @@ fn read_copy(live: &Path, store: &Store) -> anyhow::Result<Option<serde_json::Va
             )
             .optional()
             .within(format!("reading {}'s auth profiles", live.display()))?;
-        Ok(text.and_then(|t| serde_json::from_str(&t).ok()))
+        // Its error says where it breaks, never what it holds.
+        text.map(|t| serde_json::from_str(&t))
+            .transpose()
+            .within(format!("reading {}'s auth profiles", live.display()))
+    })
+}
+
+/// What `read` finds in a copy of database `live`, its log and journal
+/// with it, all of one moment, in a private folder removed once read.
+pub(super) fn with_copy<T>(
+    live: &Path,
+    read: impl FnOnce(&Connection) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    use std::os::unix::fs::DirBuilderExt;
+    // The copy opens with NOFOLLOW, which refuses a path through any
+    // symlink, and a Mac's temporary folder is under /var, a symlink to
+    // /private/var: so the folder's real path.
+    let folder = std::env::temp_dir()
+        .canonicalize()
+        .within("finding the temporary folder")?
+        .join(link_files::layout::temporary_name());
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&folder)
+        .within(format!("making {}", folder.display()))?;
+    let found = (|| -> anyhow::Result<T> {
+        let copy = folder.join("store.sqlite");
+        // All of one moment: a database in use is never read half written.
+        link_harness_contract::harness::databases::copy_whole(live, &copy)
+            .within(format!("copying {}", live.display()))?;
+        let db = Connection::open_with_flags(
+            &copy,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .within(format!("opening a copy of {}", live.display()))?;
+        read(&db)
     })();
-    let _ = std::fs::remove_dir_all(&folder);
-    read
+    link_format::aside_unless_missing(&folder, std::fs::remove_dir_all(&folder));
+    found
 }
 
 /// Every SQLite database under OpenClaw home `root`, a copy, its
@@ -154,14 +184,18 @@ pub(super) fn forget(root: &Path, values: &[&str]) -> anyhow::Result<()> {
     }
     let mut folders = vec![root.to_path_buf()];
     while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+        let reading = || format!("reading {}", folder.display());
+        for entry in std::fs::read_dir(&folder).within(reading())? {
+            let entry = entry.within(reading())?;
             let path = entry.path();
             let kind = entry
                 .file_type()
                 .within(format!("reading {}", path.display()))?;
             if kind.is_dir() {
                 folders.push(path);
-            } else if kind.is_file() && is_sqlite(&path) {
+            } else if kind.is_file()
+                && is_sqlite(&path).within(format!("reading {}", path.display()))?
+            {
                 scrub(&path, &values)
                     .within(format!("taking secrets out of {}", path.display()))?;
             }
@@ -170,13 +204,14 @@ pub(super) fn forget(root: &Path, values: &[&str]) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn is_sqlite(path: &Path) -> bool {
+fn is_sqlite(path: &Path) -> std::io::Result<bool> {
     use std::io::Read;
     let mut head = [0u8; 16];
-    std::fs::File::open(path)
-        .and_then(|mut f| f.read_exact(&mut head))
-        .is_ok()
-        && &head == SQLITE_HEADER
+    match std::fs::File::open(path)?.read_exact(&mut head) {
+        // Shorter than any database.
+        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => Ok(false),
+        read => read.map(|()| &head == SQLITE_HEADER),
+    }
 }
 
 /// Database `path` keeping none of `values`, as [`forget`] says.
@@ -204,18 +239,22 @@ fn scrub(path: &Path, values: &[&str]) -> anyhow::Result<()> {
             )
             .optional()?;
         let Some(text) = held else { continue };
-        let Ok(mut json) = serde_json::from_str::<serde_json::Value>(&text) else {
-            continue;
+        let kept = match serde_json::from_str::<serde_json::Value>(&text) {
+            Ok(mut json) => {
+                if let Some(profiles) = json.get_mut("profiles").and_then(|p| p.as_object_mut()) {
+                    profiles.retain(|_, p| {
+                        let held = p.to_string();
+                        !values.iter().any(|v| held.contains(v))
+                    });
+                }
+                json.to_string()
+            }
+            // Not its JSON (a backup of a broken store): the text without them.
+            Err(_) => values.iter().fold(text, |text, v| text.replace(v, "")),
         };
-        if let Some(profiles) = json.get_mut("profiles").and_then(|p| p.as_object_mut()) {
-            profiles.retain(|_, p| {
-                let held = p.to_string();
-                !values.iter().any(|v| held.contains(v))
-            });
-        }
         tx.execute(
             &format!("UPDATE {table} SET {value} = ?1 WHERE {key} = ?2"),
-            rusqlite::params![json.to_string(), store.row],
+            rusqlite::params![kept, store.row],
         )?;
     }
     tx.commit()?;
@@ -368,6 +407,75 @@ mod tests {
         assert_eq!(note, "in the database");
     }
 
+    /// A bot's token in the secret store, or written in the settings, and
+    /// a provider's key in them, are each named as a `.env` would name
+    /// them, so each is Link's and none is the harness's.
+    #[test]
+    fn a_secret_in_its_store_or_settings_is_named() {
+        let home = link_test_kit::TempDir::new("openclaw-secret-store");
+        let root = home.join(".openclaw");
+        std::fs::create_dir_all(root.join("state")).unwrap();
+        let db = Connection::open(root.join("state/openclaw.sqlite")).unwrap();
+        db.execute_batch(
+            "CREATE TABLE secret_store_entries (name TEXT, value TEXT, kind TEXT,
+               deleted_at_ms INTEGER);
+             INSERT INTO secret_store_entries VALUES ('MY_BOT', '111:telegram-token', 'secret', NULL);
+             INSERT INTO secret_store_entries VALUES ('GITHUB_TOKEN', 'ghp_store_value', 'secret', NULL);
+             INSERT INTO secret_store_entries VALUES ('EDITOR_LANGUAGE', 'english-please', 'env', NULL);
+             INSERT INTO secret_store_entries VALUES ('GONE', 'deleted-value', 'secret', 1);",
+        )
+        .unwrap();
+        drop(db);
+        std::fs::write(
+            root.join("secrets.json"),
+            r#"{"slack": {"app": "xapp-file-value"}}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("openclaw.json"),
+            json!({
+                "channels": {
+                    "telegram": {"botToken":
+                        {"source": "store", "provider": "default", "id": "MY_BOT"}},
+                    "discord": {"token": "discord-written-token",
+                        "accounts": {"second": {"token": "discord-second-token"}}},
+                    "slack": {"botToken": "${SLACK_BOT_TOKEN}",
+                        "appToken": {"source": "file", "provider": "file", "id": "/slack/app"}},
+                },
+                "secrets": {"providers": {"file": {"source": "file",
+                    "path": root.join("secrets.json")}}},
+                "models": {"providers": {
+                    "anthropic": {"apiKey": "sk-ant-written-value"},
+                    "lmstudio": {"baseUrl": "http://127.0.0.1:1234/v1",
+                        "apiKey": "lm-studio-placeholder"},
+                }},
+                "env": {"TAVILY_API_KEY": "tvly-written-value", "LANG": "C.UTF-8-long"},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let said: serde_json::Value = serde_json::from_str(&stored(&root).unwrap()).unwrap();
+        let mut named: Vec<(&str, &str)> = said["variables"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| (v["name"].as_str().unwrap(), v["value"].as_str().unwrap()))
+            .collect();
+        named.sort();
+        assert_eq!(
+            named,
+            [
+                ("ANTHROPIC_API_KEY", "sk-ant-written-value"),
+                ("DISCORD_BOT_TOKEN", "discord-written-token"),
+                ("DISCORD_BOT_TOKEN_SECOND", "discord-second-token"),
+                ("GITHUB_TOKEN", "ghp_store_value"),
+                ("SLACK_APP_TOKEN", "xapp-file-value"),
+                ("TAVILY_API_KEY", "tvly-written-value"),
+                ("TELEGRAM_BOT_TOKEN", "111:telegram-token"),
+            ]
+        );
+    }
+
     fn sums(root: &Path) -> Vec<(String, Vec<u8>)> {
         let mut all = Vec::new();
         let mut folders = vec![root.to_path_buf()];
@@ -383,5 +491,28 @@ mod tests {
         }
         all.sort();
         all
+    }
+
+    /// A store that isn't JSON is an error naming its database, never one
+    /// that holds no keys.
+    #[test]
+    fn a_store_that_cant_be_read_is_named() {
+        let home = link_test_kit::TempDir::new("openclaw-broken-store");
+        let root = home.join(".openclaw");
+        shared(&root);
+        let database = root.join("state/openclaw.sqlite");
+        Connection::open(&database)
+            .unwrap()
+            .execute(
+                "UPDATE config_machine_state SET value_json = ?1 WHERE state_key = 'authProfiles.store'",
+                [format!("{{broken {KEY}")],
+            )
+            .unwrap();
+        let said = format!("{:#}", stored(&root).expect_err("a broken store"));
+        assert!(said.contains(&database.display().to_string()), "{said}");
+        assert!(!said.contains(KEY), "{said}");
+        // Cleaned from a copy, it keeps no key either.
+        forget_values(&home, &[KEY.to_string().into()]).unwrap();
+        assert_eq!(holding(&root, KEY), Vec::<String>::new());
     }
 }

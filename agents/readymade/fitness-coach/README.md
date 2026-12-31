@@ -18,8 +18,7 @@ for what you choose, and teaches you why each session is there.
 ## What Fitness Coach Comes With
 
 Fitness Coach runs on Link Harness and stays awake, so its schedules fire
-without you. Its model is Link's default, `claude-haiku-5-5` on
-Anthropic, the current Haiku. Its persona is calm, upbeat, and
+without you. It recommends a low intelligence model. You choose the model service at its first start. Its persona is calm, upbeat, and
 straight, and expects effort.
 
 - **Tools:** file for its logs, plans, and profile, and scheduler for its evening check-ins and Sunday review.

@@ -10,14 +10,14 @@ send them to an OTLP (OpenTelemetry Protocol) endpoint you name.
 
 ### Pages
 
-- [Measure](docs/tooling/measure/README.md): Measure shows what each of your agents costs you as it happens, including memory, CPU, tokens and spend, and the same for this machine
-  - [Measure Guide](docs/tooling/measure/guide.md): Inspect current resource use, retain a history, and send numeric measurements to your observability tools
-  - [Files](docs/tooling/measure/files.md): The files `lnk measure` keeps, and what each one holds
-  - [Measure Export](docs/tooling/measure/export/README.md): The watcher keeps what it sees on this machine
+- [Measure](docs/tooling/measure/README.md): Measure shows what each of your agents costs you, live
+  - [Measure Names](docs/tooling/measure/names.md): Every number Measure keeps or exports has a name that says what is counted
+  - [Measure Files](docs/tooling/measure/files.md): The files `lnk measure` keeps, and what each one holds
+  - [Measure Export](docs/tooling/measure/export/README.md): Send your measurements to a dashboard such as Grafana or Honeycomb
 
 ### References
 
-- [Measure Commands](docs/more/reference/modules/tooling/measure.md): Every command the `measure` module offers, from its declarations, in order of the resource each acts on
+- [Measure Commands](docs/more/reference/modules/tooling/measure.md): Look up what each command does and the flags it takes
 
 ### Packages
 

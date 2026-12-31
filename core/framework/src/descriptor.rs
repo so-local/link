@@ -94,10 +94,13 @@ fn an_unanswered_history_says_lnks_reason() {
 /// This program's retired spellings, where its `main` gave them to
 /// [`answer`]; none where it gave none.
 pub fn history() -> link_spec::history::History {
-    HISTORY
-        .get()
-        .and_then(|embedded| serde_json::from_str(embedded).ok())
-        .unwrap_or_default()
+    let Some(embedded) = HISTORY.get() else {
+        return link_spec::history::History::default();
+    };
+    serde_json::from_str(embedded).unwrap_or_else(|why| {
+        link_format::aside_failed("read this program's retired spellings", &why);
+        link_spec::history::History::default()
+    })
 }
 
 /// Every Link program installed beside this `lnk`, each `lnk-<name>` in
@@ -155,13 +158,14 @@ pub fn installed() -> Vec<(String, anyhow::Result<Resolved>)> {
 }
 
 /// What `program` says of itself, within the wait a description gets.
-fn describe(program: &std::path::Path) -> anyhow::Result<Resolved> {
+pub fn describe(program: &std::path::Path) -> anyhow::Result<Resolved> {
     let output = crate::source::described(program)
         .map_err(|unanswered| anyhow::anyhow!("{} {unanswered}", program.display()))?;
     Resolved::parse(std::str::from_utf8(&output)?)
 }
 
-/// Answer only the exact discovery request, with the spec kinds the
+/// Refuse to go on under an `lnk` of another release
+/// ([`crate::matching`]). Answer only the exact discovery request, with the spec kinds the
 /// program owns: its description `embedded`, and `history`, its retired
 /// spellings, as its build wrote them. No operational dependency is
 /// probed.
@@ -173,6 +177,10 @@ pub fn answer(
     let _ = HISTORY.set(history);
     KINDS.name(kinds);
     let Some(query) = link_spec::entry::discovery() else {
+        if let Err(other) = crate::matching::check() {
+            let out = link_format::Out::with(link_settings::output::machine());
+            std::process::exit(i32::from(out.finish(Err(other))));
+        }
         return;
     };
     if let link_spec::entry::Discovery::Upgrade(stage) = query {

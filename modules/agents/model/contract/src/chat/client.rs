@@ -6,16 +6,35 @@ use serde_json::json;
 use std::time::Instant;
 use tokio::sync::mpsc;
 mod bodies;
+mod failures;
+mod key;
+pub mod privacy;
 mod reply;
+pub mod view;
 use super::lines::SseLines;
+pub use super::refusal::too_long;
+use super::refusal::{self, Limited, Refusal};
+use super::wait;
 pub use crate::context::Api;
 pub use bodies::{
-    anthropic_body, anthropic_url, api, models_url, openai_base, openai_body, openai_url,
-    responses_body, responses_url,
+    anthropic_betas, anthropic_body, anthropic_url, api, models_url, openai_base, openai_body,
+    openai_url, responses_body, responses_url, taken_back, takes_back, thought,
 };
+use bodies::{
+    anthropic_message, anthropic_rest, openai_items, openai_rest, provider_body, responses_items,
+    responses_rest,
+};
+pub use failures::{
+    CutShort, Declined, Halted, ModelGone, NoCredit, NoHost, Overloaded, TooLarge, TooLong,
+    Unauthorized, Unavailable, Unreached, declined, no_host, refusal, said, used, with_causes,
+};
+use failures::{hidden, refused, spent, stopped};
+pub use key::{authorized, refuses_key};
 pub use reply::Reply;
 pub mod canonical;
 pub mod heard;
+mod wire;
+pub use wire::Wire;
 /// An endpoint supplied by the caller's grant, never by a model/chat request.
 #[derive(Debug, Default)]
 pub struct Model {
@@ -23,227 +42,61 @@ pub struct Model {
     pub name: Option<String>,
     pub base_url: Option<String>,
     pub api_key: link_secretive::Secret,
+    /// Whether the endpoint reads each request's own ID
+    /// ([`REQUEST_HEADER`]): sent only where this says so, never to a
+    /// provider by default. The ID is kept on the answer either way.
+    pub names_requests: bool,
 }
-/// The model wasn't reached: its runtime refused the connection, or
-/// answered nothing within the time it was given. Nothing of an answer
-/// went out.
-#[derive(Debug)]
-pub struct Unreached(pub String);
 
-impl std::fmt::Display for Unreached {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "reaching the model: {}", self.0)
+/// The data rule for a request to `model` that asks for `asked`: the
+/// owner's, or the request's own where that's stricter. OpenRouter's
+/// request carries it, and one to a service that breaks it is a
+/// [`NoHost`], made before anything leaves.
+fn data_rule(
+    model: &Model,
+    asked: Option<crate::policy::Data>,
+) -> anyhow::Result<crate::policy::Data> {
+    use crate::policy;
+    let routed = model.provider == "openrouter";
+    let service = policy::service(&model.provider, model.base_url.as_deref());
+    if !routed && service.is_none() {
+        return Ok(policy::Data::NoTraining);
     }
-}
-
-impl std::error::Error for Unreached {}
-
-/// `err` and what caused it, each after a colon: the HTTP client's own
-/// words are only "error sending request", the same for a refused
-/// connection, one closed before its answer, or a timeout.
-pub fn with_causes(err: &dyn std::error::Error) -> String {
-    let mut text = err.to_string();
-    let mut cause = err.source();
-    while let Some(err) = cause {
-        let more = err.to_string();
-        if !text.ends_with(&more) {
-            text = format!("{text}: {more}");
-        }
-        cause = err.source();
+    let policy = match policy::load() {
+        // A sandbox hides the owner's settings from what it runs, which
+        // was held to the rule when it was started with its own key.
+        // The request's own rule wasn't, so it's judged with none agreed.
+        Err(err) if !routed && hidden(&err) => match asked {
+            Some(policy::Data::ZeroRetention) => policy::shipped(),
+            _ => return Ok(policy::Data::NoTraining),
+        },
+        policy => policy?,
+    };
+    if let Some(why) = service.and_then(|service| policy::refused_for(&policy, &service, asked)) {
+        return Err(NoHost(why).into());
     }
-    text
+    Ok(policy::held(&policy, asked))
 }
 
-/// The model refused the prompt as longer than its window.
-#[derive(Debug)]
-pub struct TooLong(pub String);
+/// The header a request names itself in, for an endpoint that reads it
+/// ([`Model::names_requests`]): the harness's own ID for it, which the
+/// answer's event keeps as `request_id` too.
+pub const REQUEST_HEADER: &str = "x-link-request";
 
-impl std::fmt::Display for TooLong {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
+/// A request's own ID, `hr-` and 16 hex digits, unlike any other's.
+fn new_request_id() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    // A hasher keyed at random by the process, fed a count of its own.
+    let mut hasher = std::collections::hash_map::RandomState::new().build_hasher();
+    hasher.write_u64(NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
+    format!("hr-{:016x}", hasher.finish())
 }
 
-impl std::error::Error for TooLong {}
-
-/// Why a model's provider didn't take a request it could take later: over
-/// its rate limit (429), busy (503, Anthropic's 529, an overloaded event)
-/// or failing (any other 5xx). A fallback model may answer each instead.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Unavailable {
-    RateLimited,
-    Busy,
-    Failing,
-}
-
-impl Unavailable {
-    /// Its kind on the wire.
-    pub fn kind(self) -> Failure {
-        match self {
-            Unavailable::RateLimited => Failure::RateLimited,
-            Unavailable::Busy => Failure::Overloaded,
-            Unavailable::Failing => Failure::Failing,
-        }
-    }
-
-    /// The one `kind` is, if it's one.
-    pub fn of(kind: Failure) -> Option<Self> {
-        match kind {
-            Failure::RateLimited => Some(Unavailable::RateLimited),
-            Failure::Overloaded => Some(Unavailable::Busy),
-            Failure::Failing => Some(Unavailable::Failing),
-            _ => None,
-        }
-    }
-
-    /// Which a provider's HTTP `status` says, if it says one.
-    pub fn of_status(status: u16) -> Option<Self> {
-        match status {
-            429 => Some(Unavailable::RateLimited),
-            503 | 529 => Some(Unavailable::Busy),
-            500..=599 => Some(Unavailable::Failing),
-            _ => None,
-        }
-    }
-}
-
-/// The model's provider answered unavailable, as `why` says, before
-/// anything of an answer went out. Shown as `message`; `said` is what the
-/// provider said, for the agent's log.
-#[derive(Debug)]
-pub struct Overloaded {
-    pub why: Unavailable,
-    pub message: String,
-    pub said: Option<String>,
-}
-
-impl Overloaded {
-    /// The provider's own words, `said`, shown as they are.
-    pub fn said(why: Unavailable, said: String) -> Self {
-        Self {
-            why,
-            message: said.clone(),
-            said: Some(said),
-        }
-    }
-}
-
-impl std::fmt::Display for Overloaded {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for Overloaded {}
-
-/// The model's provider refused the request as its account has no credit
-/// left, before anything of an answer went out. Shown as `message`;
-/// `said` is what the provider said, for the agent's log.
-#[derive(Debug)]
-pub struct NoCredit {
-    pub message: String,
-    pub said: Option<String>,
-}
-
-impl std::fmt::Display for NoCredit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for NoCredit {}
-
-/// What the model's provider said when it didn't answer, as `error`
-/// carries it for the agent's log: an [`Overloaded`]'s or a
-/// [`NoCredit`]'s, else nothing.
-pub fn said(error: &anyhow::Error) -> Option<&str> {
-    if let Some(error) = error.downcast_ref::<Overloaded>() {
-        return error.said.as_deref();
-    }
-    error
-        .downcast_ref::<NoCredit>()
-        .and_then(|error| error.said.as_deref())
-}
-
-/// `no_credit.toml`: the statuses and words of a refusal that says the
-/// account has no credit left.
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Credit {
-    statuses: Vec<u16>,
-    words: Vec<String>,
-}
-
-/// Whether a refusal with `status` and its provider's `why` says the
-/// account has no credit left.
-fn no_credit(status: u16, why: &str) -> bool {
-    static CREDIT: std::sync::LazyLock<Credit> = std::sync::LazyLock::new(|| {
-        toml::from_str(include_str!("client/no_credit.toml")).expect("no_credit.toml is a Credit")
-    });
-    let why = why.to_lowercase();
-    CREDIT.statuses.contains(&status) && CREDIT.words.iter().any(|word| why.contains(word))
-}
-
-/// The model's provider refused the key it was sent, HTTP 401, before
-/// anything of an answer went out: a key the owner hands over again,
-/// never a request to change.
-#[derive(Debug)]
-pub struct Unauthorized(pub String);
-
-impl std::fmt::Display for Unauthorized {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Unauthorized {}
-
-/// The model's provider answered 402, payment required, before anything
-/// of an answer went out: the account the key bills is out of credit, a
-/// refusal its owner settles with the provider, never a key to hand over
-/// again or a request to change.
-#[derive(Debug)]
-pub struct OutOfCredit(pub String);
-
-impl std::fmt::Display for OutOfCredit {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for OutOfCredit {}
-
-/// The answer stopped after some of its text went out, as `kind`: its
-/// provider failed partway ([`Failure::Overloaded`]), the stream dropped
-/// ([`Failure::Unreached`]) or it passed the most an answer may be
-/// ([`Failure::TooLong`]). Never [`Unreached`], [`TooLong`] or
-/// [`Overloaded`], which say nothing went out, so no caller asks again
-/// and repeats what was said.
-#[derive(Debug)]
-pub struct CutShort {
-    pub kind: Failure,
-    pub why: String,
-}
-
-impl std::fmt::Display for CutShort {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.why)
-    }
-}
-
-impl std::error::Error for CutShort {}
-
-/// `err`, which stopped an answer as `kind`: a [`CutShort`] once some of
-/// its text went out (`began`), else `err` as it was.
-fn stopped(began: bool, kind: Failure, err: anyhow::Error) -> anyhow::Error {
-    match began {
-        true => CutShort {
-            kind,
-            why: format!("the answer was cut short: {err:#}"),
-        }
-        .into(),
-        false => err,
-    }
+/// Milliseconds since `started`, at least 1: a figure of 0 is one never
+/// seen.
+fn elapsed_ms(started: Instant) -> u64 {
+    (started.elapsed().as_millis() as u64).max(1)
 }
 
 /// Asks `model` to answer `prompt`, sending each piece of its text to
@@ -265,129 +118,386 @@ pub async fn answer(
 /// [`answer`], [`Unreached`] when the model's runtime refuses the
 /// connection or, with `first`, sends nothing back within it; [`TooLong`]
 /// when it refuses the prompt as past its window; [`Unauthorized`] when
-/// its provider refuses the key; [`OutOfCredit`] when it answers 402;
+/// its provider refuses the key; [`NoCredit`] when its account can't pay;
 /// [`Overloaded`] when its provider answers 429 or a 5xx.
 pub async fn answer_within(
     client: &reqwest::Client,
     model: &Model,
     prompt: &Prompt<'_>,
     pieces: &mpsc::Sender<String>,
-    mut separate: bool,
-    mut cancelled: tokio::sync::watch::Receiver<bool>,
+    separate: bool,
+    cancelled: tokio::sync::watch::Receiver<bool>,
     first: Option<std::time::Duration>,
 ) -> anyhow::Result<Answered> {
-    let Some(name) = model.name.clone() else {
-        return Err(link_format::refused(anyhow!(
-            "no model named for {} (lnk agent start --model.default)",
-            model.provider
-        )));
-    };
-    let api = api(&model.provider);
-    let (url, body) = match api {
-        Api::Anthropic => (anthropic_url(model), anthropic_body(&name, prompt)),
-        Api::Responses => (responses_url(model)?, responses_body(&name, prompt)),
-        _ => (
-            openai_url(model)?,
-            openai_body(&name, &model.provider, prompt),
-        ),
-    };
-    let mut request = client.post(&url).header("content-type", "application/json");
-    if api == Api::Anthropic && body.get("speed").is_some() {
-        request = request.header("anthropic-beta", super::FAST_BETA);
+    let (ask, view) = Ask::of(model, prompt)?;
+    let body = serde_json::to_vec(&view)?;
+    drop(view);
+    ask.send(
+        client, model, body, pieces, separate, cancelled, first, None,
+    )
+    .await
+}
+
+/// A prompt as its provider is asked it, apart from the request's body:
+/// where that goes, and what reading its answer needs. A caller drops the
+/// prompt once the body is made, and holds none of it while the answer
+/// comes.
+#[derive(Debug)]
+pub struct Ask {
+    name: String,
+    api: Api,
+    url: String,
+    data: crate::policy::Data,
+    /// The betas the request asks for, named in a header.
+    betas: Option<String>,
+    window: u32,
+    price: Option<crate::Price>,
+    above: Vec<crate::Jump>,
+    /// What its provider's cache offers, which prices its writes.
+    offers: Vec<crate::Offer>,
+    /// How long the prompt was asked cached, by the lifetime's name.
+    asked: Option<String>,
+}
+
+impl Ask {
+    /// How `model` is asked `prompt`, and the request's body, a view of it.
+    pub fn of<'a>(model: &'a Model, prompt: &Prompt<'a>) -> anyhow::Result<(Self, view::Json<'a>)> {
+        let Some(name) = model.name.as_deref() else {
+            return Err(link_format::refused(anyhow!(
+                "no model named for {} (lnk agent start --model.default)",
+                model.provider
+            )));
+        };
+        let api = api(&model.provider);
+        let data = data_rule(model, prompt.data)?;
+        let url = match api {
+            Api::Anthropic => anthropic_url(model),
+            Api::Responses => responses_url(model)?,
+            _ => openai_url(model)?,
+        };
+        let body = provider_body(&model.provider, name, prompt, data);
+        let ask = Self {
+            name: name.to_owned(),
+            api,
+            url,
+            data,
+            betas: match api {
+                Api::Anthropic => anthropic_betas(name, prompt),
+                _ => None,
+            },
+            window: prompt.window,
+            price: prompt.price,
+            above: prompt.above.to_vec(),
+            offers: prompt.offers.to_vec(),
+            asked: prompt.cache.lasts().map(str::to_string),
+        };
+        Ok((ask, body))
     }
-    let request = authorized(request.body(serde_json::to_vec(&body)?), model);
-    let started = Instant::now();
-    let sent = match first {
-        Some(first) => tokio::time::timeout(first, request.send())
-            .await
-            .map_err(|_| Unreached(format!("nothing back within {}s", first.as_secs())))?,
-        None => request.send().await,
-    };
-    let mut response = sent.map_err(|err| {
-        let unreached = err.is_connect() || err.is_timeout();
-        let why = with_causes(&err.without_url());
-        match unreached {
-            true => anyhow::Error::new(Unreached(why)),
-            false => anyhow::anyhow!("reaching the model: {why}"),
+
+    /// The API it's asked in.
+    pub fn api(&self) -> Api {
+        self.api
+    }
+
+    /// Sends `model` the request's `body` and reads its answer, as
+    /// [`answer_within`] says. With `received`, each byte of the provider's
+    /// response is put in it as it arrives, so an attempt that fails keeps
+    /// what came of it, and an answer's whole body is its
+    /// [`Answered::body`] too; without, none of it is kept once read.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a stood-in provider's answer waits its own time, as a model's does"
+    )]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "each is a part of the answer as answer_within gives it"
+    )]
+    pub async fn send(
+        self,
+        client: &reqwest::Client,
+        model: &Model,
+        body: Vec<u8>,
+        pieces: &mpsc::Sender<String>,
+        separate: bool,
+        mut cancelled: tokio::sync::watch::Receiver<bool>,
+        first: Option<std::time::Duration>,
+        received: Option<&mut Vec<u8>>,
+    ) -> anyhow::Result<Answered> {
+        let request_id = new_request_id();
+        let started = Instant::now();
+        // A provider stood in for answers here, as the stand-in model does.
+        if crate::models::stand_in::stood_in(&model.provider)? {
+            let path = self
+                .url
+                .split_once("://")
+                .and_then(|(_, rest)| rest.find('/').map(|at| &rest[at..]))
+                .unwrap_or(self.url.as_str());
+            let answer = crate::models::stand_in::model().answer(&link_model_stand_in::Request {
+                method: "POST".into(),
+                path: path.into(),
+                body,
+            });
+            tokio::time::sleep(answer.delay).await;
+            let status = reqwest::StatusCode::from_u16(answer.status)
+                .map_err(|err| anyhow!("the stand-in answered status {}: {err}", answer.status))?;
+            let source = Source::Here {
+                status,
+                streamed: answer.streamed(),
+                pieces: answer.pieces.into_iter().map(|p| p.bytes).collect(),
+            };
+            return read_answer(
+                source, self, model, pieces, separate, cancelled, started, request_id, received,
+            )
+            .await;
         }
-    })?;
+        let mut request = client
+            .post(&self.url)
+            .header("content-type", "application/json");
+        if model.names_requests {
+            request = request.header(REQUEST_HEADER, &request_id);
+        }
+        let request = authorized(request.body(body), model, self.betas.as_deref());
+        let sending = async {
+            Ok::<_, Unreached>(match first {
+                Some(first) => tokio::time::timeout(first, request.send())
+                    .await
+                    .map_err(|_| Unreached(format!("nothing back within {}s", first.as_secs())))?,
+                None => request.send().await,
+            })
+        };
+        let sent = tokio::select! {
+            sent = sending => sent?,
+            _ = asked_to_end(&mut cancelled) => return Ok(Answered::ended()),
+        };
+        let response = sent.map_err(|err| {
+            let unreached = err.is_connect() || err.is_timeout();
+            let why = with_causes(&err.without_url());
+            match unreached {
+                true => anyhow::Error::new(Unreached(why)),
+                false => anyhow::anyhow!("reaching the model: {why}"),
+            }
+        })?;
+        read_answer(
+            Source::Http(response),
+            self,
+            model,
+            pieces,
+            separate,
+            cancelled,
+            started,
+            request_id,
+            received,
+        )
+        .await
+    }
+}
+
+/// Where an answer comes from: a provider over HTTP, or the stand-in
+/// here, its pieces in hand.
+enum Source {
+    Http(reqwest::Response),
+    Here {
+        status: reqwest::StatusCode,
+        streamed: bool,
+        pieces: std::collections::VecDeque<Vec<u8>>,
+    },
+}
+
+impl Source {
+    fn status(&self) -> reqwest::StatusCode {
+        match self {
+            Source::Http(response) => response.status(),
+            Source::Here { status, .. } => *status,
+        }
+    }
+
+    /// How long from `now` its headers ask `provider` to be left alone.
+    fn wait(&self, provider: &str, now: std::time::SystemTime) -> Option<std::time::Duration> {
+        let Source::Http(response) = self else {
+            return None;
+        };
+        // One that isn't text says nothing.
+        let said = |name: &str| response.headers().get(name)?.to_str().ok();
+        wait::said(provider, said, now)
+    }
+
+    fn streamed(&self) -> bool {
+        match self {
+            Source::Http(response) => response
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("text/event-stream")),
+            Source::Here { streamed, .. } => *streamed,
+        }
+    }
+
+    async fn chunk(&mut self) -> anyhow::Result<Option<Vec<u8>>> {
+        match self {
+            Source::Http(response) => Ok(response
+                .chunk()
+                .await
+                .within("reading the model's answer")?
+                .map(|bytes| bytes.to_vec())),
+            Source::Here { pieces, .. } => Ok(pieces.pop_front()),
+        }
+    }
+
+    async fn whole(&mut self) -> anyhow::Result<Vec<u8>> {
+        match self {
+            Source::Http(response) => bounded(response).await,
+            Source::Here { pieces, .. } => Ok(pieces.drain(..).flatten().collect()),
+        }
+    }
+}
+
+/// The most of a provider's own words for a failure that's kept, in bytes:
+/// they're logged, shown, and kept in the conversation.
+const TOLD_MAX: usize = 2 << 10;
+
+/// What a provider says went wrong, on one line and held to its most.
+fn told(why: &str) -> String {
+    let kept = &why[..why.floor_char_boundary(TOLD_MAX)];
+    let left = why.len() - kept.len();
+    let kept = link_format::clean(kept);
+    match left {
+        0 => kept,
+        left => format!("{kept} [{left} more bytes cut]"),
+    }
+}
+
+/// The answer `source` gives, each byte of it put in `received`, where
+/// there is one, as it arrives, using the request's model and data rule to classify a
+/// provider's privacy refusal.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each is a part of the answer as answer_within reads it"
+)]
+async fn read_answer(
+    mut response: Source,
+    ask: Ask,
+    model: &Model,
+    pieces: &mpsc::Sender<String>,
+    mut separate: bool,
+    mut cancelled: tokio::sync::watch::Receiver<bool>,
+    started: Instant,
+    request_id: String,
+    mut received: Option<&mut Vec<u8>>,
+) -> anyhow::Result<Answered> {
+    let Ask {
+        name,
+        api,
+        data,
+        window,
+        price,
+        above,
+        offers,
+        asked,
+        ..
+    } = ask;
     let status = response.status();
     if !status.is_success() {
-        let body = bounded(&mut response).await.unwrap_or_default();
-        let why = serde_json::from_slice::<Value>(&body)
-            .ok()
-            .and_then(|v| v["error"]["message"].as_str().map(str::to_string))
-            .unwrap_or_default();
+        let now = std::time::SystemTime::now();
+        let wait = response.wait(&model.provider, now);
+        // What the answer says went wrong: its error's message, or why
+        // its body couldn't be read.
+        let (why, body) = match response.whole().await {
+            // One that isn't JSON is told by its status.
+            Ok(body) => {
+                keep(&mut received, &body);
+                if let Some(why) = refused_here(model, status.as_u16(), &body) {
+                    return Err(NoHost(why).into());
+                }
+                let body: Value = serde_json::from_slice(&body).unwrap_or_default();
+                let why = body["error"]["message"].as_str().unwrap_or_default();
+                (why.to_string(), body)
+            }
+            Err(err) => (format!("(its body couldn't be read: {err:#})"), Value::Null),
+        };
         if too_long(status.as_u16(), &why) {
             return Err(TooLong(format!(
                 "the model refused the prompt as longer than its window ({}): the agent \
                  sends it {} tokens. Set a smaller [window] max in the agent's spec, or the \
                  model's window in ~/.lnk/safe/models/facts.toml",
-                link_format::clean(&why),
-                prompt.window
+                told(&why),
+                window
             ))
             .into());
         }
-        let said = format!("the model answered {status} {}", link_format::clean(&why));
-        if no_credit(status.as_u16(), &why) {
-            return Err(NoCredit {
-                message: said.clone(),
-                said: Some(said),
-            }
+        if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+            let said = format!("the model answered {status} {}", told(&why));
+            return Err(TooLarge(said.trim_end().to_string()).into());
+        }
+        if no_host(&model.provider, status.as_u16(), &why) {
+            return Err(NoHost(format!(
+                "no host of {name} keeps your data rule ({}), so Link sent nothing: choose another \
+                 model, or loosen the rule only by choosing a model whose hosts keep it",
+                match data {
+                    crate::policy::Data::NoTraining => "no training on your prompts",
+                    crate::policy::Data::ZeroRetention => "no training and nothing kept",
+                    crate::policy::Data::TrainingAllowed => "training allowed",
+                }
+            ))
             .into());
         }
-        if let Some(why) = Unavailable::of_status(status.as_u16()) {
-            return Err(Overloaded::said(why, said).into());
+        let said = format!("the model answered {status} {}", told(&why));
+        if let Some((kind, limited)) = refusal::read(status.as_u16(), &body, wait, now) {
+            return Err(refused(kind, said.clone(), Some(said), limited));
         }
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(Unauthorized(said).into());
         }
-        if status == reqwest::StatusCode::PAYMENT_REQUIRED {
-            return Err(OutOfCredit(said).into());
+        return Err(Declined {
+            why: said,
+            cause: Some(refusal::cause(status.as_u16(), &body)),
         }
-        bail!(said);
+        .into());
     }
     let mut send = async |piece: String| {
         let piece = match std::mem::take(&mut separate) {
             true => format!("\n\n{piece}"),
             false => piece,
         };
-        let _ = pieces.send(piece).await;
+        // not an error: whoever asked may be gone, and the answer is kept
+        drop(pieces.send(piece).await);
     };
     let mut reply = Reply::default();
+    reply.asked = asked;
+    reply.unreturned = !takes_back(&model.provider);
+    let mut first_token_ms = None;
     let mut interrupted = false;
-    let streamed = response
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.starts_with("text/event-stream"));
-    if streamed {
+    if response.streamed() {
         let mut lines = SseLines::default();
-        let mut received = 0;
         // Whether any of its text went out: a failure after is a cut short
         // answer, by what stopped it.
         let mut began = false;
+        let mut length = 0;
         loop {
             // Asked to end: what it wrote so far is kept.
             let chunk = tokio::select! {
                 chunk = response.chunk() => chunk
-                    .within("reading the model's answer")
-                    .map_err(|err| stopped(began, Failure::Unreached, err))?,
+                    .map_err(|err| stopped(began, Failure::Unreached, err, &reply.tokens))?,
                 _ = asked_to_end(&mut cancelled) => {
                     interrupted = true;
                     break;
                 }
             };
-            let Some(chunk) = chunk else {
-                break;
+            let closed = chunk.is_none();
+            let payloads = match chunk {
+                Some(chunk) => {
+                    keep(&mut received, &chunk);
+                    length += chunk.len();
+                    if length > 8 << 20 {
+                        let err = anyhow!("model answer exceeds byte budget");
+                        return Err(stopped(began, Failure::TooLong, err, &reply.tokens));
+                    }
+                    lines.push(&chunk)
+                }
+                None => lines.last().into_iter().collect(),
             };
-            received += chunk.len();
-            if received > 8 << 20 {
-                let err = anyhow!("model answer exceeds byte budget");
-                return Err(stopped(began, Failure::TooLong, err));
-            }
-            for data in lines.push(&chunk) {
+            for data in payloads {
                 if data == "[DONE]" {
+                    reply.done();
                     continue;
                 }
                 let Ok(event) = serde_json::from_str::<Value>(&data) else {
@@ -395,32 +505,50 @@ pub async fn answer_within(
                 };
                 // A provider's failure partway is its own, never a refusal
                 // of the request it already answered.
-                let taken = reply
-                    .take(&event, api)
-                    .map_err(|err| stopped(began, Failure::Overloaded, err))?;
+                let taken = match reply.take(&event, api) {
+                    Ok(taken) => taken,
+                    Err(err) => {
+                        return Err(stopped(began, Failure::Overloaded, err, &reply.tokens));
+                    }
+                };
                 if let Some(piece) = taken {
                     began = true;
+                    first_token_ms.get_or_insert_with(|| elapsed_ms(started));
                     send(piece).await;
                 }
             }
+            if closed {
+                reply.closed(api);
+                break;
+            }
         }
     } else {
-        let body: Value = serde_json::from_slice(&bounded(&mut response).await?)
-            .within("reading the model's answer")?;
+        let whole = response.whole().await?;
+        keep(&mut received, &whole);
+        let body: Value = serde_json::from_slice(&whole).within("reading the model's answer")?;
+        drop(whole);
         reply.whole(&body, api);
+        // Read whole, it's whole unless it says otherwise.
+        reply.done();
         if !reply.text.is_empty() {
+            first_token_ms = Some(elapsed_ms(started));
             send(reply.text.clone()).await;
         }
     }
     let calls = reply.calls();
-    let thinking = reply.thinking.into_values().collect();
+    let unfinished = !interrupted && reply.unfinished();
+    let thinking = reply.thought();
+    let served = reply.served();
     // The provider's, else its tokens as the provider counted them at the
     // model's price.
+    // A bucket the price has none for leaves the cost unknown.
     let cost = reply.cost.or_else(|| {
-        prompt
-            .price
-            .map(|price| crate::price_at(price, prompt.above, reply.tokens.input))
-            .map(|price| price.of(reply.tokens.input, reply.tokens.cached, reply.tokens.output))
+        let price = price?;
+        // not an error: a prompt its provider didn't measure is past no jump
+        let size = reply.tokens.prompt().unwrap_or(0);
+        let price = crate::price_at(price, &above, size);
+        // not an error: an unpriced bucket leaves the cost unknown, as none says
+        price.of(&reply.tokens, &offers).ok()
     });
     Ok(Answered {
         text: reply.text,
@@ -429,10 +557,90 @@ pub async fn answer_within(
         response_id: reply.id,
         tokens: reply.tokens,
         latency_ms: started.elapsed().as_millis() as u64,
+        first_token_ms,
+        request_id: Some(request_id),
         cost,
         thinking,
+        unfinished,
         interrupted,
+        stop: reply.stop,
+        refusal: reply.refusal,
+        citations: reply.citations,
+        served,
+        tier: reply.tier,
+        // A provider's response is UTF-8 JSON: a byte that isn't is kept
+        // as the replacement character, the rest as it came.
+        body: received
+            .filter(|received| !received.is_empty())
+            .map(|received| String::from_utf8_lossy(received).into_owned()),
     })
+}
+
+/// The answer a provider's whole response, `body`, kept as the client
+/// received it, reads as in `api`'s shape: its text, calls, thinking,
+/// usage, why it stopped and its typed parts, read again as they were
+/// read as it arrived. What a replay checks a kept answer by.
+pub fn reread(api: Api, body: &str) -> anyhow::Result<Answered> {
+    let mut reply = Reply::default();
+    let streamed = body.starts_with("data:") || body.starts_with("event:");
+    if streamed {
+        let mut lines = SseLines::default();
+        let mut payloads = lines.push(body.as_bytes());
+        payloads.extend(lines.last());
+        for data in payloads {
+            if data == "[DONE]" {
+                reply.done();
+                continue;
+            }
+            let Ok(event) = serde_json::from_str::<Value>(&data) else {
+                continue;
+            };
+            reply.take(&event, api)?;
+        }
+        reply.closed(api);
+    } else {
+        let body: Value = serde_json::from_str(body).within("reading the kept response")?;
+        reply.whole(&body, api);
+        reply.done();
+    }
+    let unfinished = reply.unfinished();
+    let calls = reply.calls();
+    let thinking = reply.thought();
+    let served = reply.served();
+    Ok(Answered {
+        text: reply.text,
+        calls,
+        thinking,
+        model: reply.model,
+        response_id: reply.id,
+        tokens: reply.tokens,
+        stop: reply.stop,
+        refusal: reply.refusal,
+        citations: reply.citations,
+        served,
+        tier: reply.tier,
+        unfinished,
+        ..Answered::default()
+    })
+}
+
+/// Adds `bytes` of a response to `received`, where its caller keeps it.
+fn keep(received: &mut Option<&mut Vec<u8>>, bytes: &[u8]) {
+    if let Some(received) = received {
+        received.extend_from_slice(bytes);
+    }
+}
+
+/// Why Link's proxy refused a request under the owner's data rule, from
+/// its answer, `status` and `body`: none for any other answer, and for
+/// one of a provider's own.
+fn refused_here(model: &Model, status: u16, body: &[u8]) -> Option<String> {
+    let proxied = crate::policy::service(&model.provider, model.base_url.as_deref()).is_none();
+    let why = std::str::from_utf8(body)
+        .map(|body| body.trim().strip_prefix("Link's sandbox: "))
+        .unwrap_or_default()?;
+    (proxied && status == 403 && why.contains(crate::policy::SENT_NOTHING))
+        .then(|| link_format::clean(why).to_string())
 }
 
 /// Whether a provider's refusal, `status` and its message `why`, says
@@ -447,6 +655,7 @@ pub async fn listed(client: &reqwest::Client, model: &Model) -> anyhow::Result<V
             .get(models_url(model)?)
             .timeout(std::time::Duration::from_secs(10)),
         model,
+        None,
     );
     let mut response = request
         .send()
@@ -456,8 +665,7 @@ pub async fn listed(client: &reqwest::Client, model: &Model) -> anyhow::Result<V
     anyhow::ensure!(status.is_success(), "it answered {status}");
     let listed: Value =
         serde_json::from_slice(&bounded(&mut response).await?).within("its list isn't JSON")?;
-    let mut ids: Vec<String> = listed["data"]
-        .as_array()
+    let mut ids: Vec<String> = crate::show::entries(&listed)
         .within("its list has no data")?
         .iter()
         .filter_map(|m| m["id"].as_str().map(str::to_string))
@@ -475,46 +683,14 @@ pub fn keyed() -> anyhow::Result<reqwest::Client> {
     Ok(reqwest::Client::builder()
         .https_only(true)
         .redirect(reqwest::redirect::Policy::none())
-        .build()?)
-}
-
-/// `request` with `model`'s key, as its provider takes it: Anthropic's
-/// header, else a bearer's, where it has one.
-pub fn authorized(request: reqwest::RequestBuilder, model: &Model) -> reqwest::RequestBuilder {
-    if model.provider == "anthropic" {
-        request
-            .header("x-api-key", model.api_key.expose())
-            .header("anthropic-version", "2023-06-01")
-    } else if !model.api_key.is_empty() {
-        request.bearer_auth(model.api_key.expose())
-    } else {
-        request
-    }
-}
-
-pub fn too_long(status: u16, why: &str) -> bool {
-    let why = why.to_ascii_lowercase();
-    matches!(status, 400 | 413 | 422)
-        && [
-            "prompt is too long",
-            "context length",
-            "context_length",
-            "context window",
-            "maximum context",
-            "too many tokens",
-        ]
-        .iter()
-        .any(|said| why.contains(said))
+        .build()
+        .map_err(link_fetch::unmade)?)
 }
 
 /// Waits until the turn is asked to end; for ever if it never is.
 pub async fn asked_to_end(cancelled: &mut tokio::sync::watch::Receiver<bool>) {
-    if cancelled
-        .wait_for(|asked| *asked)
-        .await
-        .map(|_| ())
-        .is_err()
-    {
+    let ends = cancelled.wait_for(|asked| *asked).await.is_ok();
+    if !ends {
         std::future::pending::<()>().await;
     }
 }
@@ -549,3 +725,12 @@ mod keyed_tests {
         assert!(refused.is_builder(), "{refused}");
     }
 }
+
+#[cfg(test)]
+mod data_rule_tests;
+
+#[cfg(test)]
+mod stood_in_tests;
+
+#[cfg(test)]
+mod received_tests;

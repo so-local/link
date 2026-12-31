@@ -1,296 +1,375 @@
 //! Authenticated owner responses, classified before ordinary turn admission.
-use link_interactions::{sources, *};
+use super::work;
+use crate::Bridge;
+use crate::connection::Chains;
+use crate::constants::NOT_RECORDED;
+use link_interactions::{delivery::DeliveryEnvelope, presence::Presences, *};
+
+mod answering;
+#[cfg(any(test, feature = "test-support"))]
+pub mod fake;
+
+use answering::Chat;
+pub use answering::{counted, over};
+use link_interactions::questions::Questions;
+
+/// A question as every chat is sent it, in the Markdown a connection
+/// renders: the question [`verbatim`](crate::rich::verbatim), since the
+/// owner approves what it says and an agent wrote some of it, then how
+/// to answer.
+pub fn markdown(envelope: &DeliveryEnvelope) -> String {
+    format!("{}\n{}", shown(envelope), render::instructions(envelope))
+}
+
+/// [`markdown`]'s question alone, for where it can't be answered.
+pub fn shown(envelope: &DeliveryEnvelope) -> String {
+    crate::rich::verbatim("question", &render::shown(envelope))
+}
+
+/// How `agent`'s questions are answered where nothing typed is read.
+pub fn answered_with(agent: &str) -> String {
+    format!("Answer it with {}.", listed(agent))
+}
+
+/// The codes of the questions `bridge`'s agent waits on.
+pub fn waiting(bridge: &Bridge) -> anyhow::Result<Vec<String>> {
+    match Questions::if_any(&approvals_of(bridge)?, &bridge.identity.agent)? {
+        Some(questions) => questions.codes(),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// What the owner's chat is told of a question too long to show there
+/// whole: what it asks, how long it is and waits, where to answer it, and
+/// how to refuse it here, as of `now`, where what's typed is read (`read`).
+/// It's never allowed here ([`only_refused`]).
+pub fn too_long(envelope: &DeliveryEnvelope, agent: &str, now: u64, read: bool) -> String {
+    let q = &envelope.question;
+    let action = q.review.as_ref().map_or(&q.title, |r| &r.capability);
+    let mut shown = render::escaped(action);
+    let cut = shown.floor_char_boundary(MOST_ACTION);
+    if cut < shown.len() {
+        shown.truncate(cut);
+        shown.push_str("...");
+    }
+    let code = &envelope.response_code;
+    let (refusing, does) = match q.questions[..] {
+        [
+            QuestionItem {
+                answer_shape: AnswerShape::Confirmation,
+                ..
+            },
+        ] => (format!("no {code}"), "refuse it"),
+        _ => (format!("cancel {code}"), "dismiss it"),
+    };
+    let or_here = match read {
+        true => format!(", or reply {refusing} here to {does}"),
+        false => String::new(),
+    };
+    format!(
+        "{} asks you something too long to show here whole:\n{}\nIt's {} KiB, and waits {}. \
+         Read and answer it with {}{or_here}.",
+        link_format::clean(&q.requester.label),
+        crate::rich::verbatim("question", &shown),
+        render::question(q).len().div_ceil(1024),
+        render::time_left(q.expires_at.saturating_sub(now)),
+        listed(agent),
+    )
+}
+
+/// The most bytes of what a question asks that [`too_long`] says.
+const MOST_ACTION: usize = 300;
+
+/// The command that shows `agent`'s questions whole.
+fn listed(agent: &str) -> String {
+    format!("lnk agent question list --agent {agent}")
+}
+
+/// Refuses `value` as an answer on `surface` to a question it didn't show
+/// whole, unless it only refuses or closes it.
+fn only_refused(
+    question: &QuestionSet,
+    surface: &str,
+    agent: &str,
+    value: &ResponseValue,
+) -> anyhow::Result<()> {
+    let refuses = match value {
+        ResponseValue::Dismiss { .. } => true,
+        ResponseValue::Submit(set) => {
+            let no = |a: &ItemAnswer| matches!(a, ItemAnswer::Confirmation { yes: false });
+            !set.answers.is_empty() && set.answers.values().all(no)
+        }
+    };
+    anyhow::ensure!(
+        refuses || shows_whole(question, &capabilities::chat(surface)),
+        "this chat didn't show all of it, so it's only refused here. Read and answer it with {}",
+        listed(agent)
+    );
+    Ok(())
+}
+
+/// What the owner is told of an answer `requester` was sent, with their
+/// `words`, and whether those are all of them.
+pub fn answer_sent(requester: &Requester, words: Option<(String, bool)>) -> String {
+    let label = link_format::clean(&requester.label);
+    if requester.source.as_str() == WEBHOOK_SOURCE {
+        match words {
+            Some((_, true)) => return format!("{label} was told no, with your words."),
+            Some((_, false)) => {
+                return format!(
+                    "{label} was told no, with the first {MAX_WORDS_CHARS} characters of your words."
+                );
+            }
+            None => {}
+        }
+    }
+    format!("Answer sent to {label}.")
+}
 
 pub fn urgent(text: Option<&str>, reply: bool) -> bool {
-    reply || text.is_some_and(|t| reply::code_reply(t).is_some() || owner::is_command(t))
+    reply || text.is_some_and(|t| reply::code_reply(t).is_some() || work::is_command(t))
 }
 
-/// A reply is meaningful only after transport ownership and the stored delivery both match.
+/// What came of a message that answers a question.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Heard {
+    /// It's done with, and its sender is told this.
+    Said(String),
+    /// It's neither a yes nor a no to something to allow. The question
+    /// still waits, its sender is told so ([`UNCLEAR`]), and `words`, what
+    /// they wrote beside its code, go to the agent like any message.
+    Unclear { words: String },
+}
+
+impl Heard {
+    /// What its sender is told.
+    pub fn told(&self) -> &str {
+        match self {
+            Self::Said(said) => said,
+            Self::Unclear { .. } => UNCLEAR,
+        }
+    }
+}
+
+/// Which of the owner's messages are answers to a question, or commands,
+/// and what comes of one.
+pub(super) trait Answers: Send + Sync {
+    /// Whether the owner's `message` to `bridge`'s agent goes beside its
+    /// thread's turn, which may wait for it: a command, or an answer to a
+    /// question still open.
+    fn urgent(&self, bridge: &Bridge, message: &dyn super::Carried) -> bool;
+    /// What's taken of `message` as it's received: its number, and a
+    /// command's stop.
+    fn received(&self, _bridge: &Bridge, _message: &dyn super::Carried) -> work::Received {
+        work::Received::default()
+    }
+    /// The same of a `message` that an earlier bridge received as `number`:
+    /// nothing is written again.
+    fn again(
+        &self,
+        bridge: &Bridge,
+        message: &dyn super::Carried,
+        number: Option<link_interactions::stops::Number>,
+    ) -> work::Received {
+        work::again(bridge, message, number)
+    }
+    /// What `text`, a code's answer, comes to: none, it isn't one.
+    /// `message` is its ID, where its connection gives one.
+    fn caught(
+        &self,
+        bridge: &Bridge,
+        thread: &str,
+        text: &str,
+        message: Option<&str>,
+    ) -> anyhow::Result<Option<Heard>>;
+    /// What `text`, a reply, comes to: none, not a question's.
+    fn replied(
+        &self,
+        bridge: &Bridge,
+        reply: &super::Reply<'_>,
+        text: &str,
+    ) -> anyhow::Result<Option<Heard>>;
+}
+
+/// The questions this machine keeps.
+pub(super) struct Machine;
+
+/// The questions `bridge`'s agent keeps, once it has an ID: none where its
+/// bridge keeps nothing here ([`Chains::Nowhere`]), whose home is
+/// read-only.
+fn questions_of(bridge: &Bridge) -> anyhow::Result<Option<Questions>> {
+    let agent = &bridge.identity.agent;
+    (!agent.is_empty() && bridge.chains != Chains::Nowhere)
+        .then(|| Questions::of(&approvals_of(bridge)?, agent))
+        .transpose()
+}
+
+/// The approvals folder `bridge` reads.
+fn approvals_of(bridge: &Bridge) -> anyhow::Result<std::path::PathBuf> {
+    match &bridge.approvals {
+        Some(approvals) => Ok(approvals.clone()),
+        None => link_files::layout::Hidden::Approvals.try_path(),
+    }
+}
+
+impl Answers for Machine {
+    fn received(&self, bridge: &Bridge, message: &dyn super::Carried) -> work::Received {
+        work::received(bridge, message)
+    }
+
+    fn urgent(&self, bridge: &Bridge, message: &dyn super::Carried) -> bool {
+        let text = message.text().unwrap_or_default();
+        if work::is_command(text) {
+            return true;
+        }
+        let code = reply::code_reply(text);
+        let reply = message.replies();
+        if code.is_none() && reply.is_none() {
+            return false;
+        }
+        let code = code.as_ref().map(|code| &*code.code);
+        let open = || -> anyhow::Result<bool> {
+            match questions_of(bridge)? {
+                Some(questions) => answering::is_open(&questions, code, reply.as_ref()),
+                None => Ok(false),
+            }
+        };
+        // Not known: never kept from a turn that may wait for it.
+        open().unwrap_or_else(|err| {
+            super::warn(&format!(
+                "looking for the question a message answers: {err:#}"
+            ));
+            true
+        })
+    }
+
+    fn caught(
+        &self,
+        bridge: &Bridge,
+        thread: &str,
+        text: &str,
+        message: Option<&str>,
+    ) -> anyhow::Result<Option<Heard>> {
+        caught_message(bridge, thread, text, message)
+    }
+
+    fn replied(
+        &self,
+        bridge: &Bridge,
+        reply: &super::Reply<'_>,
+        text: &str,
+    ) -> anyhow::Result<Option<Heard>> {
+        caught_reply(bridge, &reply.route, reply.to, text, reply.event)
+    }
+}
+
+/// A reply is meaningful only after transport ownership and the question's
+/// place both match.
 pub fn caught_reply(
-    agent: &str,
+    bridge: &Bridge,
     thread: &str,
     message: &str,
     text: &str,
     event: &str,
-) -> Option<String> {
-    let store = Store::machine().ok()?;
-    caught_reply_at(&store, agent, thread, message, text, event)
+) -> anyhow::Result<Option<Heard>> {
+    match questions_of(bridge)? {
+        Some(questions) => caught_reply_in(&questions, &bridge.agent, thread, message, text, event),
+        None => Ok(None),
+    }
 }
 
-pub fn caught_reply_at(
-    store: &Store,
+/// [`caught_reply`] among `questions`, `agent`'s.
+pub fn caught_reply_in(
+    questions: &Questions,
     agent: &str,
     thread: &str,
     message: &str,
     text: &str,
     event: &str,
-) -> Option<String> {
-    let surface = thread.split(':').next()?;
-    let delivery = store.reply_delivery(thread, surface, message).ok()??;
-    let snapshot = store.snapshot(&delivery.request, now()).ok()?;
-    if !asked_of(store, &snapshot.question.requester, agent) {
-        return None;
+) -> anyhow::Result<Option<Heard>> {
+    Chat::of(agent, thread).replied(questions, message, text, event)
+}
+
+/// [`caught`] among `questions`, `agent`'s: an answer that starts with one's
+/// code.
+pub fn caught_among(
+    questions: &Questions,
+    agent: &str,
+    thread: &str,
+    text: &str,
+) -> anyhow::Result<Option<Heard>> {
+    message_among(questions, agent, thread, text, None)
+}
+
+/// [`caught_among`], `text` being the message `message`.
+fn message_among(
+    questions: &Questions,
+    agent: &str,
+    thread: &str,
+    text: &str,
+    message: Option<&str>,
+) -> anyhow::Result<Option<Heard>> {
+    match reply::code_reply(text) {
+        Some(parsed) => Chat::of(agent, thread).coded(questions, &parsed, message),
+        None => Ok(None),
     }
-    let result = (|| -> anyhow::Result<_> {
-        let value = reply::parse(
-            &snapshot.question,
-            text,
-            false,
-            false,
-            text.trim() == "/dismiss",
-        )?;
-        store.submit(
-            &Ingress {
-                actor: sources::owner(),
-                route: thread.into(),
-                surface: surface.into(),
-                input_kind: InputKind::Typed,
-            },
-            ResponseCandidate {
-                request: delivery.request.clone(),
-                revision: snapshot.question.revision,
-                delivery: delivery.id,
-                value,
-                transport_event: TransportEventId::new(format!("reply:{surface}:{event}"))
-                    .map_err(anyhow::Error::msg)?,
-            },
-            now(),
-        )
-    })();
-    Some(match result {
-        Ok(SubmitDisposition::Accepted) => "Response accepted; the requester receives its exact result. Permission effects still require source checks.".into(),
-        Ok(SubmitDisposition::AlreadyResolved) => "This question is already answered.".into(),
-        Ok(SubmitDisposition::Expired) => "This question expired.".into(),
-        Err(err) => format!("Response not accepted: {err:#}"),
+}
+
+/// What the owner is told of `caught`, a message of theirs that may answer
+/// a question: none, it answers none. One that couldn't be looked for
+/// wasn't recorded, and never goes to the agent instead.
+pub fn or_said(caught: anyhow::Result<Option<Heard>>) -> Option<Heard> {
+    caught.unwrap_or_else(|err| {
+        super::warn(&format!("recording the owner's answer: {err:#}"));
+        Some(Heard::Said(NOT_RECORDED.into()))
     })
-}
-
-pub fn asked_of(store: &Store, requester: &Requester, agent: &str) -> bool {
-    match &requester.work {
-        Some(work) => store.is_agent_route(&work.agent, agent).unwrap_or(false),
-        None => requester.routing_agent.as_deref() == Some(agent),
-    }
 }
 
 /// Call only after transport authentication established the owner.
-pub fn caught(agent: &str, thread: &str, text: &str) -> Option<String> {
-    if owner::is_command(text) {
-        if Store::machine()
-            .is_ok_and(|store| owner::stops_nothing_retained(&store, agent, thread, text))
-        {
-            return None;
-        }
-        return Some(
-            (|| {
-                owner::command(
-                    &Store::machine()?,
-                    &sources::owner(),
-                    agent,
-                    thread,
-                    text,
-                    TransportEventId::new(link_files::random_token()?)
-                        .map_err(anyhow::Error::msg)?,
-                )
-            })()
-            .unwrap_or_else(|e| format!("Work control refused: {e:#}")),
-        );
-    }
-    let parsed = reply::code_reply(text)?;
-    caught_in(&Store::machine().ok()?, agent, thread, parsed)
+pub fn caught(bridge: &Bridge, thread: &str, text: &str) -> anyhow::Result<Option<Heard>> {
+    caught_message(bridge, thread, text, None)
 }
 
-pub fn caught_at(store: &Store, agent: &str, thread: &str, text: &str) -> Option<String> {
-    caught_in(store, agent, thread, reply::code_reply(text)?)
-}
-
-fn caught_in(
-    store: &Store,
-    agent: &str,
+/// [`caught`], `text` being the message `message`. One with no code answers
+/// nothing, so the questions aren't opened for it: a folder that can't be
+/// read keeps no other message from the agent.
+fn caught_message(
+    bridge: &Bridge,
     thread: &str,
-    parsed: reply::CodeReply<'_>,
-) -> Option<String> {
-    let id = store.find_code(&parsed.code).ok()??;
-    let snapshot = store.snapshot(&id, now()).ok()?;
-    if !asked_of(store, &snapshot.question.requester, agent) {
-        return None;
+    text: &str,
+    message: Option<&str>,
+) -> anyhow::Result<Option<Heard>> {
+    if reply::code_reply(text).is_none() {
+        return Ok(None);
     }
-    let surface = thread.split(':').next().unwrap_or("chat");
-    let delivery = store
-        .deliveries(&id)
-        .ok()?
-        .into_iter()
-        .find(|d| d.route == thread && d.surface == surface)?;
-    let result = (|| -> anyhow::Result<SubmitDisposition> {
-        let value = reply::parse(
-            &snapshot.question,
-            parsed.body,
-            parsed.body.is_empty() && !parsed.deny && !parsed.dismiss,
-            parsed.deny,
-            parsed.dismiss,
-        )?;
-        store.submit(
-            &Ingress {
-                actor: sources::owner(),
-                route: thread.into(),
-                surface: surface.into(),
-                input_kind: InputKind::Typed,
-            },
-            ResponseCandidate {
-                request: id.clone(),
-                revision: snapshot.question.revision,
-                delivery: delivery.id,
-                value,
-                transport_event: TransportEventId::new(link_files::random_token()?)
-                    .map_err(anyhow::Error::msg)?,
-            },
-            now(),
-        )
-    })();
-    Some(match result {
-        Ok(SubmitDisposition::Accepted) => match store.snapshot(&id, now()).ok().map(|s| s.effect) {
-            Some(approval::EffectState::Authorized) => "Allowed; awaiting source checks and application.".into(),
-            Some(approval::EffectState::RequiresClarification) => "Your qualification was retained; this operation needs clarification before it can run.".into(),
-            Some(approval::EffectState::Denied) => "Refused.".into(),
-            _ => format!("Answer sent to {}.", link_format::clean(&snapshot.question.requester.label)),
-        },
-        Ok(SubmitDisposition::AlreadyResolved) => format!("Already answered{}.", snapshot.answered_on.map(|s| format!(" on {s}")).unwrap_or_default()),
-        Ok(SubmitDisposition::Expired) => "No longer waiting: the question expired.".into(),
-        Err(err) => format!("Response not accepted: {err:#}"),
-    })
+    match questions_of(bridge)? {
+        Some(questions) => message_among(&questions, &bridge.agent, thread, text, message),
+        None => Ok(None),
+    }
 }
 
+/// Says that `agent`'s owner can be asked in `thread`, for as long as it's
+/// held.
 pub(super) fn turn(agent: &str, thread: &str) -> Option<presence::Presence> {
-    Store::machine()
-        .ok()?
-        .presence(&format!("turn:{agent}"), Some(thread))
-        .ok()
+    Presences::machine()
+        .and_then(|there| there.presence(&format!("turn:{agent}"), Some(thread)))
+        .inspect_err(|err| super::warn(&format!("saying that its owner can be asked: {err:#}")))
+        .ok() // Said just above.
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// An answer to a question that can't be looked for is said not to be
+    /// recorded, never taken for a message to the agent.
     #[test]
-    fn a_renamed_agents_question_follows_its_identity_and_rejects_a_reused_display_name() {
-        let root = link_test_kit::TempDir::new("question-agent-route");
-        let store = Store::at(&*root);
-        let binding = store
-            .register_work(link_interactions::runtime::WorkAdmission {
-                owner_route: Some("telegram:42".into()),
-                kind: WorkKind::Conversation,
-                owner: sources::owner(),
-                agent: "aaaaaaaaaaa1".into(),
-                routing_agent: "main".into(),
-                session: "telegram:42".into(),
-                attempt: "one".into(),
-                parent_attempt: None,
-                checkpoint: Some("prompt".into()),
-            })
-            .unwrap();
-        let id = sources::create_question(&store, sources::QuestionCaller {
-            token:&binding.token, revision:0, agent:"aaaaaaaaaaa1", service:"s1s2s3s4s5s6", label:"main", session:"telegram:42", attempt:"one", call:"call-one"
-        }, serde_json::from_value(serde_json::json!({"title":"Report", "questions":[{"id":"focus", "prompt":"What should it emphasize?",
-            "answer_shape":{"kind":"text", "max_bytes":128, "allow_empty":false}}]})).unwrap(),
-            &InteractionOpinions::default(), std::time::Duration::from_secs(30), now()).unwrap();
-        let envelope = store
-            .plan_delivery(
-                &id,
-                "telegram:42",
-                "telegram",
-                &render::text_capabilities(),
-                None,
-                now(),
-            )
-            .unwrap();
-        store
-            .delivered(&envelope.delivery.id, Some("platform-one".into()))
-            .unwrap();
-        store
-            .register_agent_route("aaaaaaaaaaa1", "renamed")
-            .unwrap();
-        store.register_agent_route("bbbbbbbbbbb2", "main").unwrap();
-        assert!(
-            caught_reply_at(
-                &store,
-                "main",
-                "telegram:42",
-                "platform-one",
-                "The exact cost",
-                "wrong-agent"
-            )
-            .is_none()
-        );
-        assert!(store.snapshot(&id, now()).unwrap().resolution.is_none());
-        assert!(
-            caught_reply_at(
-                &store,
-                "renamed",
-                "telegram:42",
-                "platform-one",
-                "The exact cost",
-                "right-agent"
-            )
-            .is_some()
-        );
-        let result = store.snapshot(&id, now()).unwrap().resolution.unwrap();
-        assert_eq!(result.requester.work.unwrap().agent, "aaaaaaaaaaa1");
-        assert!(
-            serde_json::to_string(&result.items)
-                .unwrap()
-                .contains("The exact cost")
-        );
-    }
-    #[test]
-    fn explicit_codes_require_the_original_agents_owner_route() {
-        let dir = link_test_kit::TempDir::new("interaction-chat");
-        let store = Store::at(&*dir);
-        let mut requester = sources::requester("agent", "service:m1a2i3n4s5v6", "main").unwrap();
-        requester.routing_agent = Some("main".into());
-        let id = store
-            .create(
-                requester,
-                sources::owner(),
-                sources::confirmation(
-                    "Format".into(),
-                    "Use brief format?".into(),
-                    "one".into(),
-                    std::time::Duration::from_secs(60),
-                ),
-                now(),
-            )
-            .unwrap();
-        let e = store
-            .plan_delivery(
-                &id,
-                "telegram:42",
-                "telegram",
-                &render::text_capabilities(),
-                None,
-                now(),
-            )
-            .unwrap();
-        let code = &e.response_code;
-        let catch = |agent, thread, text: &str| {
-            caught_in(&store, agent, thread, reply::code_reply(text).unwrap())
-        };
-        assert!(catch("other", "telegram:42", code).is_none());
-        assert!(catch("main", "telegram:other", code).is_none());
-        assert!(
-            caught_in(
-                &store,
-                "main",
-                "telegram:42",
-                reply::code_reply(&code.to_uppercase()).unwrap()
-            )
-            .unwrap()
-            .starts_with("Answer sent")
-        );
-        assert!(
-            catch("main", "telegram:42", &format!("no {code}"))
-                .unwrap()
-                .starts_with("Already answered")
-        );
-        assert!(sources::confirmed(&store.snapshot(&id, now()).unwrap()).unwrap());
-        assert!(reply::code_reply("yes").is_none());
+    fn unreadable_questions_never_pass_an_answer_on() {
+        let dir = link_test_kit::TempDir::new("questions-unreadable");
+        let file = dir.join("approvals");
+        std::fs::write(&file, "").unwrap();
+        let caught = Questions::of(&file, "a1")
+            .and_then(|questions| caught_among(&questions, "main", "telegram:42", "k7m2qx yes"));
+        assert_eq!(or_said(caught).unwrap().told(), NOT_RECORDED);
     }
 }

@@ -7,11 +7,18 @@ ones that make its tools work.** Its instructions, skills, memory,
 conversations, and the folders you give it are all state, and state goes
 with the agent wherever it moves.
 
+## Change What Your Agent Knows
+
+Tell your agent. It keeps what you say in its memory, and it can edit its own
+instructions and skills. You can also open them yourself, since they're plain
+files in `~/Link/Agents/<name>`. Link Harness reads them at every message. On
+another harness, run `lnk agent restart` after an edit.
+
 ## Files the Agent Changes
 
 An agent reads and writes its own files as it works. [Agent Files](files.md)
 lists each one by purpose, with its bridge's keys and sockets in
-[Keys, Bridges, and Sockets](sockets.md), and [Stores](../../../../stores/docs/agents/more/stores/README.md)
+[Bridge Files and Sockets](sockets.md), and [Stores](../../../../stores/docs/agents/more/stores/README.md)
 explains the folder, SQLite file, or encrypted bucket each collection is kept in.
 
 ## Agent's Safe, Which the Agent Can't Touch
@@ -35,7 +42,7 @@ state for inspection without starting a model request.
 - [Agent Files](files.md): Find your agent's saved files and Link's private runtime state, grouped by purpose
 - [Move Files](moves.md): Find what a move or a delete leaves behind, holds on its way, and copies aside
 - [Export Agent State](export/README.md): Capture your agent's portable state for inspection without starting a model request
-- [Team Move Files](team-moves.md): Find what this computer keeps of a team it moved whole to one of your boxes, and what a team's move holds on its way
-- [Keys, Bridges, and Sockets](sockets.md): Find how the agent's bridge reaches it, how the bridge proves who calls, and what a shared bridge or harness keeps
+- [Team Move Files](team-moves.md): Find what this computer keeps of a team moved whole to one of your boxes, and what a team's move holds on its way
+- [Bridge Files and Sockets](sockets.md): Each running agent has files and sockets that carry its calls and prove who is calling
 
 <!-- docs-tree:end -->

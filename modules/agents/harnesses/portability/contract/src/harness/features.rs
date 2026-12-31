@@ -3,9 +3,9 @@
 //! a harness honors ([`super::Contract::features`]).
 //!
 //! A feature is on where its spec's keys turn it on, and off where a
-//! key is left out, `"none"`, `"never"` or false. Link refuses to start
-//! an agent whose own spec turns on a feature its harness doesn't honor
-//! ([`super::Contract::refused`]).
+//! key is left out, `"none"`, `"never"` or false. Link warns at the start
+//! of an agent whose own spec turns on a feature its harness doesn't
+//! honor ([`super::Contract::refused`]).
 //!
 //! The ids are the ones Link's comparison of harnesses uses, so a
 //! feature found there and built later is a new variant and its keys.
@@ -373,8 +373,8 @@ impl super::Contract {
     }
 
     /// Every feature `resolved`, an agent's spec, chose to turn on
-    /// ([`Feature::chosen`]) that it doesn't honor: Link refuses to start
-    /// the agent on it, naming them all at once.
+    /// ([`Feature::chosen`]) that it doesn't honor: Link warns at the
+    /// agent's start, naming them all at once.
     pub fn refused(&self, resolved: &Resolved) -> BTreeSet<Feature> {
         let honors = self.honors();
         Feature::chosen(resolved)

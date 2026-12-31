@@ -4,19 +4,20 @@ use crate::event::{self, Event, Kind, Media, Part};
 use crate::event::{Call, Tokens};
 #[cfg(test)]
 use crate::tools::Tool;
-pub use client::{Overloaded, TooLong, Unreached, asked_to_end, said};
+pub use client::{NoCredit, NoHost, Overloaded, TooLong, Unreached, asked_to_end, said};
 use link_harness_contract::harness::Model;
 use link_model_contract::chat::client;
 pub use link_model_contract::chat::{
-    Answer, Message, PARTS_SENT_MAX, Prompt, SUMMARY_HEAD, Think, UNANSWERED,
+    Answer, Cache, Message, PARTS_SENT_MAX, Prompt, SUMMARY_HEAD, Think, UNANSWERED,
 };
 #[cfg(test)]
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
 pub mod digests;
+pub mod fitting;
 mod history;
 pub use digests::Digests;
-pub use history::{Projection, messages, projected, projected_kept, speaker};
+pub use history::{Projection, messages, projected, projected_kept, projected_within, speaker};
 
 pub trait RequestObserver: Send + Sync {
     fn requesting(&self, model: &Model, prompt: &Prompt<'_>) -> anyhow::Result<u64>;
@@ -36,6 +37,7 @@ fn target(model: &Model) -> client::Model {
         name: model.named(),
         base_url: model.base_url.clone(),
         api_key: model.api_key.duplicate(),
+        names_requests: model.names_requests,
     }
 }
 pub async fn answer(
@@ -116,13 +118,19 @@ pub async fn answer_observed(
         calls: reply.calls,
         thinking: reply.thinking,
         at: event::now(),
+        asked_model: model
+            .named()
+            .filter(|name| reply.model.as_ref() != Some(name)),
         model: reply.model,
         provider: Some(model.provider.clone()),
         response_id: reply.response_id,
         tokens: Some(reply.tokens),
         latency_ms: Some(reply.latency_ms),
+        first_token_ms: reply.first_token_ms,
+        request_id: reply.request_id,
         cost: reply.cost,
         interrupted: reply.interrupted,
+        unfinished: reply.unfinished,
         ..Event::default()
     })
 }

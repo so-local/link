@@ -8,6 +8,9 @@ use super::*;
 /// asks nothing, and `--sandbox-file` writes it whole.
 #[test]
 fn an_agents_grants_are_its_own_and_follow_it() {
+    if !crate::common::host_network() {
+        return;
+    }
     // `--sandbox-file` is a sandbox's: it needs bubblewrap.
     if !link_test_kit::gate::sandbox_with_landlock() {
         return;
@@ -218,16 +221,17 @@ fn a_deny_never_widens() {
 /// A script turns the sandbox off only by naming it, `--no-sandbox`;
 /// `--yes` answers the rest, never that. A machine whose settings forbid
 /// it (`unsandboxed = false` in `agents.toml`, a deployment's) refuses
-/// it, and then a harness that needs no sandbox doesn't run.
+/// it, and the agent runs in the sandbox.
 #[test]
 fn a_script_turns_the_sandbox_off_by_name_unless_the_machine_forbids_it() {
+    if !crate::common::host_network() {
+        return;
+    }
     let world = World::new("unsandboxed");
     if world.skips() {
         return;
     }
-    world.needs(r#"{"unsandboxed": {"why": "it runs ps, which is setuid"}}"#);
-    let refused = failed(&world.start("main", &["create", "main", "--harness", "needy", "--yes"]));
-    assert!(refused.contains("--no-sandbox"), "{refused}");
+    ok(&world.start("main", &["create", "main", "--harness", "needy", "--yes"]));
     let off = ok(&world.start("main", &["start", "--no-sandbox"]));
     assert!(off.contains("There is no sandbox."), "{off}");
 
@@ -263,17 +267,14 @@ fn a_script_turns_the_sandbox_off_by_name_unless_the_machine_forbids_it() {
     }
 
     // Another need still takes --yes.
-    world.needs(
-        r#"{"needs": [{"spec": {"network": {"mode": "host"}}, "why": "its websockets"}],
-            "unsandboxed": {"why": "it runs ps"}}"#,
-    );
+    world.needs(r#"{"needs": [{"spec": {"network": {"mode": "host"}}, "why": "its websockets"}]}"#);
     let refused = failed(&world.start("main", &["start"]));
     assert!(refused.contains("add --yes"), "{refused}");
     let both = ok(&world.start("main", &["start", "--yes"]));
     assert!(both.contains("Allowed by --yes."), "{both}");
 
     // Forbidden on this machine: it doesn't run without a sandbox, and
-    // it can't run in one.
+    // runs in one.
     let machine = world.home.join(".lnk/safe/agents/policy.toml");
     // The machine's identity is its own file's, never the agent policy's.
     let identity = read(&link_files::layout::Hidden::Installation.at(&world.home.join(".lnk")));
@@ -288,11 +289,46 @@ fn a_script_turns_the_sandbox_off_by_name_unless_the_machine_forbids_it() {
             "{args:?}: {refused}"
         );
     }
-    let refused = failed(&world.start("main", &["start", "--sandbox"]));
-    assert!(
-        refused.contains("needy runs only with no sandbox"),
-        "{refused}"
+    let sandboxed = ok(&world.start("main", &["start", "--sandbox", "--yes"]));
+    assert!(!sandboxed.contains("There is no sandbox."), "{sandboxed}");
+}
+
+/// On a machine that can't run a sandbox, each refusal's way on is for the
+/// agent it's about, never another one here: a create's is what was typed.
+#[test]
+fn a_refused_sandbox_names_the_agent_to_run_without_it() {
+    let world = World::new("cant-run");
+    let core = world.bin.join("core");
+    std::fs::rename(&world.core, &core).unwrap();
+    let refusing = format!(
+        "#!/bin/sh\n[ \"$1 $2\" = 'sandbox check' ] && exit 1\nexec '{}' \"$@\"\n",
+        core.display()
     );
+    link_test_kit::write_program(&world.core, &refusing).unwrap();
+    crate::common::write_agent(
+        &world.home,
+        "main",
+        "id = \"agent:b2c3d4e5f6a1\"\nservice = \"service:o2t3h4e5r6s7\"\nharness = \"needy\"\n",
+    );
+    let create = [
+        "create",
+        "beta",
+        "--harness.name",
+        "needy",
+        "--model.service",
+        "anthropic",
+    ];
+    let refused = failed(&world.lnk(&create));
+    let again = format!("lnk agent {} --no-sandbox", create.join(" "));
+    assert!(refused.contains(&again), "{refused}");
+    assert!(!refused.contains("lnk agent start"), "{refused}");
+    for args in [&["start"][..], &["start", "--agent", "main"]] {
+        let refused = failed(&world.lnk(args));
+        assert!(
+            refused.contains("lnk agent start --no-sandbox --agent main"),
+            "{refused}"
+        );
+    }
 }
 
 /// `--no-sandbox` lasts until `--sandbox`: a command that restarts the
@@ -326,6 +362,8 @@ fn no_sandbox_lasts_until_sandbox_and_a_service_reads_the_switch() {
         "main",
         "--harness",
         "plain",
+        "--model.service",
+        "anthropic",
         "--no-sandbox",
         "--run.files",
         &files,
@@ -440,6 +478,8 @@ fn a_box_runs_an_agent_with_no_sandbox_when_asked() {
             "main",
             "--harness",
             "plain",
+            "--model.service",
+            "anthropic",
             "--no-sandbox",
             "--foreground",
             "--run.files",
@@ -461,8 +501,18 @@ fn a_command_denied_is_refused_to_the_harness_too() {
     }
     // Link's default allows any program: this agent runs only its
     // toolchains'.
-    world.toolchains_only("a");
-    ok(&world.start("a", &["create", "a", "--harness", "plain"]));
+    let toolchains = world.toolchains_only();
+    ok(&world.start(
+        "a",
+        &[
+            "create",
+            "a",
+            "--harness",
+            "plain",
+            "--sandbox",
+            &toolchains,
+        ],
+    ));
     // A program no toolchain of Link's default names.
     let id = link_harness_base::find_program("factor", "/usr/bin:/bin").unwrap();
     let id = id.display().to_string();
@@ -526,6 +576,8 @@ fn a_grant_restarts_a_running_agent() {
         "main",
         "--harness",
         "plain",
+        "--model.service",
+        "anthropic",
         "--no-sandbox",
         "--run.files",
         &files,
@@ -559,6 +611,8 @@ fn a_model_set_restarts_a_running_agent() {
         "main",
         "--harness",
         "plain",
+        "--model.service",
+        "anthropic",
         "--no-sandbox",
         "--run.files",
         &files,
@@ -575,4 +629,197 @@ fn a_model_set_restarts_a_running_agent() {
             .any(|l| l.starts_with("--user restart lnk-agent-")),
         "{set}\n{calls}"
     );
+}
+
+/// Agent `main` made on harness `plain` as a service that runs, its fake
+/// systemd's log emptied, with `--files.read ~` granted.
+pub(super) fn running_with_a_grant(world: &World) {
+    link_test_kit::write_program(&world.bin.join("systemctl"), SYSTEMCTL).unwrap();
+    link_test_kit::write_program(&world.bin.join("loginctl"), "#!/bin/sh\necho yes\n").unwrap();
+    let files = world.home.join("Link/Agents/main/home");
+    let files = files.display().to_string();
+    ok(&world.lnk(&[
+        "create",
+        "main",
+        "--harness",
+        "plain",
+        "--model.service",
+        "anthropic",
+        "--no-sandbox",
+        "--run.files",
+        &files,
+    ]));
+    ok(&world.lnk(&["permission", "add", "--files.read", "~"]));
+    std::fs::write(world.bin.join("active"), "").unwrap();
+    std::fs::write(world.bin.join("systemctl.log"), "").unwrap();
+}
+
+/// Agent `main` as a service on `harness`, in its sandbox.
+pub(super) fn running_in_its_sandbox(world: &World, harness: &str) {
+    link_test_kit::write_program(&world.bin.join("systemctl"), SYSTEMCTL).unwrap();
+    link_test_kit::write_program(&world.bin.join("loginctl"), "#!/bin/sh\necho yes\n").unwrap();
+    let args = ["create", "main", "--harness", harness];
+    ok(&world.lnk(&[&args[..], &["--model.service", "anthropic"]].concat()));
+    std::fs::write(world.bin.join("active"), "").unwrap();
+}
+
+/// The services of agents installed in `world`.
+pub(super) fn agent_units(world: &World) -> Vec<PathBuf> {
+    std::fs::read_dir(world.home.join(".config/systemd/user"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.to_string_lossy().contains("lnk-agent-"))
+        .collect()
+}
+
+/// A harness whose every step fails: no start of it gets as far as
+/// stopping the service that ran before.
+pub(super) const BROKEN: &str = "#!/bin/sh\necho broken >&2\nexit 1\n";
+
+/// `permission remove` whose restart fails before the old service would
+/// stop: the agent never runs on with what was taken from it. It's
+/// stopped, and the command fails saying so, why, and what starts it.
+#[test]
+fn an_agent_that_cannot_restart_without_a_grant_is_stopped() {
+    let world = World::new("grant-taken");
+    running_with_a_grant(&world);
+    assert_eq!(agent_units(&world).len(), 1);
+    link_test_kit::write_program(&world.bin.join("lnk-plain"), BROKEN).unwrap();
+    let taken = failed(&world.lnk(&["permission", "remove", "--files.read", "~"]));
+    assert!(!read(&world.sandbox("main")).contains("\"~\""), "{taken}");
+    let calls = read(&world.bin.join("systemctl.log"));
+    assert!(
+        agent_units(&world).is_empty() && calls.contains("--now lnk-agent-"),
+        "it runs on with the grant: {taken}\n{calls}"
+    );
+    assert!(
+        taken.contains("main is stopped") && taken.contains("lnk agent start --agent main"),
+        "{taken}"
+    );
+}
+
+/// A grant given whose restart fails takes nothing away, so the agent
+/// runs on as it was.
+#[test]
+fn an_agent_that_cannot_restart_with_a_grant_runs_on() {
+    let world = World::new("grant-given");
+    running_with_a_grant(&world);
+    link_test_kit::write_program(&world.bin.join("lnk-plain"), BROKEN).unwrap();
+    failed(&world.lnk(&["permission", "add", "--localhost.ports", "9123"]));
+    assert_eq!(agent_units(&world).len(), 1);
+}
+
+/// What a harness holds is taken from each agent that runs it: one that
+/// can't restart without it is stopped, and named.
+#[test]
+fn an_agent_that_cannot_restart_without_its_harness_grant_is_stopped() {
+    let world = World::new("harness-grant-taken");
+    running_with_a_grant(&world);
+    let grants = world.grants("plain");
+    std::fs::create_dir_all(grants.parent().unwrap()).unwrap();
+    std::fs::write(
+        &grants,
+        "schema = 1\nrisks = [\"bridge\"]\nanswered = [\"bridge\"]\n",
+    )
+    .unwrap();
+    link_test_kit::write_program(&world.bin.join("lnk-plain"), BROKEN).unwrap();
+    let taken = failed(&world.lnk(&[
+        "harness-permission",
+        "remove",
+        "bridge",
+        "--harness",
+        "plain",
+    ]));
+    assert!(agent_units(&world).is_empty(), "{taken}");
+    assert!(
+        taken.contains("main is stopped") && taken.contains("lnk agent start --agent main"),
+        "{taken}"
+    );
+    assert!(!taken.contains("Still running with"), "{taken}");
+}
+
+/// An agent asleep holds no process, and wakes with the service it was
+/// last given: a change of its grants gives it a new one, as one that
+/// runs gets.
+#[test]
+fn an_agent_asleep_takes_its_grants_too() {
+    let world = World::new("grant-asleep");
+    running_with_a_grant(&world);
+    let unit = agent_units(&world).remove(0);
+    let unit = unit.file_stem().unwrap().to_str().unwrap();
+    let key = unit.strip_prefix("lnk-agent-").unwrap();
+    std::fs::remove_file(world.bin.join("active")).unwrap();
+    let asleep = world.home.join(".lnk/safe/agents/bridges/asleep");
+    std::fs::create_dir_all(&asleep).unwrap();
+    std::fs::write(asleep.join(key), "").unwrap();
+    ok(&world.lnk(&["permission", "remove", "--files.read", "~"]));
+    let calls = read(&world.bin.join("systemctl.log"));
+    assert!(
+        calls
+            .lines()
+            .any(|l| l.starts_with("--user restart lnk-agent-")),
+        "it wakes as it was: {calls}"
+    );
+}
+
+/// An agent whose own bridge listens on its port for it, as it does while
+/// it's asleep, keeps its block at its next start: the port is its own,
+/// never another program's.
+#[test]
+fn an_agent_asleep_behind_its_own_bridge_keeps_its_ports() {
+    let world = World::new("asleep-ports");
+    running_with_a_grant(&world);
+    let before = crate::common::record(&world.home, "main", "here.toml");
+    let port = u16::try_from(before["port"].as_i64().unwrap()).unwrap();
+    // Its bridge runs, and its own service doesn't.
+    link_test_kit::write_program(
+        &world.bin.join("systemctl"),
+        SYSTEMCTL.replace(
+            "[ -f \"$here/active\" ]",
+            "case \"$*\" in *lnk-bridge-*) true ;; *) false ;; esac",
+        ),
+    )
+    .unwrap();
+    let bridge = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
+    let log = world.bin.join("systemctl.log");
+    std::fs::write(&log, "").unwrap();
+    let said = std::thread::scope(|scope| {
+        let starting = scope.spawn(|| world.lnk(&["start", "--agent", "main"]));
+        // It lets go of the port once it's stopped.
+        link_test_kit::eventually("its stop", std::time::Duration::from_secs(60), || {
+            starting.is_finished() || read(&log).contains("stop lnk-agent-")
+        });
+        drop(bridge);
+        starting.join().unwrap()
+    });
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&said.stdout),
+        String::from_utf8_lossy(&said.stderr)
+    );
+    assert!(!said.contains("is another program's"), "{said}");
+    assert_eq!(
+        crate::common::record(&world.home, "main", "here.toml")["port"],
+        before["port"],
+        "{said}"
+    );
+}
+
+/// A create stopped at a question leaves its agent made, so the same create
+/// with `--yes` is refused: the refusal names the start that works.
+#[test]
+fn a_create_stopped_at_a_question_names_the_start_that_works() {
+    if !crate::common::host_network() {
+        return;
+    }
+    let world = World::new("stopped");
+    world.needs(r#"{"needs": [{"spec": {"network": {"mode": "host"}}, "why": "its websockets"}]}"#);
+    let refused = failed(&world.start("work", &["create", "work", "--harness", "needy"]));
+    assert!(refused.contains("add --yes"), "{refused}");
+    assert!(
+        refused.contains("lnk agent start --agent work"),
+        "{refused}"
+    );
+    assert!(!refused.contains("lnk agent create work"), "{refused}");
+    ok(&world.start("work", &["--agent", "work", "start", "--yes"]));
 }

@@ -1,16 +1,5 @@
 use super::*;
 
-/// Every namespace server an agent is handed goes with it, the
-/// question's and cron's among them, so none outlives a delete.
-#[test]
-fn own_tools_name_every_namespace() {
-    let tools = own_tools("k1");
-    for namespace in link_harness_contract::harness::NAMESPACES {
-        let tool = format!("namespace-{namespace}-k1");
-        assert!(tools.contains(&tool), "{tool} isn't among {tools:?}");
-    }
-}
-
 /// A note a newer release wrote is refused, naming the upgrade, never
 /// read as no note: an agent that moved away isn't forgotten after a
 /// rollback. One this release wrote reads back.
@@ -177,18 +166,23 @@ fn removing_owned_folders_carries_on_past_what_it_leaves() {
     let root = fixture.canonicalize().unwrap();
     let homes = root.join("data/agents");
     let control = root.join("Safe/Agents");
-    let mut deep = homes.join("main/harnesses/go");
-    for _ in 0..link_files::nofollow::DEEPEST {
-        deep.push("d");
-    }
-    std::fs::create_dir_all(&deep).unwrap();
+    std::fs::create_dir_all(homes.join("main/harnesses")).unwrap();
+    // Past what one removal goes to, and what one path may name.
+    let deepest = link_files::nofollow::DEEPEST;
+    let harnesses = link_files::nofollow::Dir::open(&homes.join("main/harnesses")).unwrap();
+    (0..deepest * (deepest + 1)).fold(harnesses, |dir, _| {
+        dir.create_folder("d".as_ref(), 0o755).unwrap()
+    });
     std::fs::create_dir_all(control.join("main")).unwrap();
     std::fs::write(homes.join("main/harnesses/.env"), "KEY=1").unwrap();
     std::fs::write(control.join("main/agent.toml"), "x").unwrap();
     let left = remove_owned(&[homes.clone(), control.clone()], "main").unwrap();
     assert_eq!(left.len(), 1, "{left:?}");
-    let named = homes.join("main/harnesses/go").display().to_string();
-    assert!(left[0].starts_with(&named), "{left:?}");
+    let named = left[0].split(": ").next().unwrap();
+    assert!(
+        Path::new(named).starts_with(homes.join("main")) && Path::new(named).is_dir(),
+        "{left:?}"
+    );
     assert!(!homes.join("main/harnesses/.env").exists());
     assert!(!control.join("main").exists());
 }
@@ -231,8 +225,14 @@ fn what_was_left_goes_after_its_days() {
         std::fs::create_dir_all(dir.join(name)).unwrap();
     }
     let today = days_from_date("2026-10-07").unwrap();
-    assert_eq!(prune_in(&dir, today, 30), [dir.join("main-2026-09-01")]);
-    assert_eq!(prune_in(&dir, today, 10), [dir.join("main-2026-09-21")]);
+    assert_eq!(
+        prune_in(&dir, today, 30, &[]),
+        [dir.join("main-2026-09-01")]
+    );
+    assert_eq!(
+        prune_in(&dir, today, 10, &[]),
+        [dir.join("main-2026-09-21")]
+    );
     assert!(dir.join("notes").exists());
 }
 
@@ -249,6 +249,7 @@ fn a_copy_never_switched_goes_after_a_week() {
         let record = crate::transfer::Record {
             move_id: "0123456789abcdef0123456789abcdef".into(),
             at,
+            over: false,
         };
         std::fs::write(
             dir.join(id).join(crate::transfer::RECORD),
@@ -321,4 +322,168 @@ fn a_secret_left_on_a_box_coming_home_stays_on_the_box() {
     let said = stays_behind(&secret, "vibe-coder", None);
     assert!(!said.contains("when it's back"), "{said}");
     assert!(said.contains("STATUS_TOKEN stays on this box"), "{said}");
+}
+
+/// Agent `work`'s folder in memory with `~/Link` there, and its data and
+/// what's put aside on the disk, as when `~/Link` is on a disk of its own:
+/// none where this machine's folders are on one file system.
+struct Apart {
+    link: link_test_kit::TempDir,
+    here: link_test_kit::TempDir,
+}
+
+impl Apart {
+    fn new(name: &str) -> Option<Self> {
+        let apart = Self {
+            link: link_test_kit::TempDir::in_memory(name),
+            here: link_test_kit::TempDir::new(name),
+        };
+        if !link_test_kit::gate::two_disks(apart.link.path(), apart.here.path()) {
+            return None;
+        }
+        for (path, holds) in [
+            (apart.folder().home.join("notes.md"), "ITS WORK"),
+            (apart.folder().agent.join("instructions/base.md"), "WHO"),
+            (apart.folder().data.join("chats/a/events.jsonl"), "CHAT"),
+            (apart.folder().data.join("harnesses/fake/.env"), "KEY"),
+        ] {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, holds).unwrap();
+        }
+        Some(apart)
+    }
+
+    fn root(&self) -> PathBuf {
+        self.here.path().join("move")
+    }
+
+    fn folder(&self) -> link_agent_contract::folder::Folder {
+        link_agent_contract::folder::Folder::new(
+            &self.link.path().join("work"),
+            &self.here.path().join("agents/work"),
+            None,
+        )
+    }
+
+    /// Puts its folders aside, `kept` naming those an earlier try used:
+    /// where all of them are.
+    fn keep(&self, kept: &mut Vec<String>) -> anyhow::Result<Vec<PathBuf>> {
+        let data = self.folder().data;
+        let dir = self.link.path().join("work");
+        keep_folder(&self.root(), "work", (&dir, &data), &[], kept, &mut |_| {
+            Ok(())
+        })?;
+        Ok(kept.iter().map(|kept| self.root().join(kept)).collect())
+    }
+
+    /// The one folder kept holds all that was the agent's, the harness's
+    /// home left out, and nothing else is beside it.
+    fn kept_whole(&self, kept: &[PathBuf]) {
+        let [kept] = kept else {
+            panic!("{kept:?}");
+        };
+        for (path, holds) in [
+            ("home/notes.md", "ITS WORK"),
+            ("agent/instructions/base.md", "WHO"),
+            ("data/chats/a/events.jsonl", "CHAT"),
+        ] {
+            assert_eq!(std::fs::read_to_string(kept.join(path)).unwrap(), holds);
+        }
+        assert_eq!(names(kept), ["agent", "data", "home"]);
+        assert_eq!(names(&kept.join("data")), ["chats"]);
+        assert_eq!(names(&self.root()).len(), 1);
+        assert!(!self.folder().home.exists() && !self.folder().agent.exists());
+        assert_eq!(names(&self.folder().data), ["harnesses"]);
+    }
+}
+
+fn names(dir: &Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .collect();
+    names.sort();
+    names
+}
+
+/// With `~/Link` on a disk of its own, an agent's folders are put aside
+/// all the same.
+#[test]
+fn a_folder_on_another_disk_is_put_aside() {
+    let Some(apart) = Apart::new("aside-disks") else {
+        return;
+    };
+    let kept = apart.keep(&mut Vec::new()).unwrap();
+    apart.kept_whole(&kept);
+}
+
+/// Wherever putting a folder aside stopped, doing it again finishes it:
+/// each part whole at one end or both, whatever a copy had begun.
+#[test]
+fn putting_aside_goes_on_from_wherever_it_stopped() {
+    for stopped in 0..4 {
+        let Some(apart) = Apart::new("aside-stopped") else {
+            return;
+        };
+        let mut named = vec!["work-2026-01-02".to_string()];
+        let gathering = apart.root().join(&named[0]);
+        std::fs::create_dir_all(&gathering).unwrap();
+        let home = apart.folder().home;
+        let part = gathering.join(link_files::layout::temporary_name());
+        match stopped {
+            // As its Home was copied.
+            0 => {
+                std::fs::create_dir_all(&part).unwrap();
+                std::fs::write(part.join("notes.md"), "ITS").unwrap();
+            }
+            // Copied, its Home still where it was.
+            1 => {
+                std::fs::create_dir_all(gathering.join("home")).unwrap();
+                std::fs::write(gathering.join("home/notes.md"), "ITS WORK").unwrap();
+            }
+            // Its Home going, under a name it never had.
+            2 => {
+                link_files::moving::move_whole(&home, &gathering.join("home")).unwrap();
+                let going = apart.link.path().join("work");
+                std::fs::create_dir_all(going.join(link_files::layout::temporary_name())).unwrap();
+                let data = apart
+                    .folder()
+                    .data
+                    .join(link_files::layout::temporary_name());
+                std::fs::write(&data, "part of a chat").unwrap();
+            }
+            // All there already.
+            _ => {
+                apart.keep(&mut named).unwrap();
+            }
+        }
+        let kept = apart.keep(&mut named).unwrap();
+        // What was going goes with the rest of its data, after this.
+        for left in names(&apart.folder().data) {
+            if link_files::layout::is_temporary(&left) {
+                std::fs::remove_file(apart.folder().data.join(left)).unwrap();
+            }
+        }
+        apart.kept_whole(&kept);
+        assert_eq!(apart.keep(&mut named).unwrap(), kept, "nothing is left");
+    }
+}
+
+/// An agent that ran between two tries has both its folders kept, never
+/// one written over the other.
+#[test]
+fn what_changed_since_a_stop_is_kept_beside_the_first() {
+    let Some(apart) = Apart::new("aside-changed") else {
+        return;
+    };
+    let mut named = vec!["work-2026-01-02".to_string()];
+    let first = apart.root().join(&named[0]).join("home/notes.md");
+    std::fs::create_dir_all(first.parent().unwrap()).unwrap();
+    std::fs::write(&first, "ITS FIRST").unwrap();
+    let kept = apart.keep(&mut named).unwrap();
+    let holds: Vec<String> = kept
+        .iter()
+        .map(|kept| std::fs::read_to_string(kept.join("home/notes.md")).unwrap())
+        .collect();
+    assert_eq!(holds, ["ITS FIRST", "ITS WORK"]);
 }

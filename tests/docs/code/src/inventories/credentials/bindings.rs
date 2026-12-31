@@ -12,7 +12,6 @@ pub(super) fn source(kind: CredentialKind) -> Option<(&'static str, &'static str
         CredentialKind::InstallationSealingKey => {
             Some(("packages/secretive/src/sealed.rs", "Recipient"))
         }
-        CredentialKind::InstallationAssertion => Some(("packages/api/src/jwt.rs", "assertion")),
         CredentialKind::AccessToken => Some(("packages/api/src/jwt.rs", "access_token")),
         CredentialKind::AgentKey => Some(("modules/agents/agent/src/settings/loading.rs", "held")),
         CredentialKind::MemoryEmbeddingProof => Some((
@@ -58,6 +57,6 @@ pub(super) fn source(kind: CredentialKind) -> Option<(&'static str, &'static str
         CredentialKind::BoxSshSecret => Some(("modules/compute/box/src/ssh/certs.rs", "kept")),
         CredentialKind::WebhookSecret => Some(("packages/secretive/src/inbound.rs", "Inbound")),
         CredentialKind::ServiceSigningKey => Some(("packages/api/src/jwt.rs", "sign")),
-        CredentialKind::InstallationKey | CredentialKind::DeviceCode => None,
+        CredentialKind::DeviceCode => None,
     }
 }

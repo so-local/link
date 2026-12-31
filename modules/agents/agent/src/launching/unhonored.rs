@@ -1,24 +1,40 @@
-//! A start refused for the features an agent's spec turns on that its
+//! A start warned about the features an agent's spec turns on that its
 //! harness doesn't honor: every one named at once, each with the command
-//! that turns it off, never a file to edit.
+//! that turns it off, never a file to edit. Each is something the agent
+//! would do and can't there, so it starts without them.
 
 use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
 
-use link_format::{Command, Exit, Name, Report, Value, cmd, prose, sentence};
+use link_format::{Command, Name, Report, Value, cmd, prose, sentence};
 use link_harness_contract::harness::features::Feature;
 
-/// The refusal of agent `agent`'s start on harness `harness`, whose spec
+/// What this command was already agreed to start without.
+static AGREED: Mutex<BTreeSet<Feature>> = Mutex::new(BTreeSet::new());
+
+/// `features` were said, and agreed to, as a switch's cost.
+pub(crate) fn agreed(features: impl IntoIterator<Item = Feature>) {
+    let mut said = AGREED.lock().unwrap_or_else(PoisonError::into_inner);
+    said.extend(features);
+}
+
+/// The warning at agent `agent`'s start on harness `harness`, whose spec
 /// `resolved` turns on `features`, none of which `harness` honors: a
 /// tool's switch (`[tool.code] enabled`) is turned off by `lnk agent tool
 /// remove`, every other key by one start with its field flags.
-pub(super) fn refusal(
+pub(super) fn warning(
     agent: &Name,
     harness: &Name,
     resolved: &link_agent_spec::Resolved,
     features: &BTreeSet<Feature>,
-) -> Report {
-    let (tools, flags) = turning_off(resolved, features);
-    let mut report = Report::error(sentence!(
+) -> Option<Report> {
+    let said = AGREED.lock().unwrap_or_else(PoisonError::into_inner);
+    let features: BTreeSet<Feature> = features.difference(&said).copied().collect();
+    if features.is_empty() {
+        return None;
+    }
+    let (tools, flags) = turning_off(resolved, &features);
+    let mut report = Report::warning(sentence!(
         "Its spec turns on {}, which {} doesn't honor.",
         Value::List(
             features
@@ -29,9 +45,9 @@ pub(super) fn refusal(
         harness
     ))
     .why(prose!(
-        "Turn them off with the commands below, or run a harness that honors them."
-    ))
-    .exit(Exit::Usage);
+        "It starts without them. Turn them off with the commands below, or run a harness \
+         that honors them."
+    ));
     for tool in tools {
         report = report.next(
             cmd!("lnk agent tool remove {} --agent {}", tool, agent),
@@ -41,10 +57,7 @@ pub(super) fn refusal(
     if !flags.is_empty() {
         report = report.next(start_with(agent, &flags), "turn the rest off");
     }
-    report.next(
-        cmd!("lnk agent spec show --agent {}", agent),
-        "see the spec",
-    )
+    Some(report.next(cmd!("lnk agent spec show {}", agent), "see the spec"))
 }
 
 /// What turns `features` off in `resolved`: the tools to remove, by name,

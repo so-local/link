@@ -1,0 +1,166 @@
+{
+  "$defs": {
+    "model.choice": {
+      "description": "Which of a level's three picks a harness uses: the cheapest model, the recommended one, or the top score",
+      "enum": [
+        "cheapest",
+        "recommended",
+        "top"
+      ],
+      "type": "string"
+    },
+    "model.data": {
+      "description": "What a host may do with your prompts: `no_training` refuses any host that trains on them, `zero_retention` also refuses any host that keeps them, and `training_allowed` lifts the rule",
+      "enum": [
+        "no_training",
+        "zero_retention",
+        "training_allowed"
+      ],
+      "type": "string"
+    },
+    "model.recommendations-filter": {
+      "additionalProperties": false,
+      "description": "What a recommended model must be; every field set must hold",
+      "properties": {
+        "countries": {
+          "description": "Only models of makers whose country is one of these, as two-letter codes",
+          "examples": [
+            [
+              "US"
+            ]
+          ],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "data": {
+          "$ref": "#/$defs/model.data",
+          "description": "What a host may do with your prompts: `no_training` refuses any host that trains on them, `zero_retention` also refuses any host that keeps them, and `training_allowed` lifts the rule"
+        },
+        "license": {
+          "description": "Only models whose license Link has read as permissive; a restricted one is never recommended",
+          "enum": [
+            "permissive"
+          ],
+          "type": "string"
+        },
+        "makers": {
+          "description": "Only models of these makers, by their keys",
+          "examples": [
+            [
+              "anthropic"
+            ]
+          ],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "max_price": {
+          "description": "No model that costs more, input plus output, in dollars per million tokens",
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "min_score": {
+          "description": "No model that scores less on the pinned index",
+          "maximum": 100.0,
+          "minimum": 0.0,
+          "type": "number"
+        },
+        "not_countries": {
+          "description": "Never models of makers whose country is known to be one of these, as two-letter codes; a maker with no known country stays",
+          "examples": [
+            [
+              "CN"
+            ]
+          ],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "not_makers": {
+          "description": "Never models of these makers, by their keys",
+          "examples": [
+            [
+              "anthropic"
+            ]
+          ],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "not_regions": {
+          "description": "Never models of makers whose country is known to be in these regions; a maker with no known country stays",
+          "examples": [
+            [
+              "Asia"
+            ]
+          ],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "pick": {
+          "$ref": "#/$defs/model.choice",
+          "description": "Which of a level's three picks a harness uses: the cheapest model, the recommended one, or the top score"
+        },
+        "regions": {
+          "description": "Only models of makers whose country is in these regions",
+          "examples": [
+            [
+              "Americas",
+              "Europe"
+            ]
+          ],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "weights": {
+          "description": "Only models whose weights are open, or only closed",
+          "enum": [
+            "open",
+            "closed"
+          ],
+          "type": "string"
+        },
+        "window_months": {
+          "description": "How recent a model must be, in months since its release; Link's default is 6",
+          "maximum": 60,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "zero_retention_agreements": {
+          "description": "Services you confirm keep none of your prompts, to which your requests are sent under `zero_retention`: a provider your account has a zero-retention agreement with (`anthropic`, `openai`), or the host of a server of your own, which you also confirm doesn't train on them",
+          "examples": [
+            [
+              "anthropic",
+              "gw.example"
+            ]
+          ],
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "description": "Which models Link may recommend: Link's default, narrowed by what the owner sets",
+  "properties": {
+    "filter": {
+      "$ref": "#/$defs/model.recommendations-filter",
+      "description": "What a recommended model must be; every field set must hold"
+    }
+  },
+  "type": "object",
+  "x-link-generator": "Generated by link-actions-surfaces from the module declarations: change those and regenerate, never this file."
+}

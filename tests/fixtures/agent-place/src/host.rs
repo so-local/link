@@ -2,9 +2,10 @@
 //! and the `files/`, `memory/`, `harness/` and `connections/` folders.
 //! `backups/<id>/` holds the last file backup and its timestamp, `at`.
 //!
-//! Fixture controls: `silent-agent-list` or `no-agents` omits the inventory;
-//! `no-backups` makes backups unsupported. `teams.json` and `teams/<id>.toml`
-//! supply read-only team answers. `connected.json` records a connection.
+//! Fixture controls: `no-backups` makes backups unsupported. `teams.json`
+//! and `teams/<id>.toml` are the teams it keeps ([`crate::teams`]), and
+//! `team-move.json`, where a test wrote it, the movement a team's move out
+//! begins with.
 
 use std::path::{Path, PathBuf};
 
@@ -29,27 +30,16 @@ pub(crate) fn write_json(path: &Path, value: &Value) -> anyhow::Result<()> {
 }
 
 impl Host {
-    pub(crate) fn connect(&self, request: &Request) -> anyhow::Result<Reply> {
-        let agent = request.agent.as_ref().context("no agent")?;
-        ensure!(self.agent_dir(&agent.id)?.is_dir(), "no such hosted agent");
-        let connect = request.connect.as_ref().context("no connection")?;
-        write_json(
-            &self.dir.join("connected.json"),
-            &json!({
-                "agent":agent.id,"connection":connect.connection,"token":connect.token.expose(),"user":connect.user
-            }),
-        )?;
-        Ok(Reply {
-            message: Some("Telegram connected".into()),
-            ..Reply::default()
-        })
-    }
-
     pub(crate) fn create(&self, request: &Request) -> anyhow::Result<Reply> {
         let name = &request.create.as_ref().context("no create")?.name;
         link_machine::machine::check_name(name)?;
+        // The ID a test has it answer, whoever has it.
+        let given = self.dir.join("create-id");
         let agent = HostedAgent {
-            id: link_id::candidate()?,
+            id: match given.exists() {
+                true => std::fs::read_to_string(given)?,
+                false => link_id::candidate()?,
+            },
             name: name.clone(),
             state: Some("running".into()),
             ..Default::default()
@@ -83,31 +73,6 @@ impl Host {
 
     pub(crate) fn spool(&self) -> PathBuf {
         self.dir.join("spool")
-    }
-
-    pub(crate) fn list(&self, owner: Option<&str>) -> anyhow::Result<Reply> {
-        // A reply that doesn't say, as a test asks.
-        if self.dir.join("no-agents").exists() {
-            return Ok(Reply::default());
-        }
-        let mut agents = Vec::new();
-        for entry in std::fs::read_dir(self.dir.join("agents"))
-            .into_iter()
-            .flatten()
-            .flatten()
-        {
-            let Ok(agent) = read_json(&entry.path().join("agent.json")) else {
-                continue;
-            };
-            let agent: HostedAgent = serde_json::from_value(agent)?;
-            if owner.is_none() || agent.owner.as_deref() == owner || agent.owner.is_none() {
-                agents.push(agent);
-            }
-        }
-        Ok(Reply {
-            agents: Some(agents),
-            ..Reply::default()
-        })
     }
 
     /// `agent-backup`: the agent's files copied aside, with when; with
@@ -148,20 +113,30 @@ impl Host {
         })
     }
 
-    /// `agent-team`'s list and each team's file, as the test wrote them:
-    /// `teams.json` (a list of `HostedTeam`) and `teams/<id>.toml`.
+    /// `agent-team`'s list and each team's file, as the test or a move wrote
+    /// them: `teams.json` (a list of `HostedTeam`) and `teams/<id>.toml`;
+    /// and the start of a team's move.
     pub(crate) fn team(&self, request: &Request) -> anyhow::Result<Reply> {
         use link_agent_place::teams::{Action, Reply as TeamReply, TeamFile};
         let team = match request.team.as_ref().context("no team action")? {
             Action::List(_) => TeamReply {
-                teams: Some(serde_json::from_value(read_json(
-                    &self.dir.join("teams.json"),
-                )?)?),
+                teams: Some(self.kept_teams()?),
+                ..TeamReply::default()
+            },
+            Action::BeginIn(asked) => TeamReply {
+                movement: Some(self.team_in(asked)?),
+                ..TeamReply::default()
+            },
+            Action::BeginOut(asked) => TeamReply {
+                movement: Some(match self.dir.join("team-move.json") {
+                    // As the test wrote it, whichever team is asked for.
+                    written if written.exists() => serde_json::from_value(read_json(&written)?)?,
+                    _ => self.team_out(asked)?,
+                }),
                 ..TeamReply::default()
             },
             Action::Get(link_agent_place::teams::TeamActionGet { team }) => {
-                link_machine::machine::check_id(team)?;
-                let path = self.dir.join("teams").join(format!("{team}.toml"));
+                let path = self.team_file(team)?;
                 TeamReply {
                     file: Some(TeamFile {
                         file: std::fs::read_to_string(&path)

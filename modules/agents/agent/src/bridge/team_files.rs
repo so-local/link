@@ -63,27 +63,3 @@ impl TeamFilesPlan {
         Ok(RemoteTeams::new(who, teams, Box::new(on)))
     }
 }
-
-/// Runs agent `agent`'s files bridge as `files` says, until `stop`: each
-/// call proved as this agent's, by its key in this machine's keyring,
-/// and each team's call handed to its service with the agent's own token
-/// ([`RemoteTeam::for_agent`]); any other agent's refused.
-pub(super) fn serve_team_files(
-    agent: &Settings,
-    files: &TeamFilesPlan,
-    stop: Arc<AtomicBool>,
-) -> anyhow::Result<std::thread::JoinHandle<()>> {
-    let me = agent.identity();
-    let id = me.agent.clone();
-    let homes = files.homes(me, |team| {
-        RemoteTeam::for_agent(&team.files, &team.owner, &team.id, &id)
-    })?;
-    // In a folder of the agent's settings, which no sandbox writes: what's
-    // there first (a stale socket) is replaced, never followed.
-    let listener = link_sandbox_bridge::socket::listen_private(&files.socket)?;
-    let keys: Arc<dyn link_sandbox_binding::Keys> = Arc::new(link_sandbox_binding::Keyring::here());
-    let homes = Arc::new(homes);
-    Ok(std::thread::spawn(move || {
-        link_store_contract::files::serve_until(listener, keys, homes, &stop)
-    }))
-}

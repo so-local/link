@@ -1,13 +1,12 @@
 //! A command about an agent that moved away from here, run where it went,
 //! and the words that name an agent on the command line.
 
-use std::io::Write;
-
 use link_agent::cli::{Chat, Command};
 use link_agent::settings::{self, Settings};
 
 use link_format::{Done, Exit, Name, Out, Report, Text, WithinExt, cmd, prose, sentence};
 
+use crate::box_chats::{self, There};
 use crate::listing::moved_json;
 use crate::{moved, moving};
 
@@ -25,10 +24,18 @@ pub(super) fn moved_away(
     // A move of it from here cut once its copy here had gone: its start
     // finishes it first, and so does `left`, which is this machine's
     // alone, never run where it went, where it would delete the agent.
-    if matches!(command, Command::AgentStart(_) | Command::AgentLeft(_))
-        && let Some(id) = &note.id
-    {
-        moving::journal::recover_before_start(out, id)?;
+    if let Some(id) = &note.id {
+        match command {
+            Command::AgentStart(args) => {
+                if let Some(done) = end_move(out, name, id, args.anyway)? {
+                    return Ok(done);
+                }
+            }
+            Command::AgentLeft(_) => {
+                moving::journal::recover_before_start(out, id, moving::journal::Ending::Start)?;
+            }
+            _ => {}
+        }
     }
     match command {
         Command::AgentLeft(_) => Ok(Done::success(sentence!(
@@ -70,31 +77,27 @@ pub(super) fn moved_away(
         _ if let Some(chat) = chat
             && !note.to.cloud =>
         {
-            let mut there = link_core::lnk();
-            there
-                .args(["box", "run", &note.to.name, "--", "agent"])
-                .args(moving::naming(name))
-                .args(chat.args());
-            if chat.piped() {
-                there.stdin(std::process::Stdio::piped());
-            }
-            let mut child = there.spawn().within("running lnk box run")?;
-            if let (true, Some(message), Some(mut stdin)) =
-                (chat.piped(), chat.message(), child.stdin.take())
-            {
-                stdin
-                    .write_all(message.as_bytes())
-                    // Not a refusal: writing to a program Link just started failed.
-                    .within("handing the message to lnk box run")?;
-            }
-            let status = child.wait().within("running lnk box run")?;
+            let to = There {
+                box_name: &note.to.name,
+                agent: name,
+                named: format!("{name}@{}", note.to.name),
+            };
+            let there = box_chats::command(
+                &note.to.name,
+                moving::naming(name)
+                    .map(String::from)
+                    .into_iter()
+                    .chain(chat.args()),
+            );
+            let message = box_chats::message(chat)?;
+            let status = box_chats::run(there, &to, message.as_deref())?;
             ran_there(name, note, status)
         }
         // Any other command runs where the agent is, as typed: its
         // box answers it, as this computer would for an agent here.
         _ if !note.to.cloud => {
             out.hand_over();
-            let status = link_core::lnk()
+            let status = link_core::lnk_for_caller()
                 .args(["box", "run", &note.to.name, "--", "agent"])
                 .args(moving::naming(name))
                 .args(without_agent(arguments))
@@ -111,11 +114,55 @@ pub(super) fn moved_away(
             note.place()
         ))
         .why(prose!(
-            "lnk agent move here --agent {} brings it back.",
-            Name::new("agent", name)
+            "{} brings it back.",
+            cmd!("lnk agent move here --agent {}", Name::new("agent", name))
         ))
         .exit(Exit::Usage)),
     }
+}
+
+/// Before the start of the agent `named` names, by its name or its ID,
+/// which has no settings here: a move of it from this computer, its own or
+/// its team's, that ended before it finished, finished or taken back
+/// ([`end_move`]), whatever its note says or with none, as one between two
+/// other places may have. By its ID, though another agent has its name.
+pub(super) fn end_move_of(
+    out: &mut Out,
+    named: &str,
+    anyway: bool,
+) -> Result<Option<Done>, Report> {
+    let id = settings::ids::parse(named).ok();
+    if id.is_none() && Settings::path_of(named).exists() {
+        return Ok(None);
+    }
+    let mut moves = moving::journal::every()?;
+    moves.extend(moving::teams::members_moving()?);
+    let cut = moves.iter().find(|journal| match &id {
+        Some(id) => journal.id == *id,
+        None => journal.name == named,
+    });
+    match cut {
+        // Here, its own start ends the move.
+        Some(journal) if settings::id_of(&journal.name).as_ref() == Some(&journal.id) => Ok(None),
+        Some(journal) => end_move(out, &journal.name, &journal.id, anyway),
+        None => Ok(None),
+    }
+}
+
+/// A move of agent `name` (`id`) that ended before it finished, finished or
+/// taken back. Where that took it elsewhere than its note said, it answers
+/// there, which is its start's success.
+fn end_move(out: &mut Out, name: &str, id: &str, anyway: bool) -> Result<Option<Done>, Report> {
+    let before = moved::of_id(id)?.map(|note| note.to);
+    let ending = match anyway {
+        true => moving::journal::Ending::StartAnyway,
+        false => moving::journal::Ending::Start,
+    };
+    moving::journal::recover_before_start(out, id, ending)?;
+    moved::of_id(id)?
+        .filter(|now| Some(&now.to) != before.as_ref())
+        .map(|now| crate::starting_all::moved_on(name, id, &now))
+        .transpose()
 }
 
 /// How a command run on agent `name`'s box (its `note`) ended: as the box
@@ -128,11 +175,8 @@ fn ran_there(
     status: std::process::ExitStatus,
 ) -> Result<Done, Report> {
     let gone = !status.success()
-        && crate::moving::machines::boxes(true).is_ok_and(|boxes| {
-            boxes
-                .iter()
-                .any(|b| b.name == note.to.name && b.state == link_cloud_contract::GONE)
-        });
+        && crate::moving::machines::boxes(true)
+            .is_ok_and(|boxes| boxes.iter().any(|b| b.name == note.to.name && b.is_gone()));
     if !gone {
         return Ok(Done::passed(status.code().unwrap_or(1)));
     }
@@ -147,8 +191,9 @@ fn ran_there(
     // on this computer), so both ways are said.
     .why(prose!(
         "{} brings it back here when lnk agent backup saved it there; when only lnk storage \
-         push did, only its files come back.",
-        cmd!("lnk agent restore --agent {}", agent)
+         push did, only its files come back. {} forgets the box.",
+        cmd!("lnk agent restore --agent {}", agent),
+        cmd!("lnk box delete {}", Name::new("box", &note.to.name))
     ))
     .exit(Exit::Usage))
 }
@@ -180,6 +225,11 @@ pub(super) fn without_agent(arguments: &[std::ffi::OsString]) -> Vec<std::ffi::O
 /// or this computer's name or ID), or the box its note says it moved to.
 /// Refused, naming where to look, when it isn't on that machine.
 pub(super) fn at_machine(named: String) -> anyhow::Result<String> {
+    // One an ID named, which a cloud account hosts, keeps its account: its
+    // bare name is an agent of that name here when there is one.
+    if crate::naming::hosted(&named)?.is_some() {
+        return Ok(named);
+    }
     let Some((name, machine)) = named.split_once('@') else {
         return Ok(named);
     };
@@ -210,18 +260,9 @@ pub(super) fn by_id(named: &str) -> anyhow::Result<String> {
 /// The meta an owner's namespace call carries: every conversation's work
 /// or schedules, the owner's view, said only here, for `task list` with
 /// --all or with no conversation named, and for `cron list` naming none,
-/// which a person's command line never names; and for the browser, whose
-/// pages are each conversation's, the chat `lnk agent chat send` talks in,
-/// the page the owner's own chat opened.
-pub(super) fn owners_view(
-    command: &Command,
-    path: &str,
-    input: &serde_json::Value,
-) -> serde_json::Value {
+/// which a person's command line never names.
+pub(super) fn owners_view(command: &Command, input: &serde_json::Value) -> serde_json::Value {
     let named = input.get("thread").is_some();
-    if path.starts_with("browser ") && !named {
-        return serde_json::json!({"link.local/thread": link_agent::chat::thread(link_agent::chat::MAIN).ok()});
-    }
     match command {
         Command::TaskList(args) if args.all || !named => {
             serde_json::json!({"link.local/all": true})
@@ -262,22 +303,11 @@ mod tests {
     fn the_owners_cron_list_naming_no_chat_lists_every_chats_schedules() {
         let all = serde_json::json!({"link.local/all": true});
         let cron = Command::CronList(Default::default());
-        assert_eq!(owners_view(&cron, "cron list", &serde_json::json!({})), all);
+        assert_eq!(owners_view(&cron, &serde_json::json!({})), all);
         let one = serde_json::json!({"thread": "link:qualification"});
-        assert_eq!(owners_view(&cron, "cron list", &one), serde_json::json!({}));
-        let read = Command::CronList(Default::default());
-        assert_eq!(
-            owners_view(&read, "browser read", &serde_json::json!({})),
-            serde_json::json!({"link.local/thread": "link:main"})
-        );
+        assert_eq!(owners_view(&cron, &one), serde_json::json!({}));
         let tasks = Command::TaskList(Default::default());
-        assert_eq!(
-            owners_view(&tasks, "task list", &serde_json::json!({})),
-            all
-        );
-        assert_eq!(
-            owners_view(&tasks, "task list", &one),
-            serde_json::json!({})
-        );
+        assert_eq!(owners_view(&tasks, &serde_json::json!({})), all);
+        assert_eq!(owners_view(&tasks, &one), serde_json::json!({}));
     }
 }

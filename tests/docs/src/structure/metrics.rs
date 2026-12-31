@@ -1,13 +1,16 @@
 //! Source and documentation measures shared by the survey and ratio check.
 
 use super::held;
+use crate::rust_source::Lines;
 use crate::{Finding, Tree, fail};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 /// A package's code and its docs, in lines with words on them: the Rust
 /// in its `src/`, and its README and `docs/` pages, without the
-/// packages inside it or what the docs writer generates.
+/// packages inside it or what the docs writer generates. The parts of a
+/// [`whole`](crate::shape::whole) are measured together, with its docs.
 #[derive(Debug, Clone, Default)]
 pub struct Measure {
     pub package: PathBuf,
@@ -15,6 +18,8 @@ pub struct Measure {
     pub docs: usize,
     pub pages: usize,
     pub production: usize,
+    /// Of `production`, the lines its version 1 declarations hold.
+    pub declared: usize,
     pub tests: usize,
     pub generated: usize,
     pub words: usize,
@@ -31,12 +36,10 @@ impl Measure {
         (self.rust as f64).powf(exponent)
     }
 
-    /// How many times more, or fewer, docs lines it has than its Rust
-    /// predicts: never less than 1.
-    pub fn off_by(&self, exponent: f64) -> f64 {
-        let expected = self.expected(exponent);
-        let docs = self.docs.max(1) as f64;
-        (docs / expected).max(expected / docs)
+    /// How many times fewer docs lines it has than its Rust predicts: 1
+    /// when it has as many or more, however many more.
+    pub fn short_by(&self, exponent: f64) -> f64 {
+        (self.expected(exponent) / self.docs.max(1) as f64).max(1.0)
     }
 }
 
@@ -68,6 +71,45 @@ pub fn packages(tree: &Tree) -> Vec<PathBuf> {
     packages
 }
 
+/// Whether `rel`, a Rust file's path in its package, is test code by
+/// where it is or what it's named.
+fn test_file(rel: &Path) -> bool {
+    rel.components().any(|part| part.as_os_str() == "tests")
+        || rel
+            .file_stem()
+            .is_some_and(|name| name.to_string_lossy().ends_with("_tests"))
+}
+
+/// Each file's lines counted, on every processor: parsing the workspace's
+/// Rust one file at a time outlasted every other rule together.
+fn counted<'a>(files: &[(&'a Path, &str, bool)]) -> BTreeMap<&'a Path, Result<Lines, String>> {
+    let next = AtomicUsize::new(0);
+    let threads = std::thread::available_parallelism().map_or(4, |n| n.get().min(8));
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = (0..threads)
+            .map(|_| {
+                scope.spawn(|| {
+                    let mut mine = Vec::new();
+                    while let Some((path, text, test)) =
+                        files.get(next.fetch_add(1, Ordering::Relaxed))
+                    {
+                        mine.push((*path, crate::rust_source::lines(text, *test)));
+                    }
+                    mine
+                })
+            })
+            .collect();
+        workers
+            .into_iter()
+            .flat_map(|worker| {
+                worker
+                    .join()
+                    .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+            })
+            .collect()
+    })
+}
+
 /// Each package's [`Measure`].
 pub fn measures(tree: &Tree) -> Vec<Measure> {
     let packages = packages(tree);
@@ -77,22 +119,32 @@ pub fn measures(tree: &Tree) -> Vec<Measure> {
             .filter(|p| path.starts_with(p))
             .max_by_key(|p| p.as_os_str().len())
     };
-    let mut out: BTreeMap<&PathBuf, Measure> = packages
+    // What each package is measured as: itself, or the whole it's a part of.
+    let measured: BTreeMap<&Path, &Path> = packages
         .iter()
+        .map(|p| (p.as_path(), crate::shape::whole(tree, p).unwrap_or(p)))
+        .collect();
+    let mut out: BTreeMap<&Path, Measure> = measured
+        .values()
         .map(|p| {
             let measure = Measure {
-                package: p.clone(),
+                package: p.to_path_buf(),
                 ..Measure::default()
             };
-            (p, measure)
+            (*p, measure)
         })
         .collect();
     let lines = |text: &str| text.lines().filter(|l| !l.trim().is_empty()).count();
+    let mut rust = Vec::new();
+    // Each Rust file, the package it's measured in, and if it's in `src/`.
+    let mut sources = Vec::new();
     for (path, text) in &tree.files {
-        let Some(package) = owner(path) else {
+        let within = || out.keys().copied().find(|whole| path.starts_with(whole));
+        let Some(package) = owner(path).map(PathBuf::as_path).or_else(within) else {
             continue;
         };
-        let measure = out.get_mut(package).expect("a package's measure");
+        let as_one = measured.get(package).copied().unwrap_or(package);
+        let measure = out.get_mut(as_one).expect("a package's measure");
         let rel = path.strip_prefix(package).expect("in its package");
         if path.extension().is_some_and(|e| e == "rs")
             && (rel.starts_with("src") || rel.starts_with("tests"))
@@ -106,23 +158,8 @@ pub fn measures(tree: &Tree) -> Vec<Measure> {
                 measure.generated += lines(text);
                 continue;
             }
-            let test_file = rel.starts_with("tests")
-                || rel.components().any(|part| part.as_os_str() == "tests")
-                || path
-                    .file_stem()
-                    .is_some_and(|name| name.to_string_lossy().ends_with("_tests"));
-            match crate::rust_source::lines(text, test_file) {
-                Ok(count) => {
-                    measure.production += count.production;
-                    measure.tests += count.tests;
-                    if rel.starts_with("src") {
-                        measure.rust += count.source;
-                    }
-                }
-                Err(error) => measure
-                    .problems
-                    .push(format!("{}: {error}", tree.shown(path))),
-            }
+            rust.push((path.as_path(), text.as_str(), test_file(rel)));
+            sources.push((path.as_path(), as_one, rel.starts_with("src")));
         } else if ["actions.toml", "types.toml", "variables.toml"]
             .iter()
             .any(|name| rel == Path::new(name))
@@ -135,6 +172,7 @@ pub fn measures(tree: &Tree) -> Vec<Measure> {
                 .filter(|l| !l.trim().is_empty() && !l.trim_start().starts_with('#'))
                 .count();
             measure.production += declared;
+            measure.declared += declared;
             measure.rust += declared;
         } else if (rel == Path::new("README.md")
             || (rel.starts_with("docs") && path.extension().is_some_and(|e| e == "md")))
@@ -164,20 +202,37 @@ pub fn measures(tree: &Tree) -> Vec<Measure> {
             measure.pages += 1;
         }
     }
+    let mut counts = counted(&rust);
+    for (path, package, in_src) in sources {
+        let measure = out.get_mut(package).expect("a package's measure");
+        match counts.remove(path).expect("every Rust file is counted") {
+            Ok(count) => {
+                measure.production += count.production;
+                measure.tests += count.tests;
+                if in_src {
+                    measure.rust += count.source;
+                }
+            }
+            Err(error) => measure
+                .problems
+                .push(format!("{}: {error}", tree.shown(path))),
+        }
+    }
     out.into_values()
         .map(|mut measure| {
             // A test-only package's implementation is its maintained test program,
-            // not a crate-level comment in an otherwise empty library stub.
-            if measure.production == 0 {
-                measure.rust = measure.tests;
+            // not a crate-level comment in an otherwise empty library stub,
+            // with what it declares (a suite's variables) beside it.
+            if measure.production == measure.declared {
+                measure.rust = measure.tests + measure.declared;
             }
             measure
         })
         .collect()
 }
 
-/// A package's docs lines are within `docs-ratio`'s factor of what its
-/// Rust predicts, either way.
+/// A package's docs lines are at most `docs-ratio`'s factor short of what
+/// its Rust predicts: a minimum, with no maximum.
 pub(super) fn docs_ratio(tree: &Tree) -> Vec<Finding> {
     let limit = &tree.limits.limit["docs-ratio"];
     let exponent = limit.exponent.expect("docs-ratio's exponent");
@@ -191,8 +246,8 @@ pub(super) fn docs_ratio(tree: &Tree) -> Vec<Finding> {
         if measure.rust == 0 {
             continue;
         }
-        let off = measure.off_by(exponent);
-        let ok = off <= factor;
+        let short = measure.short_by(exponent);
+        let ok = short <= factor;
         found.extend(held(
             tree,
             "docs-ratio",
@@ -200,7 +255,7 @@ pub(super) fn docs_ratio(tree: &Tree) -> Vec<Finding> {
             ok,
             || {
                 format!(
-                    "{}: {} docs lines for {} Rust lines, {off:.1} times off the {:.0} expected",
+                    "{}: {} docs lines for {} Rust lines, {short:.1} times short of the {:.0} expected",
                     tree.shown(&measure.package),
                     measure.docs,
                     measure.rust,
@@ -258,6 +313,82 @@ mod tests {
         assert_eq!((site.rust, site.pages), (0, 1));
     }
 
+    /// A whole's parts are measured as one, against the docs it keeps for
+    /// all of them, and a part's own page isn't asked for.
+    #[test]
+    fn a_whole_is_measured_with_its_parts() {
+        let read = |readme: &str| {
+            let root = link_test_kit::TempDir::new("whole-measures");
+            for (name, text) in [
+                ("large.toml", "[lines]\n"),
+                ("shop/README.md", "# Shop\n\nWhat it sells.\n"),
+                ("shop/docs/rules.md", "# Rules\n\nFive of them.\n"),
+                (
+                    "shop/packages/one/Cargo.toml",
+                    "[package]\nname='one'\nversion='0.1.0'\n",
+                ),
+                ("shop/packages/one/README.md", readme),
+                ("shop/packages/one/src/lib.rs", "pub fn one() {}\n"),
+                (
+                    "shop/packages/two/Cargo.toml",
+                    "[package]\nname='two'\nversion='0.1.0'\n",
+                ),
+                (
+                    "shop/packages/two/README.md",
+                    "# Two\n\n[Rules](../../docs/rules.md)\n",
+                ),
+                ("shop/packages/two/src/lib.rs", "pub fn two() {}\n"),
+            ] {
+                let path = root.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+            let tree = Tree::read(&root, false, &root.join("large.toml"));
+            let said: Vec<_> = crate::shape::crate_page(&tree)
+                .into_iter()
+                .map(|one| format!("{one:?}"))
+                .collect();
+            (measures(&tree), said)
+        };
+        let (measures, pages) = read("# One\n\n[Rules](../../docs/rules.md)\n");
+        assert_eq!(measures.len(), 1, "{measures:?}");
+        assert!(measures[0].package.ends_with("shop"));
+        assert_eq!((measures[0].rust, measures[0].docs), (2, 8));
+        assert_eq!(pages, Vec::<String>::new());
+        // One whose README leads nowhere has no page.
+        let (_, pages) = read("# One\n\nNothing more.\n");
+        assert!(pages.len() == 1 && pages[0].contains("shop/packages/one"));
+    }
+
+    /// A test-only package that declares the variables its tests read is
+    /// still measured by its test program, its declarations beside it.
+    #[test]
+    fn a_suite_s_declarations_add_to_its_test_program() {
+        let root = link_test_kit::TempDir::new("suite-declarations");
+        for (name, text) in [
+            ("large.toml", "[lines]\n"),
+            (
+                "suite/Cargo.toml",
+                "[package]\nname='suite'\nversion='0.1.0'\n",
+            ),
+            ("suite/tests/check.rs", "#[test]\nfn checks() {}\n"),
+            (
+                "suite/variables.toml",
+                "schema = 1\n\n[defines.SUITE_URL]\ntype = \"string\"\n",
+            ),
+        ] {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let tree = Tree::read(&root, false, &root.join("large.toml"));
+        let suite = measures(&tree)
+            .into_iter()
+            .find(|m| m.package.ends_with("suite"))
+            .unwrap();
+        assert_eq!((suite.rust, suite.production, suite.tests), (5, 3, 2));
+    }
+
     /// A reference written from a module's declarations is counted as
     /// those declarations, never again as its docs.
     #[test]
@@ -290,5 +421,46 @@ mod tests {
             .find(|m| m.package.ends_with("module"))
             .unwrap();
         assert_eq!((module.docs, module.pages), (2, 1));
+    }
+
+    /// The rule's findings on a package of 1,000 Rust lines, which
+    /// predict 126 docs lines, with `docs` docs lines.
+    fn findings(docs: usize) -> Vec<String> {
+        let root = link_test_kit::TempDir::new("docs-minimum");
+        std::fs::create_dir_all(root.join("package/src")).unwrap();
+        for (name, text) in [
+            ("large.toml", "[lines]\n".to_string()),
+            (
+                "package/Cargo.toml",
+                "[package]\nname='package'\nversion='0.1.0'\n".to_string(),
+            ),
+            (
+                "package/src/lib.rs",
+                (0..1000)
+                    .map(|n| format!("const C{n}: u8 = 0;\n"))
+                    .collect(),
+            ),
+            ("package/README.md", "What it does.\n".repeat(docs)),
+        ] {
+            std::fs::write(root.join(name), text).unwrap();
+        }
+        let tree = Tree::read(&root, false, &root.join("large.toml"));
+        let measured = &measures(&tree)[0];
+        assert_eq!((measured.rust, measured.docs), (1000, docs));
+        docs_ratio(&tree).into_iter().map(|f| f.text).collect()
+    }
+
+    #[test]
+    fn a_package_may_have_any_amount_of_docs() {
+        assert_eq!(findings(20_000), Vec::<String>::new());
+    }
+
+    /// 126 expected lines over the 3.5 times allowed is just under 36.
+    #[test]
+    fn a_package_needs_its_minimum_of_docs() {
+        assert_eq!(findings(36), Vec::<String>::new());
+        let found = findings(35);
+        assert_eq!(found.len(), 1, "{found:?}");
+        assert!(found[0].contains("35 docs lines for 1000 Rust lines"));
     }
 }

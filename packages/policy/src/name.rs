@@ -1,4 +1,4 @@
-//! The names IAM checks: accounts, principals, the action list and
+//! The names access policies check: accounts, principals, the action list and
 //! resources, each parsed once, strictly, and printed back as written.
 
 use std::fmt;

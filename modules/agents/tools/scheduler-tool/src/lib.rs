@@ -5,7 +5,7 @@
 //! often. They're one thing, so one tool and one runner:
 //!
 //! - **The tool** ([`mcp`]): an MCP server the agent calls, `task`,
-//!   `schedule`, `send` (to a teammate), `message` (to a retained child),
+//!   `schedule`, `send` (to a teammate), `message` (to a subagent),
 //!   `list`, `read` and `cancel`, writing jobs to the store.
 //! - **The runner** ([`run`]): fires each job when it's due, through a
 //!   [`Driver`]: in this process ([`InProcess`], for tests), or the
@@ -29,35 +29,42 @@
 //! Hops bound how deep a chain goes; how many messages agents send each
 //! other, the day's cap does. That they're bounded is decided here; the
 //! numbers are the agent's spec's (`[tool.scheduler]`).
+//!
+//! **Held by its owner's stops** ([`Store::with_approvals`]): each job
+//! carries the number it was made under, and the runner looks at its
+//! conversation and at each above it before it starts.
 
 pub mod calendar;
+pub mod changes;
+pub mod chats;
 pub mod cli;
 mod clock;
 mod constants;
 pub use link_scheduler_tool_contract::cron;
 mod drivers;
-mod interactions;
+mod firing;
+mod holding;
 mod keeping;
 mod limits;
 pub mod mcp;
 pub mod portable;
-mod relay;
 mod runner;
 pub mod store;
-use clock::{local_at, local_day, local_offset, offset_text, zone_said};
+use clock::{local_at, local_day, local_offset, offset_text, zone_name, zone_said};
 pub use clock::{now, set_zone};
 pub use drivers::{Address, Addressed, Caller, Cron, Driver, InProcess, WayIn, Ways};
 pub use keeping::{Dependencies, Store};
 pub use limits::{Limits, limits};
-pub use relay::{InstallationTokens, Relayed, TeamRelay, Tokens};
 pub use runner::{Looked, look, run, run_while, wake};
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, bail};
-use link_connection_contract::{AnswerTo, Fired, Firing};
+use link_connection_contract::acp::Made;
+use link_connection_contract::{AnswerTo, COMMAND_LINE, Fired, Firing, chat_from};
 use link_format::{Count, Elapsed, Foreign, Name, Sentence, sentence};
+use link_interactions::stops::{Number, Work};
 use serde::{Deserialize, Serialize};
 pub use store::{JobStore, Place};
 
@@ -74,6 +81,23 @@ pub fn warn_why(headline: Sentence, err: &anyhow::Error) {
 /// A message for later, or now.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Job {
+    /// The number of the call that made it ([`link_connection_contract::access::NUMBER_META`]), which
+    /// says whether its owner stopped it since. None said, the lowest.
+    #[serde(default, skip_serializing_if = "is_unnumbered")]
+    pub number: Number,
+    /// Whether the call that made it answered a message of the owner's
+    /// own. A schedule's firing never does.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub owners: bool,
+    /// The call that made it, where that call named its conversation and
+    /// itself. The message that starts it says so, so a harness that logs
+    /// its calls starts only what its log says was made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<Made>,
+    /// A schedule's: the number of the firing that's due, taken as it came
+    /// due and kept until that firing ended, so a retry reuses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub firing: Option<Number>,
     /// Exact source occurrence for tool-created schedules, retained across delivery retries.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub occurrence: Option<link_agent_state_protocol::schedules::ScheduledOccurrence>,
@@ -96,6 +120,15 @@ pub struct Job {
     /// none: the scheduler's own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
+    /// Whether [`Job::due`] is only when its next time is worked out again,
+    /// its zone unknown here when it last was: never a time to fire at.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub untimed: bool,
+    /// The chat it came from: the conversation it was made in or, made by
+    /// a subagent or a schedule, the one that came from. None for one of
+    /// the agent's specification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<String>,
     /// How many messages led to it.
     #[serde(default)]
     pub hops: u32,
@@ -124,7 +157,8 @@ pub struct Job {
     pub to: Option<Peers>,
     /// The task that started it, its coordinator, by its ID: none for a
     /// job its agent's own conversation started. Cancelling the
-    /// coordinator cancels it ([`Store::cancel`]).
+    /// coordinator cancels it ([`Store::cancel`]). For word of how a
+    /// subagent ended ([`Job::notice`]), that subagent, whose end leaves it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,
     /// The jobs it waits on, by their IDs: it's fired once each ended
@@ -139,6 +173,18 @@ pub struct Job {
     /// jobs that wait on it and whoever reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<Outcome>,
+    /// Why its agent failed it at its last try. Asked again, a harness that
+    /// had the message answers nothing, and this is what's told then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+    /// Why its last try came to nothing, while it waits for another: what
+    /// its call, which waits for its answer, says of the teammate at once.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub delayed: Option<String>,
+}
+
+fn is_unnumbered(number: &Number) -> bool {
+    *number == Number::default()
 }
 
 /// How a job ended, and when, in seconds since 1970.
@@ -160,19 +206,41 @@ pub enum How {
     /// Cancelled: by its conversation, or with its coordinator or a job
     /// it waited on.
     Cancelled { why: String },
+    /// Its turn was stopped before it finished: what's told of it, with
+    /// what it said until then, as much of it as [`How::done`] keeps.
+    Stopped { why: String },
+}
+
+/// `answer`, whole up to [`Limits::result_max`] bytes.
+fn kept(answer: &str) -> String {
+    let max = limits().result_max;
+    if answer.len() <= max {
+        return answer.to_string();
+    }
+    let end = answer.floor_char_boundary(max);
+    format!(
+        "{}\n[cut here: the answer is over {} KiB]",
+        &answer[..end],
+        max >> 10
+    )
 }
 
 impl How {
-    /// Done, with `answer` cut to [`Limits::result_max`] bytes at a character's
-    /// end.
+    /// Done, with `answer`, whole up to [`Limits::result_max`] bytes: past
+    /// that, cut at a character's end, and said.
     pub fn done(answer: &str) -> How {
-        let mut end = answer.len().min(limits().result_max);
-        while !answer.is_char_boundary(end) {
-            end -= 1;
-        }
         How::Done {
-            answer: answer[..end].to_string(),
+            answer: kept(answer),
         }
+    }
+
+    /// Stopped, having answered `said` until then: `why` says that it was.
+    fn stopped(said: &str, why: &str) -> How {
+        let why = match said.trim() {
+            "" => why.to_string(),
+            said => format!("{}\n\n{why}", kept(said)),
+        };
+        How::Stopped { why }
     }
 }
 
@@ -188,7 +256,7 @@ pub struct Peers {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
-    /// A message to an existing retained child, without creating another task.
+    /// A message to a subagent, without creating another.
     ChildMessage,
     /// A subagent: a new conversation, its answer back to the one that
     /// started it.
@@ -199,7 +267,8 @@ pub enum Kind {
     /// (or the team's), its answer back to the one it was sent from.
     Send,
     /// A teammate's answer, to the conversation its message was sent
-    /// from, as a message from it.
+    /// from, as a message from it; or word there that it, or a subagent,
+    /// ended with none.
     Reply,
     /// A conversation's idle compaction (`[window] compact_after`): one
     /// a conversation, kept by its harness and moved with each message,
@@ -237,6 +306,10 @@ impl Job {
         match (self.kind, &self.to) {
             (Kind::Send, Some(peers)) => format!("agent:{}", peers.from),
             (Kind::Reply, Some(peers)) => format!("agent:{}", peers.to),
+            // How its subagent ended ([`Job::notice`]).
+            (Kind::Reply, None) => {
+                format!("task:{}", self.parent.as_deref().unwrap_or(&self.id))
+            }
             (Kind::Task | Kind::ChildMessage, _) => format!("task:{}", self.id),
             _ => format!("schedule:{}", self.id),
         }
@@ -244,19 +317,11 @@ impl Job {
 
     /// Its message, as the bridge's way in takes it. A teammate's answer
     /// isn't waited for by anyone there: it comes back as a job of its
-    /// own ([`Job::reply`]).
+    /// own ([`Job::reply`]). What holds in its conversation is filled in
+    /// as it's fired ([`holding`]).
     pub fn firing(&self) -> Firing {
-        let occurrence = self
-            .portable
-            .as_ref()
-            .map(|p| p.occurrence.clone())
-            .or_else(|| self.occurrence.clone());
-        // A recurring schedule's firings each run in a conversation of
-        // their own, apart from each other, as a schedule a spec planned
-        // does; one the agent made to fire once, a reminder, fires in the
-        // conversation that made it, the owner's chat, where they read it.
-        let recurring = self.portable.is_some() || self.cron.is_some();
-        let isolated = self.kind == Kind::Schedule && occurrence.is_some() && recurring;
+        let occurrence = self.scheduled();
+        let isolated = self.isolated();
         Firing {
             delivery: Some(
                 link_interactions::TransportEventId::new(format!(
@@ -277,17 +342,15 @@ impl Job {
                 (Kind::Task, AnswerTo::Thread(parent)) => Some(parent.clone()),
                 _ => None,
             },
-            thread: if isolated {
-                format!(
-                    "schedule-{}-{}",
-                    self.id,
-                    occurrence
-                        .as_ref()
-                        .expect("isolated occurrence")
-                        .scheduled_at
-                )
-            } else {
-                self.thread.clone()
+            thread: match occurrence.as_ref().filter(|_| isolated) {
+                Some(occurrence) => {
+                    let own = format!("schedule-{}-{}", self.id, occurrence.scheduled_at);
+                    match self.is_agents() {
+                        true => chat_from(&link_digest::sha256(own.as_bytes())),
+                        false => own,
+                    }
+                }
+                None => self.thread.clone(),
             },
             from: self.from(),
             text: self.text.clone(),
@@ -302,6 +365,73 @@ impl Job {
             tools: self.tools.clone(),
             model: self.model.clone(),
             standing: self.standing,
+            number: self.work().number,
+            // Another agent's log has no such call, and a compaction is its
+            // harness's own.
+            made: match self.kind {
+                Kind::Task | Kind::ChildMessage | Kind::Schedule => self.made.clone(),
+                Kind::Send | Kind::Reply | Kind::Compact => None,
+            },
+        }
+    }
+
+    /// When a schedule fires, as `list` says it, and the zone its own
+    /// definition names: its cron, `@every` an interval, or `once`. One of
+    /// the agent's specification keeps these in its definition.
+    pub(crate) fn fires(&self) -> (String, Option<&str>) {
+        use link_agent_state_protocol::schedules::When;
+        use link_agent_state_protocol::schedules::{WhenCron, WhenEvery};
+        match self.portable.as_ref().map(|p| &p.definition.when) {
+            Some(When::Cron(WhenCron { cron, zone })) => (cron.clone(), Some(zone)),
+            Some(When::Every(WhenEvery { seconds, .. })) => (every(*seconds), None),
+            Some(When::At(_)) => ("once".into(), None),
+            None => (
+                self.cron.clone().unwrap_or_else(|| "once".into()),
+                self.zone.as_deref(),
+            ),
+        }
+    }
+
+    /// The occurrence it's due for, a schedule's.
+    fn scheduled(&self) -> Option<link_agent_state_protocol::schedules::ScheduledOccurrence> {
+        let planned = self.portable.as_ref().map(|p| p.occurrence.clone());
+        planned.or_else(|| self.occurrence.clone())
+    }
+
+    /// Whether each of its firings runs in a conversation of its own, apart
+    /// from the others: a recurring schedule's, as one a spec planned. One
+    /// the agent made to fire once, a reminder, fires in the conversation
+    /// that made it, the owner's chat, where they read it.
+    fn isolated(&self) -> bool {
+        let recurring = self.portable.is_some() || self.cron.is_some();
+        self.kind == Kind::Schedule && recurring && self.scheduled().is_some()
+    }
+
+    /// Whether it's the agent's own schedule, in no chat: each firing starts
+    /// a chat of the owner's, the same one when it's tried again. One the
+    /// agent made belongs to the chat that made it, and one a specification
+    /// gives a service or a chat answers there.
+    fn is_agents(&self) -> bool {
+        self.portable.is_some() && self.answer == AnswerTo::Connection(COMMAND_LINE.into())
+    }
+
+    /// The conversation a schedule is stopped and paused by, whatever
+    /// conversation each firing runs in.
+    pub fn schedules_thread(&self) -> Option<String> {
+        (self.kind == Kind::Schedule).then(|| format!("schedule-{}", self.id))
+    }
+
+    /// The work it is, as its agent's stops are asked about it.
+    pub fn work(&self) -> Work {
+        match self.kind {
+            Kind::Schedule => Work {
+                number: self.firing.unwrap_or_default(),
+                owners: false,
+            },
+            _ => Work {
+                number: self.number,
+                owners: self.owners,
+            },
         }
     }
 
@@ -315,6 +445,10 @@ impl Job {
             return None;
         };
         Some(Job {
+            number: self.number,
+            owners: false,
+            made: None,
+            firing: None,
             occurrence: None,
             portable: None,
             id: id.to_string(),
@@ -328,8 +462,12 @@ impl Job {
             due: at,
             cron: None,
             zone: None,
+            untimed: false,
+            origin: self.origin.clone(),
             hops: self.hops.saturating_add(1),
-            created: at,
+            // Its message's, as its delivery says: the same one, whenever
+            // it's sent back.
+            created: self.created,
             tries: 0,
             tools: None,
             standing: self.standing,
@@ -339,7 +477,36 @@ impl Job {
             after: Vec::new(),
             description: None,
             outcome: None,
+            failed: None,
+            delayed: None,
         })
+    }
+
+    /// `text`, how it ended with no answer, as a job for whoever asked: a
+    /// teammate's as its answer goes ([`Job::reply`]), and a subagent's to
+    /// the conversation its answer was to go to, as a message from it. None
+    /// for a job nobody waits on.
+    pub(crate) fn notice(&self, id: &str, text: &str, at: u64) -> Option<Job> {
+        match self.kind {
+            Kind::Task | Kind::ChildMessage => {
+                let asked = Job {
+                    kind: Kind::Send,
+                    to: None,
+                    ..self.clone()
+                };
+                Some(Job {
+                    parent: Some(self.id.clone()),
+                    ..asked.reply(id, text, at)?
+                })
+            }
+            _ => self.reply(id, text, at),
+        }
+    }
+
+    /// Whether it's one of the day's messages ([`Kind::counts`]): not how a
+    /// subagent ended, as its answer isn't.
+    pub(crate) fn counts(&self) -> bool {
+        self.kind.counts() && !(self.kind == Kind::Reply && self.to.is_none())
     }
 
     /// Whether its outcome is kept once it ends: a delegation's (a
@@ -350,33 +517,83 @@ impl Job {
     }
 
     /// It, at its next time after `at`, its tries forgotten; none if it
-    /// was due once.
-    fn moved_on(&self, at: u64) -> Option<Job> {
+    /// was due once. An error when its times can't be worked out here, as
+    /// in a zone this machine doesn't know: never none, which would end it.
+    fn moved_on(&self, at: u64) -> anyhow::Result<Option<Job>> {
         if let Some(planned) = &self.portable {
-            let due = portable::next(&planned.definition.when, at).ok()??;
-            let mut job = self.clone();
-            job.due = due;
-            job.tries = 0;
-            job.portable.as_mut()?.occurrence.scheduled_at = due;
-            return Some(job);
+            let Some(due) = portable::next(&planned.definition.when, at)? else {
+                return Ok(None);
+            };
+            return Ok(Some(self.due_next(due)));
         }
-        let cron = match self.zone.as_deref() {
-            Some(zone) => cron::Cron::in_zone(self.cron.as_deref()?, zone),
-            None => cron::Cron::parse(self.cron.as_deref()?),
+        let Some(expression) = self.cron.as_deref() else {
+            return Ok(None);
         };
-        let due = cron.ok()?.next_after(at)?;
-        Some(Job {
-            due,
-            tries: 0,
-            occurrence: self.occurrence.as_ref().map(|o| {
-                link_agent_state_protocol::schedules::ScheduledOccurrence {
-                    scheduled_at: due,
-                    ..o.clone()
-                }
-            }),
-            ..self.clone()
-        })
+        let cron = match self.zone.as_deref() {
+            Some(zone) => cron::Cron::in_zone(expression, zone)?,
+            None => cron::Cron::parse(expression)?,
+        };
+        // An interval keeps its phase: from when it was due, however late
+        // it fired.
+        let due = match cron.every() {
+            Some(seconds) => portable::next(
+                &link_agent_state_protocol::schedules::When::Every(
+                    link_agent_state_protocol::schedules::WhenEvery {
+                        seconds,
+                        anchor: self.due,
+                    },
+                ),
+                at,
+            )?,
+            None => cron.next_after(at),
+        };
+        let Some(due) = due else {
+            return Ok(None);
+        };
+        Ok(Some(self.due_next(due)))
     }
+
+    /// This job once its next time can't be worked out here at `at`: tried
+    /// again in [`Limits::unknown_time_retry_secs`], and never fired then.
+    fn untimed_at(&self, at: u64) -> Job {
+        Job {
+            untimed: true,
+            ..self.due_next(at.saturating_add(limits().unknown_time_retry_secs))
+        }
+    }
+
+    /// This job, due next at `due`: another occurrence of its schedule,
+    /// not yet tried.
+    fn due_next(&self, due: u64) -> Job {
+        let mut next = Job {
+            due,
+            untimed: false,
+            tries: 0,
+            failed: None,
+            delayed: None,
+            firing: None,
+            ..self.clone()
+        };
+        let planned = next
+            .portable
+            .as_mut()
+            .map(|planned| &mut planned.occurrence);
+        for occurrence in planned.into_iter().chain(&mut next.occurrence) {
+            occurrence.scheduled_at = due;
+        }
+        next
+    }
+}
+
+/// An interval as [`cron::Cron`] writes one, `@every 90m`, or in seconds
+/// where a specification's isn't whole minutes.
+fn every(seconds: u64) -> String {
+    let (each, unit) = [(7 * 86_400, 'w'), (86_400, 'd'), (3600, 'h'), (60, 'm')]
+        .into_iter()
+        // Ninety minutes, not one and a half hours.
+        .find(|(each, _)| seconds.is_multiple_of(*each))
+        .unwrap_or((1, 's'));
+    format!("@every {}{unit}", seconds / each)
 }
 
 /// The agent's teams, as the harness module hands them: who it is, and
@@ -504,6 +721,10 @@ mod tests {
 
     pub(crate) fn job(id: &str, due: u64) -> Job {
         Job {
+            number: Number::default(),
+            owners: false,
+            made: None,
+            firing: None,
             occurrence: None,
             portable: None,
             model: None,
@@ -515,6 +736,8 @@ mod tests {
             due,
             cron: None,
             zone: None,
+            untimed: false,
+            origin: None,
             hops: 1,
             created: 0,
             tries: 0,
@@ -525,6 +748,8 @@ mod tests {
             after: Vec::new(),
             description: None,
             outcome: None,
+            failed: None,
+            delayed: None,
         }
     }
 
@@ -544,6 +769,7 @@ mod tests {
             kept.lock().unwrap().push(firing.clone());
             Ok(link_connection_contract::Fired {
                 answer: "ok".into(),
+                ..Fired::default()
             })
         }));
         (driver, seen)

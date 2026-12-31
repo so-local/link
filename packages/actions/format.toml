@@ -103,4 +103,4 @@ shapes = "package"
 # service runs, never on a machine the caller picks, and a person is never
 # asked on it.
 [rest]
-never = ["workplace", "cloud", "remote", "account", "yes", "quiet", "request"]
+never = ["workplace", "cloud", "remote", "account", "yes", "quiet", "request", "json"]

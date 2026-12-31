@@ -1,6 +1,6 @@
 # Newsroom
 
-Newsroom is a readymade team of four agents that briefs you on the world from primary sources, with what's known and what's disputed told apart. You talk to the editor, and the editor publishes every story the fact-checker passed.
+**Newsroom is a readymade team of four agents that briefs you on the world from primary sources.** Newsroom tells what's known from what's disputed. You talk to the editor, and the editor publishes every story the fact-checker passed.
 
 ## Understand the World on Your Own
 
@@ -60,11 +60,12 @@ only on reports of reports waits for a primary source.
 
 ### Models Chosen for Each Job
 
-The fact-checker runs on `claude-sonnet-5-5` on Anthropic, the current
-Sonnet, since judging a claim against its source is the newsroom's
-hardest call. The editor, the reporter, and the analyst run on
-`claude-haiku-5-5`, the current Haiku. Each member's settings name its
-model, so [`lnk agent team start newsroom`](../../../../modules/agents/agent/docs/agents/team/README.md#its-file) asks none of them.
+The fact-checker recommends medium intelligence, since judging a claim
+against its source is the newsroom's hardest call. The editor, the
+reporter, and the analyst recommend low.
+[`lnk agent team start newsroom`](../../../../modules/agents/agent/docs/agents/team/README.md#its-file)
+asks for one service and a model for each distinct level. Its credential
+is reused across members.
 [`lnk agent model set`](../../../../modules/agents/agent/docs/agents/models/agent/README.md#switch-in-one-command)
 changes one member's model.
 
@@ -136,7 +137,7 @@ reads your own files.
 **One skill teaches Newsroom your beat.** A skill for your field's
 primary sources, such as a court system's dockets or a science
 journal's preprints, makes the reporter faster and the fact-checker
-surer. [Make an Agent Worth Sharing](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md)
+surer. [Prepare an Agent](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md)
 shows how to change each part.
 
 ## Contribute Here

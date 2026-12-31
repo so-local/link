@@ -1,0 +1,15 @@
+# How the lock check (`src/locks.rs`) asks a Cargo workspace whether its
+# `Cargo.lock` matches its manifests, and what Cargo says when it doesn't.
+# Cargo resolves from the lock alone, offline, and refuses to write it.
+cargo = ["metadata", "--locked", "--offline", "--format-version", "1"]
+# What Cargo's refusal says when the lock would change.
+stale = "--locked was passed"
+# What Cargo says when a crate the lock names isn't downloaded here: the
+# machine can't tell, so the check skips rather than fails.
+offline = ["--offline", "offline mode"]
+# The seconds a workspace's `cargo metadata` may take, scaled as every
+# wait's is.
+seconds = 120
+# The fields of a `package.json`, and of a lock's record of one, that name
+# what a package requires.
+requires = ["dependencies", "devDependencies", "optionalDependencies", "peerDependencies"]

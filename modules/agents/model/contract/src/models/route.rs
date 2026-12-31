@@ -5,14 +5,19 @@
 //! URLs a program is given for them are here; how each provider is
 //! spoken to is the bridge's.
 
+use anyhow::Context;
 use serde::{Deserialize, Serialize};
 
-use link_sandbox_route::{Bridge, Placeholders, Route};
+use link_sandbox_route::{Bridge, MadeFor, Placeholders, Route};
 use link_secretive::Duplicate;
 
 /// This machine's model runtimes' route, and the bridge that serves
 /// the model routes, are the sandbox's routes' ([`link_sandbox_route::local_model`]).
 pub use link_sandbox_route::local_model::{LOCAL, Local, bridge, local, local_url};
+
+pub mod account;
+pub mod models;
+pub mod refusal;
 
 /// Where a hosted model is on its proxy.
 pub const HOSTED: &str = "/_link/model";
@@ -34,35 +39,100 @@ pub struct At {
     /// Its API's path before `/v1`, empty or `/<part>/...`.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub root: String,
+    /// Where its owner buys more there, when it's said.
+    #[serde(
+        default,
+        deserialize_with = "account::kept",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub account_url: Option<account::AccountUrl>,
+    /// The secret its owner named for it, by name, read at each call from
+    /// what the store grants the route's caller. None: the agent's own key.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    /// Whether it's sent no key at all.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keyless: bool,
+}
+
+/// Whether `host` is a name on the internet, in lower case: no port, user,
+/// IP address or this machine.
+fn is_public_name(host: &str) -> bool {
+    host.contains('.')
+        && host.parse::<std::net::IpAddr>().is_err()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b"-.".contains(&b))
+}
+
+/// How the store holds a secret named for a model's address ([`At::takes`]).
+pub struct Sealed<'a> {
+    pub name: &'a str,
+    /// Whose API the model there speaks.
+    pub provider: &'a str,
+    pub host: &'a str,
+    pub header: &'a str,
+    pub value: &'a str,
 }
 
 impl At {
+    /// The command that keeps a secret `name` as `provider`'s API takes a key
+    /// here.
+    pub fn seals(&self, provider: &str, name: &str) -> String {
+        let header = match KeyHeader::of(provider, &link_secretive::Secret::default()) {
+            KeyHeader::ApiKey => " --header X-Api-Key",
+            KeyHeader::Bearer => "",
+        };
+        format!(
+            "lnk secret create {name} --internet-host {}{header}",
+            self.host
+        )
+    }
+
+    /// Whether a secret sealed for `host`, sent in `header` as `value`
+    /// (`{secret}` where it goes), may be sent here as `provider` takes its
+    /// key: why not, in words. Every address here is HTTPS, as every sealed
+    /// secret's is, and a port of its own is part of its host.
+    pub fn takes(&self, sealed: &Sealed<'_>, key: &link_secretive::Secret) -> Result<(), String> {
+        let Sealed {
+            name,
+            provider,
+            host,
+            header,
+            value,
+        } = sealed;
+        if !host.eq_ignore_ascii_case(&self.host) {
+            return Err(format!(
+                "{name} is sealed for {host}, and this model is at {}",
+                self.host
+            ));
+        }
+        let wanted = KeyHeader::of(provider, key);
+        let said = format!("{}{{secret}}", wanted.prefix());
+        if !header.eq_ignore_ascii_case(wanted.name()) || *value != said {
+            return Err(format!(
+                "{name} is sealed for another header: a model there takes its key as {}: {said}",
+                wanted.name()
+            ));
+        }
+        Ok(())
+    }
+
     /// `base_url`, spoken as `provider` speaks: an error for an address
-    /// the bridge can't hold a key to (plain HTTP, a port of its own, a
-    /// user, a query or fragment, an IP address, this machine) or whose
+    /// the bridge can't hold a key to (plain HTTP, a user, a query or fragment, an IP address, this machine) or whose
     /// API isn't where its provider's clients look: OpenAI's and
     /// OpenRouter's under the `/v1` it ends with, Anthropic's below the
     /// `/v1` its clients add.
     pub fn new(provider: &str, base_url: &str) -> anyhow::Result<At> {
-        let refused = || format!("{base_url:?} isn't an address over HTTPS on its own port");
+        let refused = || {
+            format!("{base_url:?} isn't an address over HTTPS, such as https://api.example.com/v1")
+        };
         let rest = base_url
             .strip_prefix("https://")
             .ok_or_else(|| anyhow::anyhow!(refused()))?;
         let (host, path) = rest.split_once('/').unwrap_or((rest, ""));
-        let host = host.to_ascii_lowercase();
-        anyhow::ensure!(
-            !host.is_empty()
-                && !host.contains([':', '@', '[', '*'])
-                && !rest.contains(['?', '#'])
-                && host.parse::<std::net::IpAddr>().is_err()
-                && host != "localhost"
-                && host.contains('.')
-                && host
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"-.".contains(&b)),
-            "{}",
-            refused()
-        );
+        anyhow::ensure!(!rest.contains(['?', '#']), "{}", refused());
+        let host = link_sandbox_route::net::https_host(host).with_context(refused)?;
         let parts: Vec<&str> = path.split('/').filter(|p| !p.is_empty()).collect();
         anyhow::ensure!(
             parts.iter().all(|p| {
@@ -89,6 +159,9 @@ impl At {
         Ok(At {
             host,
             root: root.iter().map(|p| format!("/{p}")).collect(),
+            account_url: None,
+            secret: None,
+            keyless: false,
         })
     }
 }
@@ -108,12 +181,18 @@ pub struct Hosted {
     #[serde(with = "link_secretive::bare")]
     #[duplicate]
     pub placeholder: link_secretive::Secret,
+    /// Which key it was made for: another the caller is granted since,
+    /// which may be another address's, is never added.
+    pub made_for: MadeFor,
     /// [`ModelKey::server_tools`].
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub server_tools: bool,
     /// [`ModelKey::at`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at: Option<At>,
+    pub at: Option<Box<At>>,
+    /// [`ModelKey::models`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Box<models::Models>>,
 }
 
 /// Which key a hosted route adds: the caller's model's or its
@@ -137,7 +216,8 @@ pub enum HostedKey {
 
 impl Hosted {
     /// The route for the agent's key `of` (named; `key` read only for its
-    /// placeholder), with its placeholder among `placeholders`.
+    /// placeholder and [`Hosted::made_for`]), with its placeholder among
+    /// `placeholders`.
     pub fn new(
         placeholders: &Placeholders,
         provider: &str,
@@ -145,19 +225,30 @@ impl Hosted {
         key: &link_secretive::Secret,
         server_tools: bool,
     ) -> Self {
+        let placeholder = placeholder(placeholders, key);
         Hosted {
             provider: provider.to_string(),
             key: of,
-            placeholder: placeholder(placeholders, key),
+            made_for: MadeFor::new(&placeholder, key),
+            placeholder,
             server_tools,
             at: None,
+            models: None,
+        }
+    }
+
+    /// It asked for `models` alone.
+    pub fn of(self, models: models::Models) -> Self {
+        Hosted {
+            models: Some(models.into()),
+            ..self
         }
     }
 
     /// It at an address of its own, `at`, not its provider's.
     pub fn at(self, at: At) -> Self {
         Hosted {
-            at: Some(at),
+            at: Some(at.into()),
             ..self
         }
     }
@@ -186,14 +277,24 @@ impl Hosted {
     }
 
     /// It as the bridge adds it, with `key`, the caller's when it's named:
-    /// an error unless the placeholder was made for that key.
+    /// an error unless the route was made for that key.
     pub fn with_key(&self, key: link_secretive::Secret) -> anyhow::Result<ModelKey> {
+        let what = match self.key {
+            HostedKey::Fallback => "the fallback model's key",
+            _ => "the model's key",
+        };
+        // A named secret's host is the store's to say, checked at each
+        // call, so another value of it is the same secret, set again.
+        if self.at.as_ref().is_none_or(|at| at.secret.is_none()) {
+            self.made_for.check(&self.placeholder, &key, what)?;
+        }
         let key = ModelKey {
             provider: self.provider.clone(),
             key,
             placeholder: self.placeholder.duplicate(),
             server_tools: self.server_tools,
             at: self.at.clone(),
+            models: self.models.clone(),
         };
         key.check_placeholder()?;
         Ok(key)
@@ -213,10 +314,12 @@ impl From<ModelKey> for Hosted {
     fn from(key: ModelKey) -> Self {
         Hosted {
             provider: key.provider,
+            made_for: MadeFor::new(&key.placeholder, &key.key),
             key: HostedKey::Handed(key.key),
             placeholder: key.placeholder,
             server_tools: key.server_tools,
             at: key.at,
+            models: key.models,
         }
     }
 }
@@ -265,11 +368,19 @@ pub struct ModelKey {
     /// The address of its own it's at, not its provider's: one host, its
     /// inference alone.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub at: Option<At>,
+    pub at: Option<Box<At>>,
+    /// The models it may be asked for. None for a key bound with no agent:
+    /// any of its provider's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub models: Option<Box<models::Models>>,
 }
 
 /// The hosted providers the model route adds keys for.
 pub const PROVIDERS: &[&str] = &["anthropic", "openai", "openrouter"];
+
+/// The beta Anthropic's OAuth tokens are part of, as its own client
+/// library sends it with each.
+const OAUTH_BETA: &str = "oauth-2025-04-20";
 
 /// The header a hosted model's key goes in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -288,6 +399,25 @@ impl KeyHeader {
             true => KeyHeader::ApiKey,
             false => KeyHeader::Bearer,
         }
+    }
+
+    /// The `anthropic-beta` a request with `provider`'s `key` needs, one
+    /// list with those `asked` for: an OAuth token is taken only with its
+    /// own among them.
+    pub fn betas(
+        provider: &str,
+        key: &link_secretive::Secret,
+        asked: Option<&str>,
+    ) -> Option<String> {
+        let is_oauth = provider == "anthropic"
+            && !key.is_empty()
+            && KeyHeader::of(provider, key) == KeyHeader::Bearer;
+        let asked = asked.unwrap_or_default().split(',').map(str::trim);
+        let mut betas: Vec<&str> = asked.filter(|beta| !beta.is_empty()).collect();
+        if is_oauth && !betas.contains(&OAUTH_BETA) {
+            betas.push(OAUTH_BETA);
+        }
+        (!betas.is_empty()).then(|| betas.join(","))
     }
 
     /// The header's name.
@@ -357,6 +487,7 @@ impl ModelKey {
             key,
             server_tools,
             at: None,
+            models: None,
         }
     }
 
@@ -445,11 +576,12 @@ mod tests {
             (at.host.as_str(), at.root.as_str()),
             ("gw.example", "/openai")
         );
+        let own = At::new("openai", "https://Gw.Example:8443/v1").unwrap();
+        assert_eq!(own.host, "gw.example:8443");
         let at = At::new("anthropic", "https://gw.example/anthropic").unwrap();
         assert_eq!(at.root, "/anthropic");
         for (provider, url) in [
             ("openai", "http://gw.example/v1"),
-            ("openai", "https://gw.example:8443/v1"),
             ("openai", "https://user@gw.example/v1"),
             ("openai", "https://192.0.2.1/v1"),
             ("openai", "https://[::1]/v1"),
@@ -561,14 +693,45 @@ mod tests {
             assert!(searches_by_nature(provider, model), "{provider} {model}");
         }
         for (provider, model) in [
-            ("openrouter", "openai/gpt-6.1-sol"),
-            ("openrouter", "anthropic/claude-opus-5.5"),
+            ("openrouter", "openai/gpt-6.2-sol"),
+            ("openrouter", "anthropic/claude-opus-5.6"),
             ("openrouter", "someone/perplexity"),
-            ("openai", "gpt-6.1-sol"),
+            ("openai", "gpt-6.2-sol"),
             ("openai", "perplexity/sonar"),
             ("anthropic", "claude-opus-5-search-preview"),
         ] {
             assert!(!searches_by_nature(provider, model), "{provider} {model}");
+        }
+    }
+
+    /// A route adds the key it was made for alone: another of the same
+    /// kind, as when the agent's model moved to another host, is refused
+    /// with what helps, at the provider's address and at one of its own.
+    #[test]
+    fn a_hosted_route_adds_the_key_it_was_made_for_alone() {
+        let made = Placeholders::new().unwrap();
+        for (key, another) in [
+            ("sk-made-up-one", "sk-made-up-two"),
+            ("ex_key_one", "ex_key_two"),
+        ] {
+            let (key, another): (link_secretive::Secret, link_secretive::Secret) =
+                (key.to_string().into(), another.to_string().into());
+            let hosted = Hosted::new(&made, "openai", HostedKey::Model, &key, false);
+            let at = At::new("openai", "https://old.gateway.example/v1").unwrap();
+            for route in [hosted.duplicate(), hosted.at(at)] {
+                assert_eq!(route.with_key(key.duplicate()).unwrap().key, key);
+                let refused = route.with_key(another.duplicate()).unwrap_err();
+                let said = format!("{refused:#}");
+                assert!(said.contains("start the agent again"), "{said}");
+                for value in [&key, &another] {
+                    assert!(!said.contains(value.expose()), "{said}");
+                    assert!(
+                        !serde_json::to_string(&route)
+                            .unwrap()
+                            .contains(value.expose())
+                    );
+                }
+            }
         }
     }
 }

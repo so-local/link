@@ -1,6 +1,6 @@
 # Module Contracts
 
-A module exposes a versioned interface. Each subject owns its wire
+**A module exposes a versioned interface that other programs call.** Each subject owns its wire
 shapes and client behavior, on the page of the crate that owns it.
 
 ## What a Contract Means for You

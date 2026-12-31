@@ -10,6 +10,9 @@ use std::collections::BTreeMap;
 pub mod check;
 pub mod checks;
 pub mod copies;
+pub mod left;
+#[cfg(target_os = "linux")]
+pub mod ordinary;
 mod parse;
 mod phases;
 mod render;

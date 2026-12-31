@@ -1,67 +1,97 @@
 //! A harness message thread and its completion.
 /// `link`, Link's own connection, with no account and no bot: `lnk agent
-/// chat`'s, from the agent's owner alone. Its threads are `link:<name>`.
+/// chat`'s, from the agent's owner alone. Its threads are its owner's
+/// chats, each named by its ID, `chat:<id>`.
 pub const LINK: &str = "link";
 
-/// The `link` thread a chat is on unless it names one.
-pub const LINK_MAIN: &str = "main";
+/// The owner's command line, as an answer names it: a machine with none
+/// answers them where they have a chat.
+pub const COMMAND_LINE: &str = "cli";
 
-/// The longest name of a `link` thread, after `link:`.
-const LINK_NAME_MAX: usize = 64;
+/// The kind of a chat's ID, `chat:<id>`: one conversation of the owner's
+/// with the agent, its id minted when it's created and never changed.
+pub const CHAT: &str = "chat";
 
-/// Thread `given` of the `link` connection: `link:<name>`, from its name
-/// or from the thread as `lnk agent chat list` prints it (`link:<name>`).
-/// A name is 1 to 64 letters, digits, `-`, `_` and `.`, starting with a
-/// letter or digit, and at most one `~` before another such: a copy of a
-/// thread kept beside it, named for the harness it came from
-/// (`main~hermes`).
-pub fn link_thread(given: &str) -> anyhow::Result<String> {
-    let name = given
-        .strip_prefix(LINK)
-        .and_then(|rest| rest.strip_prefix(':'))
-        .unwrap_or(given);
-    link_name(name)
+/// `acp`, the conversations an app starts over ACP (`lnk agent acp`), its
+/// owner's like a chat: a session the app names none for is `acp:<id>`.
+pub const ACP: &str = "acp";
+
+/// The kind of a message's ID, `message:<id>`: one thing said in a chat,
+/// its id minted when it's said and never changed.
+pub const MESSAGE: &str = "message";
+
+/// A new ID of `kind`, `<kind>:<id>`, its id drawn as every ID's is
+/// (`link_id::candidate`).
+fn minted(kind: &str) -> anyhow::Result<String> {
+    Ok(format!("{kind}:{}", link_id::candidate()?))
 }
 
-/// Thread `name` of the `link` connection, `name` its bare name alone.
-fn link_name(name: &str) -> anyhow::Result<String> {
-    let plain = |part: &str| {
-        part.starts_with(|c: char| c.is_ascii_alphanumeric())
-            && part
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
-    };
-    let (thread, copy) = name.split_once('~').unwrap_or((name, "a"));
+/// Whether `text` is an ID of `kind`, `<kind>:<id>`, its id one Link
+/// minted.
+fn is_of(kind: &str, text: &str) -> bool {
+    text.split_once(':')
+        .is_some_and(|(of, id)| of == kind && link_id::is_id(id))
+}
+
+/// A new chat's ID, `chat:<id>`.
+pub fn new_chat() -> anyhow::Result<String> {
+    minted(CHAT)
+}
+
+/// The ID of the chat that takes in something named elsewhere, from
+/// `digest`, that name's digest in hex: the same chat each time.
+pub fn chat_from(digest: &str) -> String {
+    let id: String = digest
+        .chars()
+        .take(link_id::limits().candidate_length)
+        .collect();
+    format!("{CHAT}:{id}")
+}
+
+/// Whether `thread` is a chat, `chat:<id>`: one of the `link`
+/// connection's threads.
+pub fn is_chat(thread: &str) -> bool {
+    is_of(CHAT, thread)
+}
+
+/// An error unless `thread` is a chat's ID, `chat:<id>`.
+pub fn check_chat(thread: &str) -> anyhow::Result<()> {
     anyhow::ensure!(
-        (1..=LINK_NAME_MAX).contains(&name.len()) && plain(thread) && plain(copy),
-        "{:?} isn't a thread's name: 1 to {LINK_NAME_MAX} letters, digits, -, _ and ., starting \
-         with a letter or digit",
-        link_format::clean(name)
+        is_chat(thread),
+        "{:?} isn't a chat's ID, {CHAT}:<id>",
+        link_format::clean(thread)
     );
-    Ok(format!("{LINK}:{name}"))
+    Ok(())
 }
 
-/// Whether `thread` is one of the `link` connection's.
-pub fn is_link_thread(thread: &str) -> bool {
+/// The connection `thread` is on: [`LINK`] for a chat, else what comes
+/// before its first `:` (`telegram` of `telegram:42`); none for a thread
+/// that names no connection.
+pub fn connection_of(thread: &str) -> Option<&str> {
+    match is_chat(thread) {
+        true => Some(LINK),
+        false => thread.split_once(':').map(|(connection, _)| connection),
+    }
+}
+
+/// A new message's ID, `message:<id>`.
+pub fn new_message() -> anyhow::Result<String> {
+    minted(MESSAGE)
+}
+
+/// Whether `id` is a message's ID, `message:<id>`.
+pub fn is_message(id: &str) -> bool {
+    is_of(MESSAGE, id)
+}
+
+/// Whether `thread` is one of its owner's own, a chat (`chat:<id>`) or an
+/// app's (`acp:<id>`), never a contact's chat (`telegram:42`) or another
+/// agent's conversation (`task-<id>`), whose answer goes back where it
+/// came from.
+pub fn is_owners_thread(thread: &str) -> bool {
     thread
         .split_once(':')
-        .is_some_and(|(connection, _)| connection == LINK)
-}
-
-/// An error unless `thread` is a `link` thread, `link:<name>`, its name
-/// as [`link_thread`] takes it.
-pub fn check_link_thread(thread: &str) -> anyhow::Result<()> {
-    use anyhow::Context;
-    let name = thread
-        .strip_prefix(LINK)
-        .and_then(|rest| rest.strip_prefix(':'))
-        .with_context(|| {
-            format!(
-                "{:?} isn't a thread of {LINK}'s",
-                link_format::clean(thread)
-            )
-        })?;
-    link_name(name).map(drop)
+        .is_some_and(|(kind, _)| kind == CHAT || kind == ACP)
 }
 
 /// An answer as it's being written, each part the whole so far: the
@@ -89,6 +119,10 @@ pub enum Asked {
     /// It joined a turn already running, whose answer, on the message
     /// that started it, answers it too ([`crate::acp::Said::steered`]).
     Steered,
+    /// Its answer, whole: one that read another message of its chat too,
+    /// which is shown it already as that one's
+    /// ([`crate::acp::Said::along`]). For a sender its chat isn't.
+    Along(String),
 }
 
 #[cfg(test)]
@@ -96,18 +130,22 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_thread_is_named_bare_or_as_a_chat_list_prints_it() {
-        assert_eq!(link_thread("work").unwrap(), "link:work");
-        assert_eq!(link_thread("link:work").unwrap(), "link:work");
-        assert_eq!(link_thread("link:main~hermes").unwrap(), "link:main~hermes");
-    }
-
-    #[test]
-    fn a_thread_names_its_connection_once() {
-        for bad in ["link:", "link:link:work", "slack:work", "link:-work"] {
-            assert!(link_thread(bad).is_err(), "{bad}");
+    fn a_chat_and_a_message_are_named_by_minted_ids() {
+        let chat = new_chat().unwrap();
+        assert!(is_chat(&chat) && check_chat(&chat).is_ok(), "{chat}");
+        assert_ne!(chat, new_chat().unwrap());
+        let message = new_message().unwrap();
+        assert!(is_message(&message) && !is_chat(&message), "{message}");
+        for bad in [
+            "chat:",
+            "link:main",
+            "chat:main",
+            "chat:K7M2P9Q4R8S3",
+            "chat:k7m2p9q4r8s",
+            "telegram:42",
+            "message:k7m2p9q4r8s3",
+        ] {
+            assert!(check_chat(bad).is_err(), "{bad}");
         }
-        assert!(check_link_thread("link:link:work").is_err());
-        assert!(check_link_thread("link:work").is_ok());
     }
 }

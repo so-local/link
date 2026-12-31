@@ -12,6 +12,7 @@ use link_agent_identity::access::Chat;
 use serde::{Deserialize, Serialize};
 
 use crate::settings::{self, Settings};
+use link_agent::losses::Changing;
 
 /// A chat the agent is shared with, as `lnk agent shares --json` lists it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -78,6 +79,7 @@ fn own_text(agent: &str) -> anyhow::Result<Option<String>> {
         link_files::fs::Trust {
             owners: &[uid],
             deny_mode: 0o022,
+            group: None,
             ancestors: false,
             no_link: true,
         },
@@ -169,6 +171,7 @@ pub fn add(
         link_format::clean(shared_chat.as_str())
     );
     let (on, chat) = (shared_chat.connection(), shared_chat.id());
+    let _held = Changing::of(&settings.name)?;
     let read = own_text(&settings.name)?;
     let mut chats = chats_of(read.as_deref())?;
     if !chats.contains(&shared_chat) {
@@ -191,7 +194,12 @@ pub fn add(
 /// Takes the chat of `connection` named `chat`, by its id or its name, out
 /// of agent `settings`'s `[access] message`: the share it was, or none
 /// when it wasn't shared.
-pub fn remove(settings: &Settings, connection: &str, chat: &str) -> anyhow::Result<Option<Share>> {
+pub fn remove(
+    settings: &mut Settings,
+    connection: &str,
+    chat: &str,
+) -> anyhow::Result<Option<Share>> {
+    let mut changing = Changing::of(&settings.name)?;
     let read = own_text(&settings.name)?;
     let shares = listed(&settings.name, read.as_deref())?;
     let wanted = chat.trim_start_matches('#');
@@ -209,6 +217,7 @@ pub fn remove(settings: &Settings, connection: &str, chat: &str) -> anyhow::Resu
         .into_iter()
         .filter(|c| *c != gone)
         .collect();
+    changing.takes(settings)?;
     checked(settings, || {
         write(
             &settings.name,
@@ -217,6 +226,7 @@ pub fn remove(settings: &Settings, connection: &str, chat: &str) -> anyhow::Resu
             &names(&settings.name),
         )
     })?;
+    changing.saved(settings);
     Ok(Some(share))
 }
 
@@ -238,7 +248,7 @@ fn checked(settings: &Settings, change: impl FnOnce() -> anyhow::Result<()>) -> 
             match bytes {
                 Some(bytes) => link_files::write_private(path, bytes)?,
                 None => {
-                    let _ = std::fs::remove_file(path);
+                    link_format::aside_unless_missing(path, std::fs::remove_file(path));
                 }
             }
         }

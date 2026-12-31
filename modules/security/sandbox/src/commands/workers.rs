@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 
 use anyhow::ensure;
-use link_format::WithinExt;
+use link_format::{Note, Out, Report, WithinExt, cmd, sentence};
 use link_sandbox::cli::SandboxWorkersArgs as Workers;
 use link_sandbox_contract::box_workers::{self, Settings};
 
-pub(crate) fn workers(given: Workers) -> anyhow::Result<()> {
+pub(crate) fn workers(out: &mut Out, given: Workers) -> anyhow::Result<()> {
     if given.reap {
         return link_sandbox_confine::linux::workers::reap();
     }
@@ -24,11 +24,55 @@ pub(crate) fn workers(given: Workers) -> anyhow::Result<()> {
         link_machine::machine::kind()?.is_box(),
         "only a made box installs worker identities"
     );
+    if let Some(slots) = given.packed {
+        // A packed box's sandboxes run as its slots' own users, which a
+        // service on the box makes: no controller, and no launcher of its own.
+        // SAFETY: geteuid has no failure.
+        ensure!(
+            unsafe { libc::geteuid() } == 0,
+            "marking a box packed requires root"
+        );
+        box_workers::check_slots(&slots).map_err(link_format::refused)?;
+        return write_settings(
+            box_workers::settings_path(),
+            &link_files::saved::print_json(&Settings::Packed { slots })?,
+        );
+    }
     if given.install {
+        // Root's launcher of a newer release stays, and installs itself.
+        if let Some(copy) = link_core::release::newer_copy(box_workers::program()) {
+            let status = link_secretive::process::command(&copy)
+                .args(["workers", "--install"])
+                .status()
+                .within(format!("running {}", copy.display()))?;
+            ensure!(
+                status.success(),
+                "{} workers --install failed ({status})",
+                copy.display()
+            );
+            return Ok(());
+        }
+        let installing = box_workers::to_install()?;
+        if let Some(why) = &installing.unread {
+            out.block(Report::warning(sentence!(
+                "The record of who launches work couldn't be read, so it's written anew: {}.",
+                link_format::clean(why)
+            )));
+        }
+        if installing.another_keeps {
+            let uid = installing.controller.uid;
+            let name = link_machine::machine::user_name_of(uid).unwrap_or(uid.to_string());
+            out.block(Note(sentence!(
+                "The box stays {}'s, who alone launches work. To change that: {}, then {}.",
+                link_format::clean(&name),
+                cmd!("lnk sandbox workers --uninstall"),
+                cmd!("lnk sandbox workers --install")
+            )));
+        }
         let settings = Settings::Ordinary {
-            controller: box_workers::current()?,
+            controller: installing.controller,
         };
-        let exe = std::env::current_exe()?;
+        let exe = link_secretive::process::program()?;
         // This first install precedes the closefrom rule. Its only input is stdin.
         let mut command = if unsafe { libc::geteuid() } == 0 {
             link_secretive::process::command(exe)
@@ -91,6 +135,7 @@ pub(crate) fn workers(given: Workers) -> anyhow::Result<()> {
             link_files::fs::Trust {
                 owners: &[0],
                 deny_mode: 0o022,
+                group: None,
                 ancestors: true,
                 no_link: true,
             },
@@ -106,7 +151,7 @@ pub(crate) fn workers(given: Workers) -> anyhow::Result<()> {
         .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
         .open(&temporary)?;
     std::io::copy(
-        &mut std::fs::File::open(std::env::current_exe()?)?,
+        &mut std::fs::File::open(link_secretive::process::program()?)?,
         &mut installed,
     )?;
     installed.set_permissions(std::fs::Permissions::from_mode(0o755))?;
@@ -114,29 +159,24 @@ pub(crate) fn workers(given: Workers) -> anyhow::Result<()> {
     drop(installed);
     std::fs::rename(&temporary, program)?;
     std::fs::File::open(program.parent().within("worker program folder")?)?.sync_all()?;
-    link_files::write_private(
+    write_settings(
         box_workers::settings_path(),
         &link_files::saved::print_json(&settings)?,
     )?;
-    std::fs::set_permissions(
-        box_workers::settings_path(),
-        std::fs::Permissions::from_mode(0o644),
-    )?;
-    // This changes descriptor handling only. It grants no additional sudo access.
+    // The program just installed keeps what each box user's sessions reach
+    // in a folder of theirs, which a user added by an older one lacks.
+    let places = link_sandbox_contract::box_users::Places::here();
+    for name in link_sandbox_contract::box_users::names(&places)? {
+        if let Err(err) = link_sandbox_contract::box_users::make_wire(&places, &name) {
+            link_format::aside_failed(&format!("make {name}'s log folder"), &err);
+        }
+    }
+    // This changes descriptor and environment handling only. It grants
+    // no additional sudo access.
     let sudoers = Path::new(SUDOERS);
-    link_files::write_private(
-        sudoers,
-        format!(
-            "Defaults!{} closefrom_override,!secure_path\n",
-            box_workers::program().display()
-        )
-        .as_bytes(),
-    )?;
+    link_files::write_private(sudoers, sudoers_rule(box_workers::program()).as_bytes())?;
     std::fs::set_permissions(sudoers, std::fs::Permissions::from_mode(0o440))?;
-    let unit = format!(
-        "[Unit]\nDescription=Remove interrupted Link worker identities\nAfter=local-fs.target\nBefore=multi-user.target\n\n[Service]\nType=oneshot\nExecStart={} sandbox workers --reap\n\n[Install]\nWantedBy=multi-user.target\n",
-        box_workers::program().display()
-    );
+    let unit = reap_unit(box_workers::program());
     link_files::write_private(Path::new(REAP_UNIT), unit.as_bytes())?;
     let status = link_secretive::process::command("/usr/bin/systemctl")
         .args(["enable", REAP_SERVICE])
@@ -147,6 +187,57 @@ pub(crate) fn workers(given: Workers) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Writes the worker settings at `path`, where every worker reads them:
+/// its folder 0755 and the file 0644 whatever umask this was started
+/// with. The file is staged beside it with its mode set before its
+/// contents, then renamed into place, so it never shows at `path` with
+/// another mode or half written.
+fn write_settings(path: &Path, contents: &[u8]) -> anyhow::Result<()> {
+    let folder = path.parent().within("worker settings folder")?;
+    std::fs::create_dir_all(folder)?;
+    std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755))?;
+    let staged = path.with_extension(format!("install-{}", link_files::random_token()?));
+    let written = (|| -> std::io::Result<()> {
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+            .open(&staged)?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        std::fs::rename(&staged, path)?;
+        std::fs::File::open(folder)?.sync_all()
+    })();
+    match written {
+        Ok(()) => Ok(()),
+        Err(err) => match std::fs::remove_file(&staged) {
+            Err(also) if also.kind() != std::io::ErrorKind::NotFound => Err(anyhow::anyhow!(
+                "writing the worker settings {}: {err}; and removing its staged file {} \
+                 failed: {also}",
+                path.display(),
+                staged.display()
+            )),
+            _ => Err(anyhow::Error::new(err)
+                .context(format!("writing the worker settings {}", path.display()))),
+        },
+    }
+}
+
+/// The words after the worker program that reap interrupted workers at
+/// boot: the program takes its own commands, with no `sandbox` before them.
+pub(crate) const REAP: [&str; 2] = ["workers", "--reap"];
+
+/// The boot service that reaps interrupted workers with `program`.
+pub(crate) fn reap_unit(program: &Path) -> String {
+    format!(
+        "[Unit]\nDescription=Remove interrupted Link worker identities\nAfter=local-fs.target\nBefore=multi-user.target\n\n[Service]\nType=oneshot\nExecStart={} {}\n\n[Install]\nWantedBy=multi-user.target\n",
+        program.display(),
+        REAP.join(" ")
+    )
+}
+
 /// The boot service that reaps interrupted workers.
 const REAP_SERVICE: &str = "lnk-workers-reap.service";
 
@@ -155,6 +246,20 @@ const REAP_UNIT: &str = "/etc/systemd/system/lnk-workers-reap.service";
 
 /// The sudoers rule the launcher's descriptors need.
 const SUDOERS: &str = "/etc/sudoers.d/lnk-worker-descriptors";
+
+/// The sudoers rule for the launcher at `program`: the descriptors it's
+/// handed kept open, its own `PATH` kept, and Java's startup options
+/// ([`link_sandbox_proxy::client::JVM_OPTIONS`]) kept with the rest of
+/// the environment it's given, which sudo otherwise deletes even with
+/// `-E`: they point a worker's Java at its sandbox's proxy, and the
+/// launcher, which runs no Java, ends as the worker before anything runs.
+fn sudoers_rule(program: &Path) -> String {
+    format!(
+        "Defaults!{} closefrom_override,!secure_path,env_delete-={}\n",
+        program.display(),
+        link_sandbox_proxy::client::JVM_OPTIONS
+    )
+}
 
 /// `--uninstall`: root removes the launcher (`--deconfigure`), with sudo
 /// as `--install` asks it. Nothing installed is nothing to do.
@@ -167,7 +272,7 @@ fn uninstall() -> anyhow::Result<()> {
     if !installed {
         return Ok(());
     }
-    let exe = std::env::current_exe()?;
+    let exe = link_secretive::process::program()?;
     let mut command = if unsafe { libc::geteuid() } == 0 {
         link_secretive::process::command(exe)
     } else {
@@ -233,5 +338,38 @@ fn remove(path: &Path) -> anyhow::Result<()> {
             Err(err).within(format!("removing {}", path.display()))
         }
         _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::fs::PermissionsExt;
+
+    /// The worker settings are every worker's to read: the folder 0755 and
+    /// the file 0644, written whole with no staged file left beside it.
+    #[test]
+    fn worker_settings_are_readable_by_every_worker_from_creation() {
+        let root = link_test_kit::TempDir::new("worker-settings");
+        let path = root.join("lnk/workers.json");
+        super::write_settings(&path, b"{}").unwrap();
+        let mode = |p: &std::path::Path| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&path), 0o644);
+        assert_eq!(mode(path.parent().unwrap()), 0o755);
+        assert_eq!(std::fs::read(&path).unwrap(), b"{}");
+        let names: Vec<_> = std::fs::read_dir(path.parent().unwrap()).unwrap().collect();
+        assert_eq!(names.len(), 1);
+    }
+
+    /// sudo deletes `JAVA_TOOL_OPTIONS` even with `-E`, so a box's worker
+    /// would run Gradle with no proxy and no network: the launcher's rule
+    /// keeps it, beside the descriptors and `PATH` it keeps.
+    #[test]
+    fn the_launchers_sudo_rule_keeps_javas_proxy_options() {
+        let rule = super::sudoers_rule(std::path::Path::new("/usr/local/lib/lnk/lnk-sandbox"));
+        assert_eq!(
+            rule,
+            "Defaults!/usr/local/lib/lnk/lnk-sandbox closefrom_override,!secure_path,\
+             env_delete-=JAVA_TOOL_OPTIONS\n"
+        );
     }
 }

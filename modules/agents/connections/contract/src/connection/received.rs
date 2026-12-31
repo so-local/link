@@ -25,7 +25,8 @@ impl Received {
             })?;
             anyhow::ensure!(
                 self.taken < cap,
-                "a teammate has sent {cap} messages today, as many as it takes: not taken"
+                "a teammate has sent {cap} messages today, as many as it takes \
+                 ([tool.scheduler] per_day): not taken"
             );
             self.taken += 1;
         } else {

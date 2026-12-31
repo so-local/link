@@ -6,10 +6,10 @@ Link Approvals checks the binding between an owner response and one reviewed eff
 
 An authorization request requires one confirmation, a source-owned operation reference and a complete review whose digest matches the operation. The review describes capability, targets, lifetime and exact technical scope. The source derives these facts from its actual operation. Requester intent and untrusted tool hints cannot certify a narrower capability. Reply-only questions never enter permission states.
 
-## Single-Use Claims
+## One Yes, One Call
 
-The engine serializes eligibility checks and claim consumption. Eligibility requires an authorized, unclaimed decision before its deadline, the exact operation binding and fresh source evidence for authority, generation and controls. A pure eligibility result alone is no execution permit. Run grants, configuration changes and held operations are distinct scopes, each applied once through its source.
+The rules say what an answer allows, and nothing runs here. The program that asked makes the call on a yes it reads, once at most, as [Question Files](../../../../../interactions/docs/more/libraries/interactions/questions.md#making-the-call) describes.
 
-## Qualifications and Outcomes
+## Qualifications
 
-A positive confirmation with additional user text cannot automatically release the frozen operation. It requires clarification or a narrower fresh review. Denial, dismissal, expiry and revocation leave the gate closed. A source reports applied, failed or unknown only against its matching claim. Losing the outcome cannot authorize another claim or replay an uncertain external effect.
+A positive confirmation with additional user text cannot release the frozen operation. The question stays open for a plain yes or a no, and a narrower call needs a review of its own. Denial, dismissal and expiry leave the gate closed.

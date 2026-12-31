@@ -11,12 +11,26 @@ use std::{
     ffi::OsStr,
     path::{Path, PathBuf},
     process::Command,
+    time::Duration,
 };
 
 use anyhow::{Context, bail};
 
-use link_format::{Note, Report, aside, cmd, sentence};
+use link_format::{Reported, aside};
 
+mod absent;
+mod folders;
+use absent::{named, no_systemctl, no_user_systemd, unless_no_systemd};
+pub use folders::forget_folders;
+mod launchd;
+use launchd::unload;
+use logout::Lingering;
+mod tree;
+pub use tree::Tree;
+pub(crate) use tree::processes;
+mod given;
+pub(crate) use given::{given_around, handed_on};
+pub use given::{kept, places, setenv_args};
 mod render;
 pub use render::{handed_env, plist, unit, unit_once};
 pub(crate) use render::{plist_for, unit_for};
@@ -26,10 +40,13 @@ pub use states::{Status, running, running_each, status, status_each, uptime};
 mod detached;
 #[cfg(all(test, target_os = "linux"))]
 mod detached_tests;
+mod logout;
 #[cfg(all(test, target_os = "linux"))]
 mod native_tests;
 #[cfg(all(test, target_os = "linux"))]
 mod query_tests;
+#[cfg(all(test, target_os = "linux"))]
+mod stopping_tests;
 
 /// What a service runs.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
@@ -45,29 +62,6 @@ pub struct Job {
 /// started: not with `LNK_SERVICES=off`, which tests set. A service's
 /// name doesn't depend on `HOME`, so a test's agent would stop or
 /// replace yours.
-/// `systemd-run`'s `--setenv` for each variable of this process a unit of
-/// Link's started with it is handed: `HOME`, `PATH`, `LANG`,
-/// `XDG_CONFIG_HOME` and Link's own (`LNK_*`), but for one naming a
-/// secret (a token, key, password). By name only, so systemd-run takes
-/// each value from its own environment and none is on its command line
-/// for `ps` to show.
-pub fn setenv_args() -> Vec<String> {
-    std::env::vars_os()
-        .filter_map(|(key, _)| key.into_string().ok())
-        .filter(|key| handed_on(key))
-        .map(|key| format!("--setenv={key}"))
-        .collect()
-}
-
-/// Whether variable `key` is handed to a unit ([`setenv_args`]).
-fn handed_on(key: &str) -> bool {
-    let secret = ["TOKEN", "SECRET", "KEY", "PASS"]
-        .iter()
-        .any(|word| key.contains(word));
-    matches!(key, "HOME" | "PATH" | "LANG" | "XDG_CONFIG_HOME")
-        || (key.starts_with("LNK_") && !secret)
-}
-
 pub fn managed() -> bool {
     std::env::var("LNK_SERVICES").map_or(true, |v| v != "off" && v != "0")
 }
@@ -115,7 +109,7 @@ fn start_systemd(services: &[(&str, &str, &Job)]) -> anyhow::Result<()> {
     match register(&files, &units) {
         Ok(()) => {
             for unit in &units {
-                forget_detached(unit);
+                forget_detached(unit, true).reported("stop the detached service");
             }
             Ok(())
         }
@@ -163,7 +157,8 @@ pub fn forget_at_boot(unit_name: &str) -> anyhow::Result<()> {
     if !file.exists() {
         return Ok(());
     }
-    let _ = systemctl(&["disable", "--no-reload", unit_name]);
+    unless_no_systemd(systemctl(&["disable", "--no-reload", unit_name]))
+        .reported("disable the service");
     remove(&file)
 }
 
@@ -192,18 +187,16 @@ fn start_detached(services: &[(&str, &str, &Job)]) -> anyhow::Result<()> {
 }
 
 /// Ends the detached process `unit_name` had, `wait`ing for it to end or
-/// not, and keeps nothing of it. Nothing where it had none.
-fn forget_detached_with(unit_name: &str, wait: bool) {
+/// not, and keeps nothing of it. Nothing where it had none; an error
+/// where it may still run.
+fn forget_detached(unit_name: &str, wait: bool) -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
-    if detached::has(unit_name) {
-        let _ = detached::stop(unit_name, wait, true);
+    if managed() {
+        detached::stop(unit_name, wait, true)?;
     }
     #[cfg(not(target_os = "linux"))]
     let _ = (unit_name, wait);
-}
-
-fn forget_detached(unit_name: &str) {
-    forget_detached_with(unit_name, true);
+    Ok(())
 }
 
 /// Whether `unit_name` is a detached process ([`start_detached`]).
@@ -224,7 +217,7 @@ fn detached_is(unit_name: &str) -> bool {
 )]
 fn start_launchd(label: &str, job: &Job) -> anyhow::Result<()> {
     let path = plist_path_of(label);
-    unload(label);
+    unload(label)?;
     write_file(&path, &plist(label, job))?;
     if !managed() {
         return Ok(());
@@ -236,8 +229,8 @@ fn start_launchd(label: &str, job: &Job) -> anyhow::Result<()> {
     // moment ("5: Input/output error"): once more after a pause.
     launchctl(&["bootstrap", &domain(), &path])
         .or_else(|_| {
-            unload(label);
-            std::thread::sleep(std::time::Duration::from_secs(2));
+            unload(label)?;
+            std::thread::sleep(Duration::from_secs(2));
             launchctl(&["bootstrap", &domain(), &path])
         })
         .context("starting the service with launchd")
@@ -246,9 +239,10 @@ fn start_launchd(label: &str, job: &Job) -> anyhow::Result<()> {
 /// systemd stops a user's services when their last session ends, unless
 /// lingering is on for the user: on a server reached over SSH, `what`
 /// would stop at logout. Turns it on (systemd lets users do that for
-/// themselves on most systems), else says how. Nothing on macOS. Asked
-/// and said once a process ([`first_time`]): a command starting a team's
-/// members says it once, not once a member.
+/// themselves on most systems), and says what a logout does to `what`
+/// here ([`logout::of`]). Nothing on macOS. Asked and said once a process
+/// ([`first_time`]): a command starting a team's members says it once,
+/// not once a member.
 pub fn keep_after_logout(what: &str) {
     #[cfg(target_os = "linux")]
     if !matches!(crate::guest::selected(), Ok(None)) {
@@ -257,36 +251,56 @@ pub fn keep_after_logout(what: &str) {
     if cfg!(target_os = "macos") || !managed() || !first_time(&LINGER_ASKED) {
         return;
     }
+    let lingering = match Path::new(logout::SYSTEMD_RUNS).exists() {
+        true => linger(),
+        false => Lingering::NoSystemd,
+    };
+    if let Some(logout) = logout::of(&logout::kernel(), lingering) {
+        aside(logout::said(what, logout));
+    }
+}
+
+/// Turns lingering on for this user, where it isn't.
+fn linger() -> Lingering {
     let uid = uid();
-    let linger = |uid: &str| {
+    let on = || {
         link_secretive::process::command("loginctl")
-            .args(["show-user", uid, "--property=Linger", "--value"])
-            .stderr(std::process::Stdio::null())
+            .args(["show-user", &uid, "--property=Linger", "--value"])
             .output()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim() == "yes")
     };
-    match linger(&uid) {
-        Err(_) | Ok(true) => return, // no logind to ask, or already on
+    match on() {
+        Err(why) => {
+            // No logind to ask.
+            link_format::daemon::debug!("couldn't ask loginctl about lingering: {why}");
+            return Lingering::Unknown;
+        }
+        Ok(true) => return Lingering::AlreadyOn,
         Ok(false) => {}
     }
     let enabled = link_secretive::process::command("loginctl")
         .arg("enable-linger")
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success());
-    if enabled && linger(&uid).unwrap_or(false) {
-        aside(Note(sentence!(
-            "{} keeps running when you log out (lingering is on for your user).",
-            what
-        )));
-    } else {
-        let user = std::env::var("USER").unwrap_or_else(|_| uid.clone());
-        aside(Report::warning(sentence!(
-            "{} stops when you log out of this machine; {} keeps it running.",
-            what,
-            cmd!("sudo loginctl enable-linger {}", user)
-        )));
+        .output();
+    let refused = match &enabled {
+        Ok(output) if output.status.success() => None,
+        Ok(output) => Some(String::from_utf8_lossy(&output.stderr).trim().to_owned()),
+        Err(why) => Some(why.to_string()),
+    };
+    if let Some(said) = refused.as_deref().filter(|said| !said.is_empty()) {
+        // Said to the person as what it means, once.
+        link_format::daemon::debug!("loginctl enable-linger: {}", bounded(said));
     }
+    match refused.is_none() && on().unwrap_or(false) {
+        true => Lingering::TurnedOn,
+        false => Lingering::Refused {
+            user: std::env::var("USER").unwrap_or(uid),
+        },
+    }
+}
+
+/// The last bytes of what a program said, for an error that carries it.
+fn bounded(said: &str) -> String {
+    String::from_utf8_lossy(link_format::said_tail(said.as_bytes())).into_owned()
 }
 
 /// Whether [`keep_after_logout`] has asked about lingering in this process.
@@ -376,25 +390,28 @@ pub fn stop_from_within(file: &Path) {
     match crate::guest::selected() {
         Ok(Some(driver)) => {
             if managed() {
-                let _ = crate::guest::stop(&driver, name, false);
+                crate::guest::stop(&driver, name, false).reported("stop the service");
             }
-            let _ = remove(file);
+            remove(file).reported("remove the service file");
             return;
         }
         Err(_) => return,
         Ok(None) => {}
     }
     if cfg!(target_os = "macos") {
-        let _ = remove(file);
-        let _ = launchctl(&["bootout", &target_of(name.trim_end_matches(".plist"))]);
+        remove(file).reported("remove the service file");
+        launchctl(&["bootout", &target_of(name.trim_end_matches(".plist"))])
+            .reported("stop the service with launchd");
     } else {
-        let _ = systemctl(&["disable", "--no-reload", name]);
-        let _ = remove(file);
+        unless_no_systemd(systemctl(&["disable", "--no-reload", name]))
+            .reported("disable the service with systemd");
+        remove(file).reported("remove the service file");
         if detached_is(name) {
-            forget_detached_with(name, false);
+            forget_detached(name, false).reported("stop the detached service");
             return;
         }
-        let _ = systemctl(&["stop", "--no-block", name]);
+        unless_no_systemd(systemctl(&["stop", "--no-block", name]))
+            .reported("stop the service with systemd");
     }
 }
 
@@ -406,7 +423,8 @@ pub fn reload() {
         return;
     }
     if !cfg!(target_os = "macos") {
-        let _ = systemctl(&["daemon-reload"]);
+        unless_no_systemd(systemctl(&["daemon-reload"]))
+            .reported("have systemd read its units again");
     }
 }
 
@@ -424,7 +442,10 @@ pub fn forget(unit_names: &[&str]) {
     if !cfg!(target_os = "macos") {
         // One at a time: a unit systemd doesn't know refuses the call.
         for unit in unit_names {
-            let _ = systemctl(&["reset-failed", unit]);
+            // A unit systemd never failed refuses the call.
+            if let Err(why) = systemctl(&["reset-failed", unit]) {
+                link_format::daemon::debug!("systemd had no failed {unit} to forget: {why:#}");
+            }
         }
     }
 }
@@ -440,12 +461,61 @@ pub fn stop_before_start(label: &str, unit_name: &str) -> anyhow::Result<()> {
         return remove(&unit_path_of(unit_name));
     }
     if cfg!(target_os = "macos") {
-        unload(label);
+        unload(label)?;
         remove(&plist_path_of(label))
     } else {
-        let _ = systemctl(&["disable", "--no-reload", "--now", unit_name]);
-        forget_detached(unit_name);
+        forget_detached(unit_name, true)?;
+        disable(unit_name)?;
         remove(&unit_path_of(unit_name))
+    }
+}
+
+/// Has systemd stop `unit_name` and start it no more. A refusal says only
+/// that systemd doesn't have it as a start leaves it (never enabled, its
+/// file gone), so what counts is whether it still runs.
+fn disable(unit_name: &str) -> anyhow::Result<()> {
+    let Err(refused) = systemctl(&["disable", "--no-reload", "--now", unit_name]) else {
+        return Ok(());
+    };
+    link_format::daemon::debug!("systemd didn't disable {unit_name}: {refused:#}");
+    // With no systemctl there's no systemd to run it.
+    if no_systemctl(&refused) {
+        return Ok(());
+    }
+    // Disabling one whose file is gone is refused before it's stopped. One
+    // that won't end when asked is killed, as systemd does itself to one
+    // past its time to stop, then stopped so nothing starts it again.
+    let stopped = |state: &Option<String>| {
+        matches!(state.as_deref(), Some("inactive" | "failed" | "unknown"))
+    };
+    let mut state = None;
+    for tries in [
+        &[&["stop", unit_name][..]][..],
+        &[
+            &["kill", "--signal=SIGKILL", unit_name],
+            &["stop", unit_name],
+        ],
+    ] {
+        for args in tries {
+            if let Err(why) = systemctl(args) {
+                link_format::daemon::debug!("systemd didn't {} {unit_name}: {why:#}", args[0]);
+            }
+        }
+        state = states::stands(unit_name);
+        if state.is_none() || stopped(&state) {
+            break;
+        }
+    }
+    match state.as_deref() {
+        Some(_) if stopped(&state) => Ok(()),
+        Some(_) => Err(refused.context(format!(
+            "{unit_name} still runs: stop it with systemctl --user stop {unit_name}"
+        ))),
+        None if listens(&runtime_dir()) => {
+            Err(refused.context(format!("systemd didn't say whether {unit_name} still runs")))
+        }
+        // No systemd of this user's runs, so nothing of it does.
+        None => Ok(()),
     }
 }
 
@@ -456,7 +526,7 @@ pub fn unload_other(service: &str) {
     match crate::guest::selected() {
         Ok(Some(driver)) => {
             if managed() {
-                let _ = crate::guest::pause(&driver, service);
+                crate::guest::pause(&driver, service).reported("pause the service");
             }
             return;
         }
@@ -464,12 +534,14 @@ pub fn unload_other(service: &str) {
         Ok(None) => {}
     }
     if cfg!(target_os = "macos") {
-        let _ = launchctl(&["bootout", &format!("{}/{service}", domain())]);
+        launchctl(&["bootout", &format!("{}/{service}", domain())])
+            .reported("stop the service with launchd");
     } else if detached_is(service) {
         #[cfg(target_os = "linux")]
-        let _ = detached::stop(service, true, false);
+        detached::stop(service, true, false).reported("stop the detached service");
     } else {
-        let _ = systemctl(&["disable", "--now", service]);
+        unless_no_systemd(systemctl(&["disable", "--now", service]))
+            .reported("stop the service with systemd");
     }
 }
 
@@ -482,7 +554,7 @@ pub fn load_other(path: &Path) {
             if managed()
                 && let Some(unit) = path.file_name().and_then(|n| n.to_str())
             {
-                let _ = crate::guest::resume(&driver, unit);
+                crate::guest::resume(&driver, unit).reported("resume the service");
             }
             return;
         }
@@ -490,13 +562,15 @@ pub fn load_other(path: &Path) {
         Ok(None) => {}
     }
     if cfg!(target_os = "macos") {
-        let _ = launchctl(&["bootstrap", &domain(), &path.display().to_string()]);
+        launchctl(&["bootstrap", &domain(), &path.display().to_string()])
+            .reported("start the service with launchd");
     } else if let Some(unit) = path.file_name().and_then(|n| n.to_str()) {
         if detached_is(unit) {
             #[cfg(target_os = "linux")]
-            let _ = detached::resume(unit);
+            detached::resume(unit).reported("resume the detached service");
         } else {
-            let _ = systemctl(&["enable", "--now", unit]);
+            unless_no_systemd(systemctl(&["enable", "--now", unit]))
+                .reported("start the service with systemd");
         }
     }
 }
@@ -515,7 +589,7 @@ pub fn pause(label: &str, unit_name: &str) -> anyhow::Result<()> {
     }
     match cfg!(target_os = "macos") {
         true => {
-            unload(label);
+            unload(label)?;
             Ok(())
         }
         false if detached_is(unit_name) => {
@@ -524,7 +598,12 @@ pub fn pause(label: &str, unit_name: &str) -> anyhow::Result<()> {
             #[cfg(not(target_os = "linux"))]
             Ok(())
         }
-        false => systemctl(&["stop", unit_name]),
+        // Where there's no systemd, none of its units run.
+        false => match systemctl(&["stop", unit_name]) {
+            // Never ran detached, and no systemd here to have run it.
+            Err(err) if no_systemctl(&err) => Ok(()),
+            stopped => stopped,
+        },
     }
 }
 
@@ -555,27 +634,13 @@ pub fn resume(label: &str, unit_name: &str) -> anyhow::Result<()> {
     }
 }
 
-/// Unloads the job, waiting (up to 10 s) until launchd has let it go:
-/// `bootout` returns before the job is gone.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "launchd says nothing when an unload is done: its state is polled"
-)]
-fn unload(label: &str) {
-    if !managed() || launchctl(&["bootout", &target_of(label)]).is_err() {
-        return; // not loaded
-    }
-    for _ in 0..50 {
-        let loaded = link_secretive::process::command("launchctl")
-            .args(["print", &target_of(label)])
-            .output()
-            .is_ok_and(|o| o.status.success());
-        if !loaded {
-            return;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(200));
-    }
-}
+/// How long a service has to end once asked, before it's killed: by
+/// launchd (each plist's `ExitTimeOut`), by systemd (each unit's
+/// `TimeoutStopSec`), and by a detached one's stop. Longer than a sandbox's
+/// proxy gives the program it runs, which it kills itself
+/// (`link_sandbox_contract::constants::RUN_ENDS`), so no program is left
+/// running by the kill of its proxy.
+pub const ENDS: Duration = Duration::from_secs(45);
 
 pub fn domain() -> String {
     format!("gui/{}", uid())
@@ -635,17 +700,61 @@ fn systemctl_args(args: impl IntoIterator<Item = impl AsRef<OsStr>>) -> anyhow::
     if !managed() {
         return Ok(());
     }
-    run(systemctl_command().args(args))
+    named(run(systemctl_command().args(args)))
 }
 
 /// Every manager operation, including status queries, uses the same user bus.
 fn systemctl_command() -> Command {
     let mut command = link_secretive::process::command("systemctl");
-    if std::env::var_os("XDG_RUNTIME_DIR").is_none() {
-        command.env("XDG_RUNTIME_DIR", format!("/run/user/{}", uid()));
-    }
-    command.arg("--user");
+    command.env("XDG_RUNTIME_DIR", runtime_dir()).arg("--user");
     command
+}
+
+/// Moves processes `pids`, those of session `of` in a service of this
+/// user's systemd, to a scope of their own, which ends once they do.
+pub(crate) fn scoped(of: u32, pids: &[u32]) -> anyhow::Result<()> {
+    let unit = format!("lnk-apart-{of}.scope");
+    run(link_secretive::process::command("busctl")
+        .env("XDG_RUNTIME_DIR", runtime_dir())
+        .args(["--user", "--quiet", "call"])
+        .args(["org.freedesktop.systemd1", "/org/freedesktop/systemd1"])
+        .args(["org.freedesktop.systemd1.Manager", "StartTransientUnit"])
+        .args(["ssa(sv)a(sa(sv))", &unit, "fail"])
+        .args(["2", "PIDs", "au", &pids.len().to_string()])
+        .args(pids.iter().map(u32::to_string))
+        .args(["CollectMode", "s", "inactive-or-failed", "0"]))
+}
+
+/// This user's runtime folder, where their systemd listens: the one named,
+/// unless it's another user's, as `su` leaves it, or holds no systemd
+/// while the one systemd makes for each user does.
+fn runtime_dir() -> PathBuf {
+    use std::os::unix::fs::MetadataExt;
+    let own = own_runtime_dir();
+    let theirs = |dir: &PathBuf| {
+        dir.metadata()
+            .is_ok_and(|found| found.uid().to_string() != uid())
+    };
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|named| !theirs(named) && (listens(named) || !listens(&own)))
+        .unwrap_or(own)
+}
+
+/// The runtime folder systemd makes for this user. In a debug build,
+/// `LNK_TEST_USER_RUNTIME` names another, so that a test's program never
+/// finds the systemd this machine runs for its user.
+fn own_runtime_dir() -> PathBuf {
+    if let Some(dir) = link_secretive::test_var("LNK_TEST_USER_RUNTIME") {
+        return dir.into();
+    }
+    format!("/run/user/{}", uid()).into()
+}
+
+/// Whether a user's systemd listens in the runtime folder `dir`, by the
+/// socket `systemctl --user` calls: it may still not answer.
+fn listens(dir: &Path) -> bool {
+    dir.join("systemd/private").exists()
 }
 
 /// Whether this user has a service manager of their own, which a
@@ -659,26 +768,28 @@ pub fn user_manager() -> bool {
     systemctl_command()
         .arg("show-environment")
         .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+        .output()
+        .is_ok_and(|output| output.status.success())
 }
 
-/// Whether systemd's error says this user has no systemd of their own
-/// (over SSH, in WSL or a container): its services run detached then
-/// ([`start_detached`]).
-fn no_user_systemd(err: &anyhow::Error) -> bool {
-    format!("{err:#}").contains("Failed to connect to bus")
+/// `command` as it's typed, for an error or the log: its program and
+/// arguments, never the variables it's given, which may be private.
+fn line(command: &Command) -> String {
+    std::iter::once(command.get_program())
+        .chain(command.get_args())
+        .map(|word| word.to_string_lossy())
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 fn run(command: &mut Command) -> anyhow::Result<()> {
     let output = command
         .output()
-        .with_context(|| format!("running {command:?}"))?;
+        .with_context(|| format!("running {}", line(command)))?;
     if !output.status.success() {
         bail!(
-            "{command:?} failed: {}",
+            "{} failed: {}",
+            line(command),
             String::from_utf8_lossy(&output.stderr).trim()
         );
     }
@@ -778,6 +889,15 @@ mod tests {
         assert!(plist.contains("<string>a&amp;b</string>"));
         assert!(plist.contains("<key>HOME</key>\n\t\t<string>/h</string>"));
         assert!(plist.contains("<key>KeepAlive</key>\n\t<true/>"));
+        // launchd's own time for it to end, which a stop waits past.
+        let ends = ENDS.as_secs();
+        assert!(plist.contains(&format!(
+            "<key>ExitTimeOut</key>\n\t<integer>{ends}</integer>"
+        )));
+        assert!(launchd::UNLOADS > ENDS);
+        // As systemd's, for the unit.
+        let unit = unit(&job());
+        assert!(unit.contains(&format!("\nTimeoutStopSec={ends}\n")));
         assert!(plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
     }
 

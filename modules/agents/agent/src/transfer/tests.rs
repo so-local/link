@@ -1,4 +1,5 @@
 use super::*;
+mod homecoming;
 mod states;
 mod streams;
 mod switches;
@@ -11,6 +12,10 @@ use super::receiving::{
 };
 use super::restoring::{move_paths, remove_stale_restores};
 use streams::signal;
+
+/// Counts what each test's thread holds, for the tests of what streams.
+#[global_allocator]
+static COUNTED: link_test_kit::allocated::Counted = link_test_kit::allocated::Counted;
 
 /// A folder of the test's own, removed when it's dropped, the test
 /// failed or not.

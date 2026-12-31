@@ -1,5 +1,9 @@
 reply_bytes = 1048576
 request_bytes = 1048576
+# The most levels of objects and arrays a call's arguments, or a part of a
+# tool's reply, may nest to be kept: well inside what an event may
+# (`EVENT_DEPTH`), which wraps them in its own.
+depth = 64
 # A model request records what changed since the request before it, and
 # every this many requests the whole of what it sent, so making one whole
 # again never walks back further.

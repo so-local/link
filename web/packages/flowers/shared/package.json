@@ -14,7 +14,7 @@
     "test": "node --import tsx --test *.test.ts"
   },
   "devDependencies": {
-    "tsx": "4.23.15",
+    "tsx": "4.23.16",
     "typescript": "~6.0.3",
     "@types/node": "^24"
   }

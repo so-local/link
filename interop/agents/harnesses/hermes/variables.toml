@@ -75,3 +75,4 @@ context = "test"
 [readers]
 "workarounds::runtime" = "The variables the Hermes runtime is given and those it never inherits, from the workarounds' settings (`runtime_env`)."
 "serve" = "The variables Hermes's ACP process is given, from the harness's launch."
+"installing::features_command" = "The folders the installer's tools use in the staged payload, from the workarounds' settings (`installer_folders`)."

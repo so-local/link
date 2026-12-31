@@ -1,5 +1,14 @@
 schema = 1
 
+[defines.AWS_LC_SYS_NO_JITTER_ENTROPY]
+type = "string"
+description = "Whether the cryptography library takes its random seeds from the operating system alone, without timing the processor"
+
+[[uses]]
+name = "LNK_BUNDLE_RELEASES"
+access = ["set", "unset"]
+context = "runtime"
+
 [[uses]]
 name = "LNK_BUILD"
 access = ["set"]
@@ -30,5 +39,12 @@ name = "LNK_PROD_ML_DSA"
 access = ["unset"]
 context = "runtime"
 
+[[uses]]
+name = "AWS_LC_SYS_NO_JITTER_ENTROPY"
+access = ["set"]
+context = "runtime"
+
 [readers]
+"spec::variable" = "Read the signer's secret from the variable `--signing-secret-variable` names; the key is written to a private file only while it signs."
 "compile::cargo" = "The signer's variables the build reads, `LNK_DEV_SIGNER` or `LNK_PROD_SIGNER`, and `LNK_DEV_ML_DSA` or `LNK_PROD_ML_DSA`, set from the bundle's signer."
+"compile::seeded" = "`AWS_LC_SYS_NO_JITTER_ENTROPY` with the build's target after it, set to 1: the cryptography library takes its random seeds from the operating system alone."

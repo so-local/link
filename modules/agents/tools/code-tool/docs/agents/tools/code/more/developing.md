@@ -17,7 +17,7 @@ cargo test -p link-code-tool
 ## How it's put together
 
 `serve --files <folder> --programs-path <PATH> --timeout <duration> --servers
-<json> [--unavailable <language>=<why>]... [--var <NAME>=<value>]... --
+<json> [--unavailable <language>=<why>]... [--var <NAME>=<value>]... [--your-read <folder>]... --
 <sandbox>...` is the tool. With no sandbox after `--` it refuses to
 start.
 
@@ -26,7 +26,7 @@ start.
 Link gives it everything at a start: the specification's `[tool.code.servers]`
 as JSON, each language whose server the sandbox file's `[commands]`
 doesn't allow or this machine doesn't have with why, the call's timeout
-a tenth less (2 s at least), and the sandbox, [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) with the flags the
+a tenth less (2 s at least), and the sandbox, [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox) with the flags the
 sandbox file makes, no network, `[commands]`' programs and, on a Mac,
 the developer tools when `[commands.macos] developer_tools` grants them.
 
@@ -108,8 +108,20 @@ for.
 
 A symbol is found with `workspace/symbol` (`src/symbols.rs`), exact names only, and its
 name's own position in its declaration, for `references`. Every exact
-match is kept: `definition` lists them, and `references` refuses more
-than one.
+match is counted, and up to `listed-max` are read and listed:
+`definition` lists them, and `references` refuses more than one. A file
+is read once a call, however many places in it are shown (`Texts` in
+`src/places.rs`), and none past the call's time: its places are listed
+without their lines, and the answer says so.
+
+### What a server is sent
+
+A message is queued and a thread of its own writes it (`src/lsp/input.rs`),
+so a server that stops reading holds up no call past its time, no stop
+and no reading of what it says. The queue holds 64 MB, and a message
+past that waits two seconds for room, then is an error. A server that
+isn't sent a file it was to be given is stopped (`src/lsp/given.rs`), and
+the next call starts another.
 
 ### Servers Starting
 
@@ -125,10 +137,11 @@ call starts it again.
 
 ### `src/lib.rs`
 
-It refuses a file outside the files folder (links resolved), picks the
-server by extension, and turns positions both ways: the model's
-characters, the server's UTF-16 units. A line is read only from a file
-in the files folder.
+It refuses a file outside the files folder and the owner's folders
+`--your-read` names (links resolved) as it does one that isn't there, picks the server by extension, and
+turns positions both ways: the model's characters, the server's UTF-16
+units. A line is read only from a file in one of those folders, opened
+from that folder's handle.
 
 ## Tests
 
@@ -140,8 +153,9 @@ publish immediately.
 ### Fake Server Cases
 
 The fake crashes on `CRASH`, begins work it never ends on `BUSY`, holds
-its start in a root named `slow` until the test releases it, and names a
-file outside the files folder. A two-second call to a held server
+its start in a root named `slow` until the test releases it, reads
+nothing more in one named `deaf`, publishes long names on `LOUD`, and
+names a file outside the files folder. A two-second call to a held server
 answers as not complete, and the same server answers once released.
 
 ### Real Server Case

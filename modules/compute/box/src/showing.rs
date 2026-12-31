@@ -99,17 +99,8 @@ fn made_again(out: &mut Out, name: &str) -> anyhow::Result<BoxSpec> {
         id: machine.id.clone(),
         name: machine.name.clone(),
         machine_id: machine.machine_id.clone(),
-        owner: None,
-        state: machine.state.clone(),
-        arch: None,
-        deadline: None,
-        disk_gb: None,
-        disk_type: None,
-        ip: None,
-        os: None,
-        spot: None,
-        stopped_by_cloud: None,
-        tags: Default::default(),
+        // A specification says nothing of what it's doing.
+        ..cloud::Found::default()
     });
     let mut spec = made.pinned(&machine.kind, &found);
     // A file can't install an lnk behind this computer's: so
@@ -138,7 +129,7 @@ pub(super) fn print_plan(
     file: Option<&std::path::Path>,
     flags: &link_spec::FieldFlags,
 ) -> anyhow::Result<Done> {
-    let spec = BoxSpec::made(file, flags, None)?.spec;
+    let spec = BoxSpec::made(file, flags, Some((kind.as_str(), None)))?.spec;
     let want = spec.want(kind.as_str());
     want.check_buildable()?;
     out.reply(&link_actions::answer::output::<link_box::cli::Checked>(
@@ -146,6 +137,12 @@ pub(super) fn print_plan(
     )?);
     out.data(toml::to_string_pretty(&want)?.as_bytes());
     Ok(Done::shown())
+}
+
+/// The box those sizes were listed for, with the same flags.
+fn sized(out: &Out) -> link_format::Command {
+    let typed = out.typed().without(&[("--json", false)]);
+    typed.standing_for("list", &["lnk", "box", "create"])
 }
 
 /// `lnk box size list`: what `create` would pick in `account`, and the
@@ -159,7 +156,7 @@ pub(super) fn list_sizes(
 ) -> anyhow::Result<Done> {
     let account = account(account_name)?;
     let kind = account.kind.clone();
-    let spec = BoxSpec::made(file, flags, zone.map(|zone| (kind.as_str(), zone)))?.spec;
+    let spec = BoxSpec::made(file, flags, Some((kind.as_str(), zone)))?.spec;
     let want = spec.want(&kind);
     want.check_buildable()?;
     let defaults = cloud::call(
@@ -210,10 +207,7 @@ pub(super) fn list_sizes(
             place.as_str(),
             Name::new("module", format!("lnk-{kind}"))
         )));
-        return Ok(Done::shown().next(
-            cmd!("lnk box create {}", &account_shown),
-            "make a box with it",
-        ));
+        return Ok(Done::shown().next(sized(out), "make a box with it"));
     }
     const SHOWN: usize = 20;
     let mut table = Table::new(
@@ -248,10 +242,7 @@ pub(super) fn list_sizes(
         )));
     }
     Ok(Done::shown()
-        .next(
-            cmd!("lnk box create {}", &account_shown),
-            "make a box with the pick",
-        )
+        .next(sized(out), "make a box with the pick")
         .next(
             cmd!("lnk box check --plan {}", Name::new("cloud", &kind)),
             "see what it asks of that cloud",

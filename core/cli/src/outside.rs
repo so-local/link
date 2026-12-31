@@ -14,9 +14,10 @@ use anyhow::{Context, anyhow, bail, ensure};
 use link_core::release::{self, Release};
 use link_format::{
     Done, Exit, Fields, Foreign, Note, Out, Path as Shown, Product, Question, Refuser, Report,
-    Text, Version, WithinExt, cmd, phrase, prose, sentence,
+    Text, Value, Version, WithinExt, cmd, phrase, prose, sentence,
 };
 
+use crate::changing::{self, Changing, Work};
 use crate::{failed, lnk_command};
 
 /// Where the known modules from outside Link are listed, for messages.
@@ -212,8 +213,24 @@ pub async fn add(
     options: &AddOptions,
     dir: &Path,
 ) -> Result<(String, Done), Report> {
+    if std::env::var_os(link_core::CALLER_ID).is_some() {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "shown back as typed, never parsed"
+        )]
+        let typed: Vec<String> = std::env::args().skip(1).collect();
+        return Err(Report::refusal(
+            Refuser::Person,
+            sentence!("Only you add a module from outside Link: it runs as you."),
+        )
+        .why(prose!(
+            "Read where it comes from, then type lnk {} in your own terminal.",
+            Foreign::new(&typed.join(" "))
+        )));
+    }
     let source = repository(url)?;
     let base = latest(&source)?;
+    let _changing = Changing::begin(lnk_command(["module", "add", "--url", url]))?;
     let mut pinned = Pinned::load()?;
     let was = pinned
         .modules
@@ -292,6 +309,17 @@ pub async fn add(
             phrase!("remove it first"),
         ));
     }
+    let installed = dir.join(format!("lnk-{name}"));
+    // A program there that no kept key vouches for says nothing of what
+    // the release holds: the release's takes its place.
+    let stray = !pinned.modules.contains_key(&name) && installed.exists();
+    let swap = prose!(
+        "It replaces the {} that's here, which didn't come from a release lnk checked.",
+        Product::new(format!("lnk-{name}"))
+    );
+    if stray && options.yes {
+        out.now(Text(swap.clone()));
+    }
     if was.is_none() && !options.yes {
         out.now(
             Fields::new()
@@ -302,6 +330,9 @@ pub async fn add(
         out.now(Text(prose!(
             "It isn't Link's: it runs as you, like any program you install. lnk will install its updates only when signed by this key."
         )));
+        if stray {
+            out.now(Text(swap));
+        }
         let trusted = out
             .ask(Question::confirm(sentence!("Trust this key and add it?"), false).flag("--yes"))?;
         if !trusted {
@@ -311,11 +342,9 @@ pub async fn add(
             ));
         }
     }
-    let installed = dir.join(format!("lnk-{name}"));
-    let work = dir.join(format!("lnk-add-{}", std::process::id()));
-    std::fs::create_dir_all(&work).within("making a folder to install in")?;
+    let work = Work::new(dir, changing::ADD)?;
     let result = async {
-        if not_newer(&release, &installed).await? {
+        if !stray && not_newer(&release, &installed).await? {
             return anyhow::Ok(false);
         }
         let wait = out.activity(phrase!(
@@ -326,8 +355,8 @@ pub async fn add(
         let asset = release::program_asset(&name)?;
         let archive = release.get(&asset).await?;
         drop(wait);
-        release::unpack(&archive, &asset, &work)?;
-        let program = work.join(format!("lnk-{name}"));
+        release::unpack(&archive, &asset, work.path())?;
+        let program = work.path().join(format!("lnk-{name}"));
         ensure!(
             program.symlink_metadata().is_ok_and(|m| m.is_file()),
             "its archive holds no lnk-{name}"
@@ -335,7 +364,11 @@ pub async fn add(
         check_component(&program, &name)?;
         // Never back: a release before the one here, signed by the
         // same key, could only take back its fixes.
-        let Some(version) = replaces(&program, &installed, &name)? else {
+        let version = match stray {
+            true => Some(said_by(&program, &name)?),
+            false => replaces(&program, &installed, &name)?,
+        };
+        let Some(version) = version else {
             return anyhow::Ok(false);
         };
         release::put(&program, &installed)?;
@@ -347,7 +380,7 @@ pub async fn add(
         anyhow::Ok(true)
     }
     .await;
-    let _ = std::fs::remove_dir_all(&work);
+    drop(work);
     let installed = result.map_err(|err| {
         failed(
             sentence!("Installing {} failed.", Product::new(format!("lnk-{name}"))),
@@ -397,6 +430,13 @@ async fn not_newer(release: &Release, installed: &Path) -> anyhow::Result<bool> 
     Ok(version <= old)
 }
 
+/// The version `new`, a downloaded `lnk-<name>`, says it is.
+fn said_by(new: &Path, name: &str) -> anyhow::Result<link_version::Version> {
+    crate::version_of(new).with_context(|| {
+        format!("its lnk-{name} says no version lnk can compare: not installing it")
+    })
+}
+
 /// The version of `new`, a downloaded `lnk-<name>`, when it should
 /// replace `installed`: there's none, or it's newer. None when it isn't
 /// newer. An error when either doesn't say a version `lnk` can compare,
@@ -406,9 +446,7 @@ fn replaces(
     installed: &Path,
     name: &str,
 ) -> anyhow::Result<Option<link_version::Version>> {
-    let version = crate::version_of(new).with_context(|| {
-        format!("its lnk-{name} says no version lnk can compare: not installing it")
-    })?;
+    let version = said_by(new, name)?;
     if !installed.exists() {
         return Ok(Some(version));
     }
@@ -548,13 +586,12 @@ async fn upgrade_one(
     if not_newer(&release, path).await? {
         return Ok(None);
     }
-    let work = dir.join(format!("lnk-upgrade-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&work)?;
+    let work = Work::new(dir, &format!("{}-{name}", changing::UPGRADE))?;
     let result = async {
         let asset = release::program_asset(name)?;
         let archive = release.get(&asset).await?;
-        release::unpack(&archive, &asset, &work)?;
-        let new = work.join(format!("lnk-{name}"));
+        release::unpack(&archive, &asset, work.path())?;
+        let new = work.path().join(format!("lnk-{name}"));
         ensure!(
             new.symlink_metadata().is_ok_and(|m| m.is_file()),
             "its archive holds no lnk-{name}"
@@ -567,7 +604,7 @@ async fn upgrade_one(
         Ok(Some(new_version))
     }
     .await;
-    let _ = std::fs::remove_dir_all(&work);
+    drop(work);
     result
 }
 
@@ -604,28 +641,42 @@ pub fn strays(dir: &Path, pinned: &Pinned, link: &[String]) -> Vec<String> {
     strays
 }
 
-/// Says, for each of `strays`, how to keep it updated, and notes them in
+/// The one warning for every program of `strays`, which isn't Link's.
+fn left_alone(strays: &[String]) -> Report {
+    let programs = Value::List(
+        strays
+            .iter()
+            .map(|name| Value::from(Product::new(format!("lnk-{name}"))))
+            .collect(),
+    );
+    let headline = match strays.len() {
+        1 => sentence!(
+            "{} isn't one of Link's modules, so lnk upgrade leaves it as it is.",
+            programs
+        ),
+        _ => sentence!(
+            "Lnk upgrade leaves these as they are, since they aren't Link's: {}.",
+            programs
+        ),
+    };
+    Report::warning(headline)
+        .why(prose!(
+            "To keep a module from outside Link updated, add it from its own repository. The known ones are listed in {}.",
+            Product::new(KNOWN_LIST)
+        ))
+        .next(
+            cmd!("lnk module add --url <url>"),
+            phrase!("add one from its own repository"),
+        )
+}
+
+/// Says, for `strays`, how to keep them updated, and notes them in
 /// this machine's settings beside `pinned`'s, so each is said once.
 pub fn note(out: &mut Out, pinned: &Pinned, strays: Vec<String>) -> anyhow::Result<()> {
     if strays.is_empty() {
         return Ok(());
     }
-    for name in &strays {
-        out.block(
-            Report::warning(sentence!(
-                "{} isn't one of Link's modules, so lnk upgrade leaves it as it is.",
-                Product::new(format!("lnk-{name}"))
-            ))
-            .why(prose!(
-                "If it's a module from outside Link, add it from its own repository to keep getting its updates. The known ones are listed in {}.",
-                Product::new(KNOWN_LIST)
-            ))
-            .next(
-                cmd!("lnk module add --url <url>"),
-                phrase!("add it from its own repository"),
-            ),
-        );
-    }
+    out.block(left_alone(&strays));
     let mut pinned = pinned.clone();
     pinned.noted.extend(strays);
     pinned.save()
@@ -704,5 +755,22 @@ mod tests {
         for name in ["agent", "measure", "core", "", "Otter", "../x", "a b"] {
             assert!(check_name(name).is_err(), "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod left_alone_tests {
+    #[test]
+    fn programs_that_arent_links_are_said_in_one_warning() {
+        let report = super::left_alone(&["one".to_string(), "two".to_string()]);
+        let said = link_format::render::block(
+            &link_format::Block::from(report),
+            &link_format::render::Ctx::plain(),
+        );
+        assert!(
+            said.contains("lnk-one") && said.contains("lnk-two"),
+            "{said}"
+        );
+        assert_eq!(said.matches("lnk module add").count(), 1, "{said}");
     }
 }

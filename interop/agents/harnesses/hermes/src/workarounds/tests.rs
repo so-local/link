@@ -161,6 +161,59 @@ fn sealed_selection_is_relative_and_survives_payload_relocation() {
     );
 }
 
+/// Compiled in one process: a pool of them asks for the machine's
+/// semaphores, which a Mac's sandbox refuses, so nothing was compiled.
+#[test]
+fn the_compiler_asks_for_no_pool() {
+    assert!(
+        !CONFIG
+            .bytecode
+            .compile
+            .iter()
+            .any(|arg| arg.starts_with("-j"))
+    );
+}
+
+/// What a start imports is compiled before the payload is published, each
+/// file as its source stands, and what no start imports isn't.
+#[test]
+fn the_staged_code_and_library_are_compiled_ahead() {
+    if !link_test_kit::gate::program("python3", &["--version"]) {
+        return;
+    }
+    let (_fixture, root, environment) = staged();
+    let python = root.join(&CONFIG.store).join("python");
+    std::fs::create_dir_all(python.join("bin")).unwrap();
+    std::fs::create_dir_all(environment.join("bin")).unwrap();
+    link_test_kit::write_program(
+        &python.join("bin/python3"),
+        "#!/bin/sh\nPATH=/usr/local/bin:/usr/bin:/bin exec python3 \"$@\"\n",
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(
+        python.join("bin/python3"),
+        environment.join(&CONFIG.manager.python),
+    )
+    .unwrap();
+    let write = |path: std::path::PathBuf| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x = 1\n").unwrap();
+    };
+    let code = root.join(&CONFIG.code);
+    write(code.join("gateway/run.py"));
+    write(code.join("tests/test_run.py"));
+    write(python.join("lib/python3.11/json.py"));
+    bytecode::compile(&root, &environment).unwrap();
+    let compiled = |folder: std::path::PathBuf| folder.join("__pycache__").is_dir();
+    assert!(compiled(code.join("gateway")));
+    assert!(compiled(python.join("lib/python3.11")));
+    assert!(!compiled(code.join("tests")));
+    assert_eq!(
+        std::fs::read_to_string(code.join(".bytecode-fingerprint")).unwrap(),
+        format!("git:HEAD:{}", crate::COMMIT)
+    );
+}
+
 #[test]
 fn a_selection_outside_its_own_staged_generation_is_refused() {
     let (fixture, root, environment) = staged();

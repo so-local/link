@@ -94,13 +94,13 @@ pub fn describe(name: &str) -> anyhow::Result<Describe> {
     let output = link_secretive::process::ours(&program)
         .args(["describe", "--json"])
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .output()
         .within(format!("running {}", program.display()))?;
     if !output.status.success() {
         return Err(link_format::refused(anyhow!(
             "lnk-{name} doesn't describe itself (describe --json): lnk upgrade, or it isn't a \
-             connection's module"
+             connection's module ({})",
+            crate::answered::why_failed(&output)
         )));
     }
     link_connection_contract::read(&format!("lnk-{name}"), &output.stdout)
@@ -157,7 +157,7 @@ mod tests {
             "a module that isn't a connection"
         );
         assert!(
-            !is_module(&listed, "qa-no-such-connection"),
+            !is_module(&listed, "test-no-such-connection"),
             "a name no module has"
         );
         assert!(is_module(&[], "anything"), "lnk couldn't say");

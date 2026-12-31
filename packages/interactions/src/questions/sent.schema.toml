@@ -1,0 +1,10 @@
+# Where a waiting question was asked.
+schema = 1
+kind = "question sent"
+current = 1
+command = "lnk agent"
+
+[[files]]
+location = "lnk.approvals"
+path = "*/open/*.sent.json"
+encoding = "json"

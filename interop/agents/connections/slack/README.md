@@ -9,8 +9,7 @@ Your agent runs as a Slack app of your own, and the app answers you and the chat
 
 ### Pages
 
-- [Slack](docs/agents/connections/slack/README.md): Text your agent on Slack
-  - [Slack Guide](docs/agents/connections/slack/guide.md): Create and pair a Slack app, then choose which workspace channels may reach your agent
+- [Slack](docs/agents/connections/slack/README.md): Text your agent on Slack through an app in your workspace, with no public address
   - [Delivery Protocol](docs/agents/connections/slack/more/delivery.md): The Slack adapter’s delivery commands connect a shared hosting process to its native service
 
 ### More

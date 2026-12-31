@@ -43,6 +43,9 @@ workspace = true
 [dependencies.link-files]
 workspace = true
 
+[dependencies.link-id]
+workspace = true
+
 [dependencies.link-interactions-contract]
 workspace = true
 

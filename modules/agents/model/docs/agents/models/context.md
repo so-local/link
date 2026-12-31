@@ -1,8 +1,6 @@
 # Context Reporting
 
-See what your agent's context is spent on, part by part, for every
-harness: its instructions, each tool, and the conversation down to each
-tool's calls and results.
+**See what your agent's context is spent on, part by part, for every harness.** The parts are the instructions, each tool, and the conversation down to each tool's calls and results.
 
 ## See a chat's context
 
@@ -85,7 +83,8 @@ show here at what they cost the chat, not what they take of one window.
 
 Each part's cost is its share of the prompt's cost, by its tokens: the
 prompt at the model's price when it was asked, its tokens read from
-the provider's cache at the cached price, from [what Link knows of the
+the provider's cache at the cached price and those written to it at
+the write price of its lifetime, from [what Link knows of the
 model](more/details.md). The answer's cost is apart. A
 cost whose price isn't known is reported as unknown, never as nothing,
 and so is a sum over the chat holding one.

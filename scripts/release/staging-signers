@@ -1,3 +1,4 @@
 # The staging signer, in ssh-keygen's allowed-signers format: staging builds are
 # signed by it, and only staging builds (built with LNK_BUILD=staging) trust it,
 # beside Link's signer. A production build never does.
+link-release namespaces="link-release" ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIA7Kevz17nLrGFXiHxzPEtH8Ngeb2TIT0UXKRTwy1Eni link-staging

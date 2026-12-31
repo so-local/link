@@ -2,7 +2,7 @@
 //! which the agent module builds from these types and the tool reads
 //! back through them, the check of the program an agent's spec names
 //! for it ([`program`]), where Chromium is found on this machine
-//! ([`find`]), and the wall that keeps its pages in on each OS
+//! ([`find`]), the folders it's never taken from ([`written`]), and the wall that keeps its pages in on each OS
 //! ([`wall`]).
 
 /// The calls a model makes of the tool, as its declarations render them:
@@ -19,6 +19,7 @@ pub mod constants;
 pub mod find;
 pub mod program;
 pub mod wall;
+pub mod written;
 
 #[cfg(test)]
 link_test_kit::program!(unit);

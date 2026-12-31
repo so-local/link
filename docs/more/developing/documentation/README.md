@@ -2,11 +2,13 @@
 
 > Explain Behavior and Keep It Current
 
-Begin with the reader's task and verify each claim against the owning
-implementation. The editorial workflow is in
+**Begin with the reader's task and verify each claim against the owning
+implementation.** The editorial workflow is in
 [Writing Docs](../../../../tests/docs/docs/more/developing/documentation/writing-docs.md),
 and the checks that hold it are in
-[Docs Rules](../../../../tests/docs/docs/more/developing/documentation/docs-rules.md).
+[Docs Rules](../../../../tests/docs/docs/more/developing/documentation/docs-rules.md),
+with how they find an error thrown away in
+[Error Rules](../../../../tests/docs/docs/more/developing/documentation/error-rules.md).
 
 ## Keep Reading Paths Working
 

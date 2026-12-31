@@ -37,6 +37,14 @@ call is answered where its service runs, never on a machine the caller
 picks. An action may accept fewer, naming them in its
 `rest-args`. An argument REST doesn't accept throws `bad-request`.
 
+### Typed Commands as Calls
+
+A command a person typed becomes such a call through its generated
+`Command::call`: its action's ID and the arguments given, by their
+declared names, leaving out a switch left off, an empty list, and a
+value its declared default already means
+(`link_actions::cli::given`).
+
 ## Formats
 
 A request names its body's format in `Content-Type` and its answer's in
@@ -45,6 +53,19 @@ once in `types.toml`, independent of format. JSON (`application/json`) is
 the format offered, and `transport.toml` names TOML
 (`application/toml`) and XML (`application/xml`) for when they're
 offered too.
+
+## Headers
+
+The transport uses three kinds of header, and the browser's
+cross-origin headers beside them. A revision, such as the one a file's
+save is checked against, is a typed field of the action's input and
+answer, never a header.
+
+- **`Authorization`:** `Bearer`, the caller's token.
+- **`Content-Type` and `Accept`:** a body's format, and the answer's.
+- **`Cache-Control`:** on a `find`'s answer, how long it may be kept.
+- **`Access-Control-*`, on `OPTIONS` too:** the browser's cross-origin
+  checks, answered for the origins the server is set to allow.
 
 ## Caching
 

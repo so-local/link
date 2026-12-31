@@ -1,6 +1,6 @@
 # Fitness Coach
 
-Fitness Coach is a readymade personal coach for running, cycling, swimming, lifting, team sports, and everyday eating. Fitness Coach keeps your training and food in plain files and checks in on its own, so every answer builds on what really happened.
+**Fitness Coach is a readymade personal coach for running, cycling, swimming, lifting, team sports, and everyday eating.** Fitness Coach keeps your training and food in plain files and checks in on its own, so every answer builds on what really happened.
 
 ## Who Fitness Coach Is For
 
@@ -53,8 +53,8 @@ deleted.
 
 ## What Fitness Coach Comes With
 
-Fitness Coach runs on Link Harness with `claude-haiku-5-5` on
-Anthropic, the current Haiku, which its settings name. Its tools are file,
+Fitness Coach runs on Link Harness and recommends a low intelligence model.
+You choose its model service at the first start. Its tools are file,
 for its logs and plans, and scheduler, for its check-ins, and it runs no
 program. A reference table of common foods per 100 g, rounded from USDA
 FoodData Central, sits beside its `log-food` skill, and a food becomes
@@ -114,7 +114,7 @@ lnk agent move --cloud gcp --agent fitness-coach
 ### Connect Telegram on the Box
 
 Make a bot with BotFather, open a shell on the box, and connect the
-fitness coach where it now runs, as the [Telegram guide](../../../../interop/agents/connections/telegram/docs/agents/connections/telegram/guide.md#on-a-box)
+fitness coach where it now runs, as [Telegram](../../../../interop/agents/connections/telegram/docs/agents/connections/telegram/README.md#connect-an-agent-on-a-box)
 describes. Pairing happens on the box, so your computer never needs to
 reach Telegram. Text the bot, and the fitness coach starts onboarding: your
 goals, the days you train, and your time zone for its check-ins.
@@ -131,7 +131,7 @@ makes Fitness Coach more yours.
 Fitness Coach's tone is its `persona.md`, and its coaching principles and
 athlete coaching rules are its `instruction.md`. A sport Fitness Coach doesn't cover is a
 new skill, with its log added to the Home's `README.md` first, as
-[Make an Agent Worth Sharing](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md) describes.
+[Prepare an Agent](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md) describes.
 Teach Fitness Coach your sport, then share the fitness coach you made.
 
 ## Contribute Here

@@ -76,7 +76,13 @@ workspace = true
 [dependencies.link-spec]
 workspace = true
 
+[dependencies.link-service]
+workspace = true
+
 [dependencies.link-files]
+workspace = true
+
+[dependencies.link-untrusted]
 workspace = true
 
 [dependencies.link-settings]

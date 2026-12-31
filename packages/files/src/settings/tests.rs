@@ -104,7 +104,7 @@ fn settings_are_read_in_a_home_reached_through_a_link() {
     std::os::unix::fs::symlink(&real, dir.join("linked")).unwrap();
     let home = dir.join("linked/home");
     let child = link_test_kit::process::ChildGroup::spawn(
-        link_test_kit::env::command(std::env::current_exe().unwrap(), &home)
+        link_test_kit::env::command(link_secretive::process::program().unwrap(), &home)
             .args(["--exact", "settings::tests::linked_home_child", "--ignored"])
             .env(LINKED_HOME, &real)
             .stdout(std::process::Stdio::null()),

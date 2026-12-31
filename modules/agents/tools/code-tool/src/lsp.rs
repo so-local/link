@@ -6,7 +6,8 @@
 //! diagnostics it publishes and the work it says is in progress, and the
 //! few requests a server makes of its client, each answered as a client
 //! that offers nothing more than its settings (no edits, no watching of
-//! files). Everything it sends is bounded ([`crate::limits`]). The server
+//! files). Everything it sends is bounded ([`crate::limits`]). Another
+//! thread writes what it's sent ([`input`]). The server
 //! runs in a process group of its own, stopped with everything it
 //! started when its client is, and when this program ends, however it
 //! ends, on a Mac too, where no server learns its parent ended.
@@ -14,7 +15,7 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Child, ChildStdin, Stdio};
+use std::process::{Child, Stdio};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::Instant;
 
@@ -23,10 +24,14 @@ use serde_json::{Value, json};
 
 use crate::limits::limits;
 
+mod given;
+mod input;
+use input::{Input, Refused};
+
 /// One language server, started, and initialized once it answered.
 pub struct Lsp {
     child: Mutex<Child>,
-    input: Arc<Mutex<ChildStdin>>,
+    input: Arc<Input>,
     shared: Arc<Shared>,
     next: Mutex<i64>,
     group: i32,
@@ -56,9 +61,9 @@ enum Starting {
     Failed(String),
 }
 
-/// What's seen of a file to tell it changed: when it was last changed and
-/// its length.
-pub type Seen = (std::time::SystemTime, u64);
+/// What's seen of a file to tell it changed: when it was last changed, in
+/// nanoseconds since 1970, and its length.
+pub type Seen = (i64, u64);
 
 /// What the reader and the callers share.
 #[derive(Default)]
@@ -78,7 +83,9 @@ struct State {
     replies: HashMap<i64, Value>,
     /// The diagnostics last published, by the file's URI.
     diagnostics: HashMap<String, Vec<Value>>,
-    /// How many times each file's were published.
+    /// Whether some it published weren't kept, past the most.
+    unkept: bool,
+    /// How many times each file it was given had its published.
     published: HashMap<String, u64>,
     /// The work it says is in progress, by its token.
     progress: HashSet<String>,
@@ -121,7 +128,8 @@ impl Lsp {
             .spawn()
             .with_context(|| format!("starting {program}"))?;
         let group = child.id() as i32;
-        let input = Arc::new(Mutex::new(child.stdin.take().context("its input")?));
+        let stdin = child.stdin.take().context("its input")?;
+        let input = Arc::new(Input::default());
         let output = child.stdout.take().context("its output")?;
         let errors = child.stderr.take().context("its errors")?;
         let shared = Arc::new(Shared {
@@ -137,6 +145,14 @@ impl Lsp {
             let (shared, input) = (shared.clone(), input.clone());
             let root = root.to_path_buf();
             std::thread::spawn(move || read(output, &shared, &input, &root));
+        }
+        {
+            let (shared, input) = (shared.clone(), input.clone());
+            std::thread::spawn(move || {
+                if let Err(err) = input.write_to(stdin) {
+                    closed_input(&shared, &err);
+                }
+            });
         }
         let lsp = Lsp {
             child: Mutex::new(child),
@@ -186,6 +202,7 @@ impl Lsp {
                     "experimental": {"serverStatusNotification": true},
                 },
             }),
+            Instant::now() + limits().unread_wait(),
         );
         match asked {
             Ok(id) => *lsp.starting.lock().unwrap_or_else(|e| e.into_inner()) = Starting::Asked(id),
@@ -257,16 +274,15 @@ impl Lsp {
         self.state().ended.clone()
     }
 
-    /// Sends `message`; a server that ended is said to have stopped, and
-    /// why, rather than a broken pipe.
-    fn send(&self, message: &Value) -> anyhow::Result<()> {
-        let written = {
-            let mut input = self.input.lock().unwrap_or_else(|e| e.into_inner());
-            write_message(&mut *input, message)
-        };
-        let Err(err) = written else {
-            return Ok(());
-        };
+    /// Sends `message`, waiting until `until` when it left too much unread;
+    /// a server that ended is said to have stopped, and why, rather than a
+    /// broken pipe.
+    fn send(&self, message: &Value, until: Instant) -> anyhow::Result<()> {
+        match self.input.push(framed(message), until) {
+            Ok(()) => return Ok(()),
+            Err(Refused::Unread) => bail!("the language server stopped reading what it's sent"),
+            Err(Refused::Closed) => {}
+        }
         // Its end is told once its errors are read, soon after its pipe broke.
         let state = self.state();
         let (state, _) = self
@@ -276,40 +292,51 @@ impl Lsp {
             .unwrap_or_else(|e| e.into_inner());
         match &state.ended {
             Some(why) => bail!("the language server stopped: {why}"),
-            None => Err(err).context("writing to the language server"),
+            None => bail!("the language server stopped"),
         }
     }
 
     /// Sends notification `method`.
     pub fn notify(&self, method: &str, params: Value) -> anyhow::Result<()> {
-        self.send(&json!({"jsonrpc": "2.0", "method": method, "params": params}))
+        self.send(
+            &json!({"jsonrpc": "2.0", "method": method, "params": params}),
+            Instant::now() + limits().unread_wait(),
+        )
     }
 
     /// Asks `method` and waits for its result until `deadline`: an error
     /// it answers with, its end or the deadline is an error.
     pub fn request(&self, method: &str, params: Value, deadline: Instant) -> anyhow::Result<Value> {
-        let id = self.ask(method, params)?;
+        let id = self.ask(method, params, deadline)?;
         match self.wait(id, method, deadline)? {
             Some(result) => Ok(result),
             None => {
                 // No longer waited on: its late reply is dropped.
                 self.state().waiting.remove(&id);
-                let _ = self.notify("$/cancelRequest", json!({"id": id}));
+                link_format::Reported::reported(
+                    self.send(
+                        &json!({"jsonrpc": "2.0", "method": "$/cancelRequest", "params": {"id": id}}),
+                        deadline,
+                    ),
+                    "cancel the language server's request",
+                );
                 bail!("the language server didn't answer {method} in time");
             }
         }
     }
 
-    /// Asks `method`, its reply waited on by the id given.
-    fn ask(&self, method: &str, params: Value) -> anyhow::Result<i64> {
+    /// Asks `method`, sent by `until`, its reply waited on by the id given.
+    fn ask(&self, method: &str, params: Value, until: Instant) -> anyhow::Result<i64> {
         let id = {
             let mut next = self.next.lock().unwrap_or_else(|e| e.into_inner());
             *next += 1;
             *next
         };
         self.state().waiting.insert(id);
-        let asked =
-            self.send(&json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}));
+        let asked = self.send(
+            &json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params}),
+            until,
+        );
         if let Err(err) = asked {
             self.state().waiting.remove(&id);
             return Err(err);
@@ -351,132 +378,6 @@ impl Lsp {
         };
         state.waiting.remove(&id);
         answered
-    }
-
-    /// The files it was given, by path.
-    pub fn opened(&self) -> Vec<PathBuf> {
-        let mut opened: Vec<PathBuf> = self
-            .state()
-            .opened
-            .keys()
-            .filter_map(|uri| path_of(uri))
-            .collect();
-        opened.sort();
-        opened
-    }
-
-    /// Gives it file `path`, of `language`, as `text`, read from disk:
-    /// opened the first time, changed and saved when it changed since. How
-    /// many times its diagnostics were published before, to wait past;
-    /// none when it was given this text already, so nothing new is to be
-    /// published.
-    pub fn sync(&self, path: &Path, language: &str, text: String) -> anyhow::Result<Option<u64>> {
-        let uri = uri_of(path);
-        let _syncing = self.syncing.lock().unwrap_or_else(|e| e.into_inner());
-        let mut state = self.state();
-        let before = state.published.get(&uri).copied().unwrap_or(0);
-        let message = match state.opened.get(&uri) {
-            Some((_, _, kept)) if *kept == text => return Ok(None),
-            Some((version, _, _)) => {
-                let version = version + 1;
-                state
-                    .opened
-                    .insert(uri.clone(), (version, language.to_string(), text.clone()));
-                Some(version)
-            }
-            None => {
-                state
-                    .opened
-                    .insert(uri.clone(), (1, language.to_string(), text.clone()));
-                None
-            }
-        };
-        // Its state is the reader's too: none held while writing, only the
-        // lock that keeps versions in order.
-        drop(state);
-        match message {
-            None => self.notify(
-                "textDocument/didOpen",
-                json!({"textDocument": {"uri": uri, "languageId": language, "version": 1, "text": text}}),
-            )?,
-            Some(version) => {
-                self.notify(
-                    "textDocument/didChange",
-                    json!({"textDocument": {"uri": uri, "version": version},
-                        "contentChanges": [{"text": text}]}),
-                )?;
-                self.notify("textDocument/didSave", json!({"textDocument": {"uri": uri}}))?;
-            }
-        }
-        Ok(Some(before))
-    }
-
-    /// Tells it of the files under its root changed since last looked, as
-    /// `scan` sees them now: created, changed and deleted
-    /// (`workspace/didChangeWatchedFiles`). It's refused watching them
-    /// itself, so a file it indexed but wasn't given is seen to change
-    /// only so. The first look only takes them in.
-    pub fn look(&self, scan: impl FnOnce() -> HashMap<PathBuf, Seen>) -> anyhow::Result<()> {
-        let mut watched = self.watched.lock().unwrap_or_else(|e| e.into_inner());
-        let now = scan();
-        let Some(before) = watched.replace(now.clone()) else {
-            return Ok(());
-        };
-        // The kinds of change, as the protocol numbers them.
-        const CREATED: u8 = 1;
-        const CHANGED: u8 = 2;
-        const DELETED: u8 = 3;
-        let mut changes: Vec<(&PathBuf, u8)> = Vec::new();
-        for (path, seen) in &now {
-            match before.get(path) {
-                None => changes.push((path, CREATED)),
-                Some(was) if was != seen => changes.push((path, CHANGED)),
-                Some(_) => {}
-            }
-        }
-        changes.extend(
-            before
-                .keys()
-                .filter(|path| !now.contains_key(*path))
-                .map(|path| (path, DELETED)),
-        );
-        if changes.is_empty() {
-            return Ok(());
-        }
-        changes.sort();
-        let changes: Vec<Value> = changes
-            .into_iter()
-            .map(|(path, kind)| json!({"uri": uri_of(path), "type": kind}))
-            .collect();
-        self.notify(
-            "workspace/didChangeWatchedFiles",
-            json!({"changes": changes}),
-        )
-    }
-
-    /// Closes file `path`, gone from disk since it was given.
-    pub fn close(&self, path: &Path) -> anyhow::Result<()> {
-        let uri = uri_of(path);
-        {
-            // A file gone has no problems left to tell.
-            let mut state = self.state();
-            state.diagnostics.remove(&uri);
-            if state.opened.remove(&uri).is_none() {
-                return Ok(());
-            }
-        }
-        self.notify(
-            "textDocument/didClose",
-            json!({"textDocument": {"uri": uri}}),
-        )
-    }
-
-    /// The language `path` was given as, if it was.
-    pub fn language_of(&self, path: &Path) -> Option<String> {
-        self.state()
-            .opened
-            .get(&uri_of(path))
-            .map(|(_, language, _)| language.clone())
     }
 
     /// Waits until it's quiet with no work in progress, and, for `file`
@@ -529,6 +430,11 @@ impl Lsp {
         all
     }
 
+    /// Whether it published more than is kept: what's kept isn't all.
+    pub fn unkept(&self) -> bool {
+        self.state().unkept
+    }
+
     /// Asks it to shut down, then stops its group: what it started too.
     #[expect(
         clippy::disallowed_methods,
@@ -541,7 +447,10 @@ impl Lsp {
         if self.ended().is_none() {
             let deadline = Instant::now() + limits().stop();
             if self.request("shutdown", Value::Null, deadline).is_ok() {
-                let _ = self.notify("exit", Value::Null);
+                link_format::Reported::reported(
+                    self.notify("exit", Value::Null),
+                    "tell the language server to exit",
+                );
             }
             let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
             while Instant::now() < deadline {
@@ -556,9 +465,10 @@ impl Lsp {
             // SAFETY: a signal to the process group the server leads.
             unsafe { libc::kill(-self.group, libc::SIGKILL) };
         }
+        self.input.close();
         let mut child = self.child.lock().unwrap_or_else(|e| e.into_inner());
-        let _ = child.kill();
-        let _ = child.wait();
+        link_format::Reported::reported(child.kill(), "stop a child program");
+        link_format::Reported::reported(child.wait(), "wait for a child program");
     }
 }
 
@@ -583,9 +493,23 @@ fn keep_errors(mut errors: impl Read, shared: &Shared) {
     shared.changed.notify_all();
 }
 
+/// Says a server that closed its input ended, for `err`, unless the end of
+/// its output says why within `errors-wait-ms`.
+fn closed_input(shared: &Shared, err: &std::io::Error) {
+    let state = shared.state.lock().unwrap_or_else(|e| e.into_inner());
+    let (mut state, _) = shared
+        .changed
+        .wait_timeout_while(state, limits().errors_wait(), |state| state.ended.is_none())
+        .unwrap_or_else(|e| e.into_inner());
+    if state.ended.is_none() {
+        state.ended = Some(format!("it reads nothing more: {err}"));
+        shared.changed.notify_all();
+    }
+}
+
 /// Reads what the server sends until it ends, answering its requests on
 /// `input`.
-fn read(output: impl Read, shared: &Shared, input: &Mutex<ChildStdin>, root: &Path) {
+fn read(output: impl Read, shared: &Shared, input: &Input, root: &Path) {
     let settings = &shared.settings;
     let mut output = BufReader::new(output);
     let why = loop {
@@ -608,8 +532,10 @@ fn read(output: impl Read, shared: &Shared, input: &Mutex<ChildStdin>, root: &Pa
             }
             (Some(method), Some(id)) => {
                 let reply = answer(method, message.get("params"), root, settings, id.clone());
-                let mut input = input.lock().unwrap_or_else(|e| e.into_inner());
-                let _ = write_message(&mut *input, &reply);
+                // Never waited on: what it says is read whatever it reads.
+                if let Err(why) = input.push(framed(&reply), Instant::now()) {
+                    link_format::aside_failed("answer the language server", &format!("{why:?}"));
+                }
             }
             (Some(method), None) => {
                 let params = message.get("params").cloned().unwrap_or(Value::Null);
@@ -673,12 +599,25 @@ fn heard(state: &mut State, method: &str, params: Value) -> bool {
             };
             // Named as this client names it, however the server encoded it.
             let uri = normal(uri);
-            let mut diagnostics = match params.get("diagnostics") {
-                Some(Value::Array(list)) => list.clone(),
-                _ => Vec::new(),
-            };
-            diagnostics.truncate(limits().diagnostics_max);
-            *state.published.entry(uri.clone()).or_default() += 1;
+            let listed = params.get("diagnostics").and_then(Value::as_array);
+            let listed = listed.map(Vec::as_slice).unwrap_or_default();
+            let mut diagnostics: Vec<Value> = listed
+                .iter()
+                .take(limits().diagnostics_max)
+                .map(trimmed)
+                .collect();
+            if state.opened.contains_key(&uri) {
+                *state.published.entry(uri.clone()).or_default() += 1;
+            } else {
+                // Of files it wasn't given it can name any number.
+                let others = state.diagnostics.iter().filter(|(other, _)| **other != uri);
+                let kept: usize = others.map(|(_, list)| list.len()).sum();
+                let room = limits().diagnostics_kept.saturating_sub(kept);
+                let long = uri.len() > limits().path_max * PERCENT;
+                let most = if long { 0 } else { room };
+                state.unkept |= diagnostics.len() > most;
+                diagnostics.truncate(most);
+            }
             match diagnostics.is_empty() {
                 true => state.diagnostics.remove(&uri),
                 false => state.diagnostics.insert(uri, diagnostics),
@@ -687,8 +626,8 @@ fn heard(state: &mut State, method: &str, params: Value) -> bool {
         }
         "$/progress" => {
             let token = match params.get("token") {
-                Some(Value::String(token)) => token.clone(),
-                Some(token) => token.to_string(),
+                Some(Value::String(token)) => capped(token, limits().line_max),
+                Some(token) => capped(&token.to_string(), limits().line_max),
                 None => return false,
             };
             match params.pointer("/value/kind").and_then(Value::as_str) {
@@ -710,6 +649,34 @@ fn heard(state: &mut State, method: &str, params: Value) -> bool {
         }
         _ => false,
     }
+}
+
+/// The bytes a URI may take for each of its path's: `%2F`.
+const PERCENT: usize = 3;
+
+/// What's used of a `diagnostic`, each string of it capped.
+fn trimmed(diagnostic: &Value) -> Value {
+    let text = |name: &str, most: usize| {
+        let text = diagnostic.get(name).and_then(Value::as_str)?;
+        Some(capped(text.trim(), most))
+    };
+    let mut kept = json!({"message": text("message", limits().message_max).unwrap_or_default()});
+    if let Some(start) = diagnostic.pointer("/range/start") {
+        let part = |name: &str| start.get(name).and_then(Value::as_u64);
+        kept["range"] = json!({"start": {"line": part("line"), "character": part("character")}});
+    }
+    if let Some(severity) = diagnostic.get("severity").and_then(Value::as_u64) {
+        kept["severity"] = json!(severity);
+    }
+    if let Some(source) = text("source", limits().label_max) {
+        kept["source"] = json!(source);
+    }
+    match diagnostic.get("code") {
+        Some(Value::String(code)) => kept["code"] = json!(capped(code, limits().label_max)),
+        Some(Value::Number(code)) => kept["code"] = json!(code.to_string()),
+        _ => {}
+    }
+    kept
 }
 
 /// The reply to the server's request `method`, as a client offering
@@ -788,10 +755,15 @@ fn normal(uri: &str) -> String {
     }
 }
 
+/// One message, framed.
+fn framed(message: &Value) -> Vec<u8> {
+    let body = message.to_string();
+    format!("Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+}
+
 /// Writes one message, framed.
 pub fn write_message(out: &mut impl Write, message: &Value) -> std::io::Result<()> {
-    let body = message.to_string();
-    write!(out, "Content-Length: {}\r\n\r\n{body}", body.len())?;
+    out.write_all(&framed(message))?;
     out.flush()
 }
 

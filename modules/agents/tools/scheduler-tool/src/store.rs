@@ -115,6 +115,21 @@ struct Kept {
 }
 
 impl Memory {
+    /// `jobs`, each in its place.
+    pub(crate) fn holding(jobs: impl IntoIterator<Item = (Place, Job)>) -> Self {
+        let memory = Self::default();
+        memory.kept().jobs = jobs
+            .into_iter()
+            .map(|(place, job)| ((place, job.id.clone()), job))
+            .collect();
+        memory
+    }
+
+    /// Every job, by its place and ID.
+    pub(crate) fn all(&self) -> std::collections::BTreeMap<(Place, String), Job> {
+        self.kept().jobs.clone()
+    }
+
     fn kept(&self) -> std::sync::MutexGuard<'_, Kept> {
         self.kept.lock().unwrap_or_else(|e| e.into_inner())
     }
@@ -291,7 +306,7 @@ impl Located for Bridge {
 }
 
 /// A job as the store keeps it.
-fn kept(job: &Job) -> anyhow::Result<link_store_contract::store::Job> {
+pub(crate) fn kept(job: &Job) -> anyhow::Result<link_store_contract::store::Job> {
     Ok(link_store_contract::store::Job {
         id: job.id.clone(),
         spec: serde_json::to_value(job)?,
@@ -301,7 +316,16 @@ fn kept(job: &Job) -> anyhow::Result<link_store_contract::store::Job> {
 
 /// A job from what the store keeps: none for one that isn't a job.
 fn unkept(job: link_store_contract::store::Job) -> Option<Job> {
-    serde_json::from_value(job.spec).ok()
+    match serde_json::from_value(job.spec) {
+        Ok(job) => Some(job),
+        Err(err) => {
+            crate::warn_why(
+                sentence!("A saved scheduler job could not be read; its file was kept."),
+                &err.into(),
+            );
+            None
+        }
+    }
 }
 
 impl<T: Located> JobStore for T {

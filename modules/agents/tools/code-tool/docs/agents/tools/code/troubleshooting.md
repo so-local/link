@@ -28,6 +28,19 @@ programs its sandbox file names. Add the server to `[commands]`, then
 No language Link knows serves that extension. Add the language under
 `[tool.code.servers]`.
 
+## "no file ... in your files folder or a folder of your owner's you're granted"
+
+The path names nothing there, or a file elsewhere, which is said in the
+same words so an agent never learns which of your other files exist. To
+let it ask about a folder of yours, grant the folder with
+[`lnk agent permission add --files.read`](../../../../../../agent/docs/tooling/sandbox/permissions/README.md#choose-what-your-agent-can-reach).
+
+## "the language server stopped reading what it's sent"
+
+The server left more than 64 MB of files unread, so nothing more is
+sent to it. Restart your agent to start the server again. A server that
+does it every time is stuck on something in the project.
+
 ## Diagnostics say the server was still working
 
 A server's start or a large project's first index took longer than the

@@ -3,7 +3,7 @@
 //! harness to reach as a tool:
 //!
 //! ```sh
-//! lnk-browser-tool serve --profile <folder> [--chromium <program>] [--floor owner|member] [--internet-host <host>]... [--private-host <host>]... [--upstream <route>] [-- <lnk> sandbox run]
+//! lnk-browser-tool serve --profile <folder> [--chromium <program>] [--agent-write <folder>]... [--floor owner|member] [--internet-host <host>]... [--private-host <host>]... [--upstream <route>] [-- <lnk> sandbox run]
 //! ```
 //!
 //! On Linux the browser runs in the sandbox after `--`, the browser's own
@@ -28,6 +28,7 @@ fn config_of(given: BrowserToolServeArgs) -> Config {
     Config {
         profile: given.profile,
         chromium: given.chromium,
+        agent_write: given.agent_write,
         internet_hosts: given.internet_host,
         private_hosts: given.private_host,
         floor: match given.floor {
@@ -39,6 +40,8 @@ fn config_of(given: BrowserToolServeArgs) -> Config {
         wall: link_browser_tool::Wall::here(),
         sandbox: given.sandbox,
         upstream: given.upstream,
+        idle: given.idle_ms.map(std::time::Duration::from_millis),
+        asked_idle: given.asked_idle_ms.map(std::time::Duration::from_millis),
     }
 }
 
@@ -61,7 +64,7 @@ fn try_main(_out: &mut Out) -> anyhow::Result<Done> {
             let browser = Browser::new(config_of(given))?;
             mcp::serve(
                 browser,
-                std::io::stdin().lock(),
+                std::io::BufReader::new(std::io::stdin()),
                 link_format::streams::protocol(),
             )
         }
@@ -71,6 +74,7 @@ fn try_main(_out: &mut Out) -> anyhow::Result<Done> {
         // reads them.
         Command::BrowserToolOpen(_)
         | Command::BrowserToolRead(_)
+        | Command::BrowserToolFind(_)
         | Command::BrowserToolClick(_)
         | Command::BrowserToolType(_)
         | Command::BrowserToolSelect(_)

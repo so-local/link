@@ -5,6 +5,7 @@
 
 pub mod bridge;
 mod format;
+mod kept;
 pub mod native;
 
 use link_harness_contract::harness::State;

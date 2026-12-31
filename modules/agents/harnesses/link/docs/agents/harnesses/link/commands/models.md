@@ -6,7 +6,7 @@ hard it thinks and whether it's asked fast, without a restart.
 ## The model namespace
 
 The model's commands are the model namespace's actions, as [`lnk model`](../../../../../../../model/docs/agents/models/README.md#models)
-has them: [`/model:show`](../../../../../../../model/docs/agents/models/guide.md#where-things-live) says what Link knows of the conversation's
+has them: [`/model:show`](../../../../../../../model/docs/agents/models/README.md#where-things-live) says what Link knows of the conversation's
 model, its provider, window, longest answer, how it thinks and its
 price, and [`/model:list`](../../../../../../../model/docs/agents/models/README.md#list) names the models its provider offers that its
 specification allows (`[model] allow`), as the provider's own list says.

@@ -4,9 +4,9 @@
 use std::path::Path;
 
 use link_format::{
-    Command as Next, Count, Done, Exit, Fields, Foreign, Name, Note, Out, Path as Where, Phrase,
-    Product, Prose, Question, Refuser, Report, Section, Sentence, Success, Table, Text, Value,
-    Verbatim, WithinExt, cmd, phrase, prose, sentence,
+    Command as Next, Count, Detail, Done, Exit, Fields, Foreign, Name, Note, Out, Path as Where,
+    Phrase, Product, Prose, Question, Refuser, Report, Section, Sentence, Success, Table, Text,
+    Value, Verbatim, WithinExt, cmd, phrase, prose, sentence,
 };
 use link_storage::cli::{self, Command};
 use link_storage::clouds::{Account, Cloud, Clouds, Kind, Only, check_name};
@@ -16,7 +16,7 @@ use link_storage::files::{self, Folder, Owner, PERSONAL, human};
 use link_storage::manifest::{Locked, Manifest};
 use link_storage::ops::{self, Checked};
 use link_storage::owners;
-use link_storage::rclone::{self, Rclone};
+use link_storage::rclone::{self, Asks, Rclone, Setting};
 use link_storage::said::{self, said};
 
 mod connecting;
@@ -37,6 +37,7 @@ fn main() -> std::process::ExitCode {
     link_core::saved::own(&[
         link_storage::clouds::saved,
         link_storage::ids::saved,
+        link_storage::made_keys::saved,
         link_storage::manifest::saved,
         link_storage::rclone::keychain_saved,
     ]);
@@ -67,15 +68,25 @@ fn declined(says: Sentence) -> anyhow::Error {
     said(Report::refusal(Refuser::Person, says))
 }
 
-/// What a hidden command prints for the program that runs it (`export`,
-/// `keys`, `label`, `find`, `restore`): JSON on stdout, with or without
-/// `--json`, since that output is its interface, read by the module that
-/// keeps an owner and never shown to a person.
+/// What a hidden command prints for the program that runs it (`label`,
+/// `find`, `restore`): JSON on stdout, with or without `--json`, since that
+/// output is its interface, read by the module that keeps an owner. One
+/// that holds a credential (`export`, `keys`) is [`Out::reply_private`]'s.
 fn plumbing(out: &mut Out, answer: &serde_json::Value) {
     out.reply(answer);
     if !out.is_json() {
         out.data(format!("{answer}\n").as_bytes());
     }
+}
+
+/// Refuses `export` and `keys` on a terminal, before a key is made.
+fn only_to_a_program(out: &Out) -> Result<(), Report> {
+    out.check_private().map_err(|report| {
+        report.next(
+            cmd!("lnk storage list"),
+            phrase!("see your clouds and buckets without their keys"),
+        )
+    })
 }
 
 fn try_main(out: &mut Out) -> Result<Done, Report> {
@@ -93,7 +104,11 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 keys: vec![],
                 first: "lnk storage push copies your files to your clouds first.".into(),
                 secrets: None,
+                coordination: Vec::new(),
+                needs: Vec::new(),
                 credentials: vec![],
+                outside: false,
+                in_use: false,
             },
             u::Part {
                 name: "buckets".into(),
@@ -226,6 +241,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 archive,
                 flags,
                 all: recheck,
+                gather: None,
             };
             ended(
                 push(
@@ -251,16 +267,19 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             yes,
             flags,
         }) => ended(
-            pull(
-                out,
-                &paths,
-                &Only {
-                    clouds: cloud.into_iter().collect(),
-                    remotes: remote.into_iter().collect(),
-                },
-                &Download { replace, flags },
-                yes,
-            ),
+            Download::new(replace, flags.clone()).and_then(|options| {
+                pull(
+                    out,
+                    &paths,
+                    &flags,
+                    &Only {
+                        clouds: cloud.into_iter().collect(),
+                        remotes: remote.into_iter().collect(),
+                    },
+                    &options,
+                    yes,
+                )
+            }),
             sentence!("The files could not be pulled."),
             cmd!("lnk storage list --tree"),
             phrase!("see what the clouds hold"),
@@ -273,12 +292,13 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         ),
         Command::StorageExport(cli::StorageExportArgs { owner }) => {
             let owner = owner_named(&owner)?;
+            only_to_a_program(out)?;
             let exported = owners::export(&owner)
                 .and_then(|e| Ok(serde_json::to_value(e)?))
                 .map_err(|err| {
                     said::failed(sentence!("Its buckets could not be exported."), err)
                 })?;
-            plumbing(out, &exported);
+            out.reply_private(&exported)?;
             Ok(Done::shown())
         }
         Command::StorageAdopt(cli::StorageAdoptArgs { owner }) => ended(
@@ -300,16 +320,22 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         ),
         Command::StorageKeys(cli::StorageKeysArgs { owner }) => {
             let owner = owner_named(&owner)?;
+            only_to_a_program(out)?;
             let keys = owners::keys(&owner)
                 .and_then(|k| Ok(serde_json::to_value(k)?))
                 .map_err(|err| said::failed(sentence!("Its keys could not be made."), err))?;
-            plumbing(out, &keys);
+            out.reply_private(&keys)?;
             Ok(Done::shown())
         }
-        Command::StorageRevoke(cli::StorageRevokeArgs { owner }) => {
+        Command::StorageRevoke(cli::StorageRevokeArgs { owner, gone }) => {
             let owner = owner_named(&owner)?;
             ended(
-                owners::revoke(&owner).map(|()| Done::shown()),
+                owners::revoke(&owner, gone.as_deref()).map(|()| {
+                    Done::success(sentence!(
+                        "No key Link made for the buckets of {} is left.",
+                        owner.as_str()
+                    ))
+                }),
                 sentence!("Its keys could not be revoked."),
                 cmd!("lnk storage list"),
                 phrase!("see the clouds that are connected"),
@@ -361,11 +387,11 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         Command::StorageRclone(cli::StorageRcloneArgs { args }) => {
             // rclone writes to the terminal itself.
             let rclone = Rclone::new()
-                .map_err(|err| said::failed(sentence!("rclone could not be made ready."), err))?;
+                .map_err(|err| said::failed(sentence!("Making rclone ready didn't work."), err))?;
             let _ = out.hand_over();
-            let code = rclone
-                .passthrough(&args)
-                .map_err(|err| said::failed(sentence!("rclone could not run."), err))?;
+            let code = rclone.passthrough(&args).map_err(|err| {
+                said::failed(sentence!("That rclone command didn't finish."), err)
+            })?;
             Ok(Done::passed(code))
         }
         Command::StorageRemove(cli::StorageRemoveArgs {
@@ -449,12 +475,16 @@ fn owner_id(named: Option<&str>) -> Result<Owner, Report> {
         [one] => Ok(one.owner.as_ref().expect("an owner's folder").id.clone()),
         [] => Err(usage(
             sentence!("No folder here is an owner's."),
-            cmd!("lnk storage connect <type> --owner <kind>:<name> --owner-bucket <bucket>"),
+            cmd!(
+                "lnk storage connect <type> --bucket <bucket> --owner <kind>:<name> --owner-bucket <bucket>"
+            ),
             phrase!("name the owner the bucket is for"),
         )),
         _ => Err(usage(
             sentence!("More than one folder here is an owner's."),
-            cmd!("lnk storage connect <type> --owner <kind>:<name> --owner-bucket <bucket>"),
+            cmd!(
+                "lnk storage connect <type> --bucket <bucket> --owner <kind>:<name> --owner-bucket <bucket>"
+            ),
             phrase!("name the one you mean"),
         )),
     }
@@ -642,6 +672,68 @@ fn confirm(out: &mut Out, question: Sentence, yes: bool) -> anyhow::Result<bool>
         .map_err(said)
 }
 
+/// Asks what rclone's setup does, as it says to ([`Setting`]).
+fn ask_setting(out: &mut Out, setting: &Setting) -> anyhow::Result<String> {
+    if let Some(why) = &setting.refused {
+        out.now(Note(Sentence::adopt(&format!("That wasn't taken: {why}"))));
+    }
+    let prompt = Sentence::adopt(&setting.prompt);
+    let chosen = matches!(setting.asks, Asks::OneOf { .. });
+    let mut about = Verbatim::new();
+    for line in &setting.about {
+        about = about.line(line.as_str());
+    }
+    for (value, says) in setting.suggested.iter().filter(|_| !chosen) {
+        about = match says.is_empty() {
+            true => about.line(value.as_str()),
+            false => about.commented(value.as_str(), says.as_str()),
+        };
+    }
+    Ok(match &setting.asks {
+        Asks::Hidden { optional } => {
+            let question = Question::hidden(prompt).about(about);
+            let question = match optional {
+                true => question.blank("its default"),
+                false => question,
+            };
+            out.ask(question).map_err(said)?.expose_owned()
+        }
+        Asks::YesNo { default } => out
+            .ask(Question::confirm(prompt, *default).about(about))
+            .map_err(said)?
+            .to_string(),
+        Asks::OneOf { default } => {
+            let options = setting
+                .suggested
+                .iter()
+                .map(|(value, says)| {
+                    (
+                        Value::from(value.as_str()),
+                        phrase!("{}", Foreign::new(says)),
+                    )
+                })
+                .collect();
+            let question = Question::choose(prompt, options).about(about);
+            let question = match default {
+                Some(default) => question.default(*default),
+                None => question,
+            };
+            setting.suggested[out.ask(question).map_err(said)?]
+                .0
+                .clone()
+        }
+        Asks::Text { default } => {
+            let question = Question::text(prompt).about(about);
+            let question = match default.as_deref() {
+                Some("") => question.blank("none"),
+                Some(default) => question.default(default),
+                None => question,
+            };
+            out.ask(question).map_err(said)?
+        }
+    })
+}
+
 /// What the library asks of the person while connecting, asked with
 /// `out`; `yes` (`--yes`) says yes to a bucket it makes.
 fn asking(out: &mut Out, yes: bool) -> impl FnMut(Asked) -> anyhow::Result<String> + '_ {
@@ -675,6 +767,7 @@ fn asking(out: &mut Out, yes: bool) -> impl FnMut(Asked) -> anyhow::Result<Strin
             )))
             .map_err(said)?
             .expose_owned()),
+        Asked::Setting(setting) => ask_setting(out, setting),
         // A new bucket's password is made; a bucket that exists needs the
         // one saved when it was made.
         Asked::Password {

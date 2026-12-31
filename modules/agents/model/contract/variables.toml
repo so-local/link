@@ -4,6 +4,15 @@ schema = 1
 type = "string"
 description = "The fallback model's namespace, handed to a sandbox whose grant has one, beside `LNK_MODEL_URL`"
 
+[defines.LNK_MODEL_REFUSAL_URL]
+type = "string"
+description = "Where whatever runs an agent's harness asks its models' bridge which refusal ended a turn"
+
+[[uses]]
+name = "LNK_MODEL_REFUSAL_URL"
+access = ["read", "forward"]
+context = "runtime"
+
 [[uses]]
 name = "LNK_MODEL_URL"
 access = ["forward"]

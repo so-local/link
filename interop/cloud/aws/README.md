@@ -8,7 +8,7 @@ adapter for you, so you never type `lnk-aws` yourself.
 
 ## Docs
 
-- [Amazon Web Services](docs/services/cloud/aws.md): `lnk-aws` is the AWS adapter: accounts, buckets, boxes and images on Amazon Web Services, through the `aws` CLI
+- [Amazon Web Services](docs/services/cloud/aws.md): Run your boxes and keep your storage in your own AWS account
 
 <!-- docs-tree:end -->
 

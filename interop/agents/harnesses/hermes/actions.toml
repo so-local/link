@@ -13,14 +13,19 @@ harness-contract = [
     "harness-contract.harness-contract.connections",
     "harness-contract.harness-contract.written",
     "harness-contract.harness-contract.native",
+    "harness-contract.harness-contract.logins",
     "harness-contract.harness-contract.traces",
+    "harness-contract.harness-contract.secrets",
     "harness-contract.harness-contract.internet-hosts",
     "harness-contract.harness-contract.needs",
     "harness-contract.harness-contract.serve",
     "harness-contract.harness-contract.link",
+    "harness-contract.harness-contract.conversation",
     "harness-contract.state.show",
     "harness-contract.state.export",
     "harness-contract.state.schedules",
+    "harness-contract.conversations.list",
+    "harness-contract.conversations.create",
 ]
 
 # Its own: the protocol's clear-schedules, with the context its exported

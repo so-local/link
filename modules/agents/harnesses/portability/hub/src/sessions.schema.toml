@@ -12,7 +12,7 @@ encoding = "json"
 
 [[files]]
 location = "lnk.agent-data"
-path = "*/harnesses/deepseek/.deepseek/threads.json"
+path = "*/harnesses/deepseek/.dsh/threads.json"
 encoding = "json"
 
 [[files]]
@@ -27,20 +27,20 @@ encoding = "json"
 
 [[files]]
 location = "lnk.shared-harnesses"
-path = "*/sessions.json"
+path = "*/home/sessions.json"
 encoding = "json"
 
 [[files]]
 location = "lnk.shared-harnesses"
-path = "*/.deepseek/threads.json"
+path = "*/home/.dsh/threads.json"
 encoding = "json"
 
 [[files]]
 location = "lnk.shared-harnesses"
-path = "*/.hermes/link-threads.json"
+path = "*/home/.hermes/link-threads.json"
 encoding = "json"
 
 [[files]]
 location = "lnk.shared-harnesses"
-path = "*/.openclaw/link-threads.json"
+path = "*/home/.openclaw/link-threads.json"
 encoding = "json"

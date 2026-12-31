@@ -123,7 +123,7 @@ fn join(mut client: TcpStream, to: u16) -> std::io::Result<()> {
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn git_over_ssh_goes_through_the_proxy() {
-    if !gate::bubblewrap() {
+    if !gate::sandbox_with_landlock() {
         return;
     }
     let Some(sshd_program) = gate::sshd() else {
@@ -250,7 +250,7 @@ fn echo() -> u16 {
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn a_database_port_is_reached_by_name() {
-    if !gate::bubblewrap() {
+    if !gate::sandbox_with_landlock() {
         return;
     }
     let upstream = socks_to(echo());
@@ -308,10 +308,9 @@ print("\n".join(out))
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn a_wildcard_endpoint_is_reached_through_the_sandboxs_dns() {
-    if !gate::bubblewrap() {
+    if !gate::sandbox_with_landlock() {
         return;
     }
-    let landlock = crate::landlock();
     let upstream = socks_to(echo());
     let program = r#"
 import socket
@@ -356,7 +355,7 @@ print("\n".join(out))
         open
     };
     for (as_nobody, listed) in [(false, false), (false, true), (true, false), (true, true)] {
-        if (as_nobody && !nobody) || (listed && !landlock) {
+        if as_nobody && !nobody {
             continue;
         }
         let root = TempDir::new(&format!("tcp-wild-{as_nobody}-{listed}"));

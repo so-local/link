@@ -14,7 +14,11 @@ each kind.
 
 ### References
 
-- [Specification Commands](docs/more/reference/modules/tooling/spec.md): Every command the `spec` module offers, from its declarations, in order of the resource each acts on
+- [Specification Commands](docs/more/reference/modules/tooling/spec.md): Look up what each command does and the flags it takes
+
+### More
+
+- [Troubleshooting](docs/config/specs/guides/kinds/troubleshooting.md): What to do when `lnk spec` refuses a kind or a file, symptom by symptom
 
 <!-- docs-tree:end -->
 

@@ -11,18 +11,17 @@ that run anywhere also run on a box.
 ### Pages
 
 - [Boxes](docs/services/boxes/README.md): Create and manage computers in your own cloud account, with Local Link installed
-  - [Boxes Guide](docs/services/boxes/guide.md): A computer in your own cloud, running `lnk`
   - [Saved Images](docs/services/boxes/image/README.md): Save a configured box as an image, then reuse its disk in new boxes in the same cloud account
   - [Machine Sizes](docs/services/boxes/size/README.md): Preview the machines that match a box specification before you create a box
   - [Box Users](docs/services/boxes/user/README.md): Give people Linux logins on a box, each confined by a sandbox specification
-  - [Box Life Cycle](docs/services/boxes/lifecycle/README.md): A box lives from `lnk box create` until `lnk box delete`, and this page follows it through each stage
-  - [Reach a Box](docs/services/boxes/ssh.md): `lnk box ssh` opens a shell on a box, or runs one command there, over OpenSSH with Local Link's own key and a certificate that lasts an hour
+  - [Box Life Cycle](docs/services/boxes/lifecycle/README.md): A box lives from `lnk box create` until `lnk box delete`
+  - [Reach a Box](docs/services/boxes/ssh.md): Reaching a box means opening a shell on the box, or running one command there, over OpenSSH
 - [Box Specification Guide](docs/config/specs/guides/box.md): How Link reads a box specification, what its values mean and how it picks the machine
 
 ### References
 
 - [Box Specification](docs/config/specs/box.md): A box specification describes a machine in your own cloud as a TOML file: its CPUs, memory, disk, system and region, the `lnk` installed on it, what it attaches, and how a box made here is isolated
-- [Box Commands](docs/more/reference/modules/compute/box.md): Every command the `box` module offers, from its declarations, in order of the resource each acts on
+- [Box Commands](docs/more/reference/modules/compute/box.md): Look up what each command does and the flags it takes
 
 ### Packages
 

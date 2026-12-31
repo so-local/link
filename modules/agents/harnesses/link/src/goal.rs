@@ -5,6 +5,8 @@
 //! the owner's `/goal` message sets it, and a command's event ends it
 //! (`/goal --clear`, or the judge's or the limits' word), as `/new` does.
 
+use link_store_contract::store::conversations;
+
 use crate::event::{self, Event};
 
 /// How a turn toward a goal begins: the agent's own, never the owner's.
@@ -25,10 +27,49 @@ pub enum Verdict {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Goal {
     pub condition: String,
+    /// The number it was set under. A stop above it ends it.
+    pub number: link_interactions::stops::Number,
     /// The turns it took on its own toward it so far.
     pub turns: u32,
-    /// The tokens they spent, prompts and answers.
+    /// The tokens spent since it was set, prompts and answers, summaries
+    /// among them: as the provider counted each, else as Link estimates it.
     pub tokens: u64,
+    /// About what the next prompt holds of the conversation since it was
+    /// set: what an answer whose provider counts nothing is taken to read.
+    held: u64,
+}
+
+impl Goal {
+    fn new(condition: &str, number: link_interactions::stops::Number) -> Self {
+        Self {
+            condition: condition.to_string(),
+            number,
+            turns: 0,
+            tokens: 0,
+            held: 0,
+        }
+    }
+
+    /// Counts `event`'s tokens, an answer's or a summary's.
+    fn spend(&mut self, event: &Event) {
+        let written = crate::window::text_tokens(&event.text);
+        let written = crate::window::tokens(event).max(written) as u64;
+        let counted = event
+            .tokens
+            .as_ref()
+            .and_then(|tokens| tokens.total())
+            // not an error: an answer its provider didn't measure is estimated
+            .unwrap_or(0);
+        let spent = match counted {
+            0 => self.held.saturating_add(written),
+            counted => counted,
+        };
+        self.tokens = self.tokens.saturating_add(spent);
+        // A summary stands for what was read before it.
+        if event.role == event::SUMMARY {
+            self.held = written;
+        }
+    }
 }
 
 /// The message a goal's first turn is asked with: what the owner set.
@@ -40,10 +81,30 @@ pub fn set(condition: &str) -> String {
     )
 }
 
-/// The message of a turn the agent takes toward `goal`, and why the
-/// judge said it doesn't hold yet.
-pub fn going_on(goal: &Goal, why: &str) -> String {
-    format!("{GOING_ON}\n\n{}\n\n(Judged: {why})", goal.condition)
+/// The message of a turn the agent takes toward `goal`: the owner's own
+/// words alone. Why the judge said it doesn't hold yet is a model's, and
+/// is never kept as the owner's.
+pub fn going_on(goal: &Goal) -> String {
+    format!("{GOING_ON}\n\n{}", goal.condition)
+}
+
+/// Whether `event` asked a turn the agent took toward its goal on its own.
+pub fn is_going_on(event: &Event) -> bool {
+    event.from.is_none() && event.text.starts_with(GOING_ON)
+}
+
+/// Whether `event` asked a turn toward a goal: the owner's that set it, or
+/// the agent's own.
+pub fn is_toward(event: &Event) -> bool {
+    let line = crate::commands::line(event);
+    is_going_on(event) || matches!(conversations::goal(line), Some(conversations::Goal::Set(_)))
+}
+
+/// The limits a goal is pursued within, by its spec: none where it has no
+/// goals.
+pub fn limits(opinions: &link_agent_spec::Spec) -> Option<link_agent_spec::Goals> {
+    let on = opinions.commands.as_ref().and_then(|c| c.goal) == Some(true);
+    opinions.goals.clone().filter(|g| on && g.turns.is_some())
 }
 
 /// The goal `events`, a conversation from its last `/new` on, pursues:
@@ -59,29 +120,31 @@ pub fn current(events: &[Event]) -> Option<Goal> {
 /// as it's counted, and pursues nothing ([`pursued`]).
 pub fn advance(mut goal: Option<Goal>, events: &[Event]) -> Option<Goal> {
     for event in events {
-        let text = event.text.as_str();
+        match conversations::goal(crate::commands::line(event)) {
+            Some(conversations::Goal::Set(condition)) => {
+                goal = Some(Goal::new(condition, event.number));
+            }
+            Some(conversations::Goal::Ended) => {
+                goal = None;
+            }
+            None => {}
+        }
         match event.role.as_str() {
-            event::USER if event.from.is_none() => {
-                if let Some(rest) = text.strip_prefix("/goal ") {
-                    let condition = rest.split("\n\n").next().unwrap_or_default().trim();
-                    goal = Some(Goal {
-                        condition: condition.to_string(),
-                        turns: 0,
-                        tokens: 0,
-                    });
-                } else if text.starts_with(GOING_ON)
-                    && let Some(goal) = &mut goal
-                {
-                    goal.turns += 1;
+            event::USER if is_going_on(event) => {
+                if let Some(goal) = &mut goal {
+                    goal.turns = goal.turns.saturating_add(1);
                 }
             }
-            event::ASSISTANT => {
-                if let (Some(goal), Some(tokens)) = (&mut goal, &event.tokens) {
-                    goal.tokens += tokens.input + tokens.output;
+            event::ASSISTANT | event::SUMMARY => {
+                if let Some(goal) = &mut goal {
+                    goal.spend(event);
                 }
             }
-            event::COMMAND if text.starts_with(ENDED) || CLEAR_RAN.contains(&text) => goal = None,
             _ => {}
+        }
+        if let Some(goal) = &mut goal {
+            let more = crate::window::tokens(event) as u64;
+            goal.held = goal.held.saturating_add(more);
         }
     }
     goal
@@ -93,11 +156,10 @@ pub fn pursued(goal: Option<Goal>) -> Option<Goal> {
 }
 
 /// How a command's event that ends a goal begins.
-pub const ENDED: &str = "/goal ended:";
+pub const ENDED: &str = conversations::GOAL_ENDED;
 
-/// How a `/chat:goal --clear` that ran is kept: as its name, or as `/goal`,
-/// its alias and its name before the namespaces.
-const CLEAR_RAN: [&str; 2] = ["/chat:goal --clear", "/goal --clear"];
+/// Why a goal ended, when its owner stopped its chat.
+pub const YOU_STOPPED: &str = "you stopped it";
 
 /// What the judge is told: the goal, and the agent's last answer.
 pub const JUDGE: &str = "You judge whether an agent's goal holds, from its last answer. \
@@ -137,6 +199,12 @@ pub fn spent(goal: &Goal, limits: &link_agent_spec::Goals) -> Option<String> {
     {
         return Some(format!("it took {turns} turns, its most ([goals] turns)"));
     }
+    tokens_spent(goal, limits)
+}
+
+/// Why `goal` is left, if it spent its spec's `[goals] tokens`, which holds
+/// within a turn too.
+pub fn tokens_spent(goal: &Goal, limits: &link_agent_spec::Goals) -> Option<String> {
     match limits.tokens {
         Some(tokens) if goal.tokens >= tokens => Some(format!(
             "it spent {} tokens, past its most of {tokens} ([goals] tokens)",
@@ -144,6 +212,15 @@ pub fn spent(goal: &Goal, limits: &link_agent_spec::Goals) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+/// What ends a turn toward a goal whose tokens are spent, `why`
+/// ([`tokens_spent`]).
+pub fn ended_here(why: &str) -> String {
+    format!(
+        "[Link: this turn ended here, since its goal is left: {why}. Set the goal again to go \
+         on, or raise [goals] tokens in the agent's specification.]"
+    )
 }
 
 /// What `/goal` says of the goal of `events`, a conversation from its
@@ -188,19 +265,15 @@ mod tests {
     fn a_goal_is_read_from_its_conversation() {
         let mut answer = said(event::ASSISTANT, "done some");
         answer.tokens = Some(event::Tokens {
-            input: 900,
-            output: 100,
-            cached: 0,
+            uncached: Some(900),
+            output: Some(100),
+            ..Default::default()
         });
-        let goal = Goal {
-            condition: "tests pass".into(),
-            turns: 0,
-            tokens: 0,
-        };
+        let goal = Goal::new("tests pass", Default::default());
         let mut events = vec![
             said(event::USER, &set("tests pass")),
             answer.clone(),
-            said(event::USER, &going_on(&goal, "two fail")),
+            said(event::USER, &going_on(&goal)),
             answer,
         ];
         let now = current(&events).unwrap();
@@ -230,9 +303,9 @@ mod tests {
         assert_eq!(verdict("GOING two fail").0, Verdict::Going);
         assert_eq!(verdict("maybe?").0, Verdict::Going);
         let goal = Goal {
-            condition: "x".into(),
             turns: 3,
             tokens: 500,
+            ..Goal::new("x", Default::default())
         };
         let limits = |turns, tokens| link_agent_spec::Goals { turns, tokens };
         assert!(
@@ -246,5 +319,44 @@ mod tests {
                 .contains("500 tokens")
         );
         assert_eq!(spent(&goal, &limits(Some(4), Some(1000))), None);
+    }
+
+    /// The tokens limit holds whatever a provider reports: nothing at
+    /// all, or counts no sum holds. Summaries made meanwhile count too.
+    #[test]
+    fn the_tokens_limit_holds_whatever_is_reported() {
+        let limits = link_agent_spec::Goals {
+            turns: None,
+            tokens: Some(4000),
+        };
+        let answered = |role: &str, tokens: Option<event::Tokens>| {
+            let mut answer = said(role, &"word ".repeat(800));
+            answer.tokens = tokens;
+            answer
+        };
+        let counted = |input| {
+            Some(event::Tokens {
+                uncached: Some(input),
+                output: Some(1),
+                ..Default::default()
+            })
+        };
+        let set = said(event::USER, &set("tests pass"));
+        for (what, answers) in [
+            ("nothing", vec![answered(event::ASSISTANT, None); 4]),
+            (
+                "zeros",
+                vec![answered(event::ASSISTANT, Some(event::Tokens::default())); 4],
+            ),
+            (
+                "the most",
+                vec![answered(event::ASSISTANT, counted(u64::MAX)); 2],
+            ),
+            ("a summary", vec![answered(event::SUMMARY, counted(5000))]),
+        ] {
+            let events: Vec<Event> = [set.clone()].into_iter().chain(answers).collect();
+            let goal = current(&events).unwrap();
+            assert!(spent(&goal, &limits).is_some(), "{what}: {goal:?}");
+        }
     }
 }

@@ -11,10 +11,11 @@ They all share one repository folder. A Git worktree is a second
 working folder of the same repository, on its own branch, so each task
 edits only its own files and ends in its own branch and pull request.
 
-Make one for every task, whatever the checkout looks like. You can't
-see your other chats, and one may start a task here while you work: a
-clean checkout says nothing about the next minute. Two tasks in one
-checkout commit onto each other's branches.
+When the repository sits in a folder of its own, make one for every
+task, whatever the checkout looks like. You can't see your other chats,
+and one may start a task here while you work: a clean checkout says
+nothing about the next minute. Two tasks in one checkout commit onto
+each other's branches.
 
 ## Where Worktrees Go
 

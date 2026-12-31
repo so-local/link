@@ -1,4 +1,5 @@
-//! Authorization rules. Only a serialized engine commit can consume a claim.
+//! Authorization rules: what a question to allow something must hold, and
+//! what an answer allows.
 
 use anyhow::ensure;
 use link_interactions_contract::{approval::*, *};
@@ -18,10 +19,6 @@ pub fn validate(question: &QuestionSet) -> anyhow::Result<()> {
     ensure!(
         operation.source == question.requester.source,
         "wrong operation source"
-    );
-    ensure!(
-        operation.work == question.requester.work,
-        "wrong operation continuation"
     );
     ensure!(
         operation.schema == crate::constants::OPERATION_SCHEMA,
@@ -77,6 +74,9 @@ pub fn validate(question: &QuestionSet) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// What `response` allows of `question`. Only a plain yes allows it and
+/// only a no refuses it: a yes with a condition, or words with neither,
+/// has to be asked about again.
 pub fn decision(question: &QuestionSet, response: &ResponseValue) -> EffectState {
     if matches!(question.effect, Effect::ReplyOnly) {
         return EffectState::None;
@@ -84,12 +84,17 @@ pub fn decision(question: &QuestionSet, response: &ResponseValue) -> EffectState
     let ResponseValue::Submit(submission) = response else {
         return EffectState::Denied;
     };
-    let yes = submission
+    let mut said = submission
         .answers
         .values()
-        .any(|a| matches!(a, ItemAnswer::Confirmation { yes: true }));
-    if !yes {
-        return EffectState::Denied;
+        .filter_map(|answer| match answer {
+            ItemAnswer::Confirmation { yes } => Some(*yes),
+            _ => None,
+        });
+    match said.next() {
+        Some(true) => {}
+        Some(false) => return EffectState::Denied,
+        None => return EffectState::RequiresClarification,
     }
     if submission
         .comment
@@ -99,69 +104,6 @@ pub fn decision(question: &QuestionSet, response: &ResponseValue) -> EffectState
         return EffectState::RequiresClarification;
     }
     EffectState::Authorized
-}
-
-/// The source must hold its own execution fence until actual handoff.
-pub fn eligible(
-    question: &QuestionSet,
-    state: &EffectState,
-    checks: &SourceChecks,
-    now: u64,
-) -> anyhow::Result<()> {
-    ensure!(
-        *state == EffectState::Authorized,
-        "effect is not authorized and unclaimed"
-    );
-    ensure!(now < question.expires_at, "permission expired before claim");
-    let Effect::Authorize(operation) = &question.effect else {
-        anyhow::bail!("reply-only question");
-    };
-    ensure!(
-        operation.as_ref() == &checks.operation,
-        "operation or execution binding changed"
-    );
-    ensure!(
-        checks.authority_current && checks.generation_current && checks.control_fence_clear,
-        "source authority, generation or control fence refused the claim"
-    );
-    validate(question)
-}
-
-pub fn outcome(
-    state: &EffectState,
-    claim: &ClaimId,
-    outcome: EffectOutcome,
-) -> anyhow::Result<EffectState> {
-    let next = match outcome {
-        EffectOutcome::Applied { detail } => EffectState::Applied {
-            claim: claim.clone(),
-            detail,
-        },
-        EffectOutcome::Failed { reason } => EffectState::Failed {
-            claim: claim.clone(),
-            reason,
-        },
-        EffectOutcome::Unknown { reason } => EffectState::Unknown {
-            claim: claim.clone(),
-            reason,
-        },
-    };
-    if matches!(state, EffectState::Unknown {claim:current, ..} if current == claim)
-        && matches!(next, EffectState::Unknown { .. })
-    {
-        return Ok(state.clone());
-    }
-    ensure!(
-        matches!(state, EffectState::Applying { claim: current } if current == claim)
-            || (matches!(state, EffectState::Unknown {claim:current, ..} if current == claim)
-                && matches!(
-                    next,
-                    EffectState::Applied { .. } | EffectState::Failed { .. }
-                ))
-            || *state == next,
-        "effect claim or recorded outcome does not match"
-    );
-    Ok(next)
 }
 
 mod constants;

@@ -32,6 +32,10 @@
       "directory": "packages/digest"
     },
     {
+      "owner": "packages/model-stand-in",
+      "directory": "packages/model-stand-in"
+    },
+    {
       "owner": "packages/untrusted",
       "directory": "packages/untrusted"
     },
@@ -208,6 +212,10 @@
       "directory": "modules/agents/tools/memory-tool/document-converter"
     },
     {
+      "owner": "modules/agents/tools/notepad-tool",
+      "directory": "modules/agents/tools/notepad-tool"
+    },
+    {
       "owner": "modules/agents/tools/run-tool",
       "directory": "modules/agents/tools/run-tool"
     },
@@ -362,6 +370,10 @@
     {
       "owner": "modules/agents/tools/memory-tool/document-converter/contract",
       "directory": "modules/agents/tools/memory-tool/document-converter/contract"
+    },
+    {
+      "owner": "modules/agents/tools/notepad-tool/contract",
+      "directory": "modules/agents/tools/notepad-tool/contract"
     },
     {
       "owner": "modules/agents/agent/contract/place",

@@ -8,6 +8,15 @@ description = "Link Drive's folder, an absolute path."
 type = "string"
 description = "Run this rclone instead, unchecked (tests)."
 
+[defines.RCLONE_STATE]
+type = "string"
+description = "Which step of a storage type's setup rclone goes on with, handed to that run alone, since a command line would show it to every user of the machine."
+
+[[uses]]
+name = "RCLONE_STATE"
+access = ["set"]
+context = "runtime"
+
 [[uses]]
 name = "GOOGLE_APPLICATION_CREDENTIALS"
 access = ["unset", "forward"]
@@ -23,4 +32,4 @@ context = "runtime"
 "AWS_*" = "AWS's sign-in variables, removed from a run that signs in as a cloud's own account"
 
 [readers]
-"rclone::running::command" = "A cloud's sign-in variables, as its account returns them, handed to rclone's run"
+"rclone::running::command_on" = "A cloud's sign-in variables, as its account returns them, handed to rclone's run"

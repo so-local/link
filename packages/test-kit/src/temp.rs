@@ -71,6 +71,22 @@ impl TempDir {
         Self::short_with_limit(name, SHORT)
     }
 
+    /// A [`TempDir::short`] whose path goes through no link, as a Mac's
+    /// `/tmp` is one, to `/private/tmp`: for a home that holds both sockets
+    /// and SQLite databases, which refuse such a path.
+    #[cfg(unix)]
+    pub fn short_by_real_path(name: &str) -> TempDir {
+        let short = Path::new("/tmp");
+        let real = short.canonicalize().unwrap_or_else(|_| short.to_path_buf());
+        let dir = TempDir::under(&real, name);
+        assert!(
+            dir.0.as_os_str().len() <= SHORT,
+            "{} is longer than a short folder's {SHORT} bytes: name it more briefly than {name:?}",
+            dir.0.display()
+        );
+        dir
+    }
+
     /// A short folder with a smaller path budget, such as an SSH home
     /// whose control socket adds its own directories and temporary suffix.
     /// A suite folder that exceeds that budget falls back to `/tmp`.
@@ -100,10 +116,17 @@ impl TempDir {
     /// home the program was [given](crate::home)), which a checkout's
     /// `CARGO_TARGET_TMPDIR` can be too long to stand in for. Where
     /// neither is short, the one [`TempDir::short`] makes, which
-    /// [`out_of_tmp`] then says is in `/tmp`.
+    /// [`out_of_tmp`] then says is in `/tmp`. A `name` too long for a CI
+    /// account's cache folder fails on every machine, so one that fits
+    /// only where it was written is never left to fail there.
     ///
     /// [`out_of_tmp`]: crate::gate::out_of_tmp
     pub fn short_out_of_tmp(name: &str) -> TempDir {
+        const LONGEST: usize = SHORT - NAMING - RUNNER_CACHE.len();
+        assert!(
+            name.len() <= LONGEST,
+            "{name:?} is too long a name for a short folder in {RUNNER_CACHE}: use at most {LONGEST} bytes"
+        );
         let cache = std::env::var_os("XDG_CACHE_HOME")
             .map(PathBuf::from)
             .or_else(|| crate::home::account().map(|home| home.join(".cache")));
@@ -214,13 +237,19 @@ fn real_temp() -> PathBuf {
     temp.canonicalize().unwrap_or(temp)
 }
 
+/// The cache folder of GitHub's runner account, which runs the release's
+/// tests.
+const RUNNER_CACHE: &str = "/home/runner/.cache";
+
+/// What a folder's name takes beside `name`: the separator, `lnk-t`, a
+/// pid's 7 digits at most, two dashes and a count's two hex digits. It's
+/// counted exactly, since one more turned [`RUNNER_CACHE`] away and its
+/// tests fell to `/tmp`.
+const NAMING: usize = 1 + 5 + 7 + 2 + 2;
+
 /// `parent`, when absolute and short enough that `name`'s folder in it
 /// ([`TempDir::under`]'s `lnk-t<pid>-<n>-<name>`) is a short folder.
 fn short_parent(parent: Option<PathBuf>, name: &str) -> Option<PathBuf> {
-    // The separator, `lnk-t`, a pid's 7 digits at most, two dashes and a
-    // count's two hex digits: 17, counted exactly, since one more turned a
-    // CI account's `/home/runner/.cache` away and its tests fell to `/tmp`.
-    const NAMING: usize = 1 + 5 + 7 + 2 + 2;
     parent.filter(|p| p.is_absolute() && p.as_os_str().len() + NAMING + name.len() <= SHORT)
 }
 
@@ -284,6 +313,13 @@ mod tests {
         assert_eq!(dir.canonicalize().unwrap(), dir.to_path_buf());
     }
 
+    /// A short folder by its real path goes through no link.
+    #[test]
+    fn a_short_folder_by_its_real_path_is_no_link() {
+        let dir = TempDir::short_by_real_path("real");
+        assert_eq!(dir.canonicalize().unwrap(), dir.to_path_buf());
+    }
+
     /// A short folder leaves a socket's path room, and a long name is
     /// refused rather than left to fail where a socket is bound.
     #[test]
@@ -303,6 +339,15 @@ mod tests {
         assert!(dir.join(".lnk/safe/boxes/mux").as_os_str().len() + 1 + 40 + 17 <= 100);
     }
 
+    /// A name too long for the runner's cache folder fails here too,
+    /// however short this account's is.
+    #[test]
+    fn a_name_too_long_for_the_runner_is_refused_everywhere() {
+        let refused = std::panic::catch_unwind(|| TempDir::short_out_of_tmp(&"x".repeat(9)));
+        assert!(refused.is_err());
+        TempDir::short_out_of_tmp(&"x".repeat(8));
+    }
+
     /// A folder out of `/tmp` is made in the cache folder only where a
     /// socket's path under it still has room; a long or relative one is
     /// passed over, never used to make a folder too long.
@@ -315,10 +360,10 @@ mod tests {
         assert_eq!(short_parent(Some(".cache".into()), "runtime"), None);
         assert_eq!(short_parent(None, "runtime"), None);
         // GitHub's runner account, whose tests fell to `/tmp` before.
-        let runner = || Some(PathBuf::from("/home/runner/.cache"));
+        let runner = || Some(PathBuf::from(RUNNER_CACHE));
         assert_eq!(short_parent(runner(), "runtime"), runner());
         // What it makes there is a short folder, at the longest pid.
-        for parent in ["/home/me/.cache", "/home/runner/.cache"] {
+        for parent in ["/home/me/.cache", RUNNER_CACHE] {
             let made = format!("{parent}/lnk-t{}-ff-runtime", "9".repeat(7));
             assert!(made.len() <= SHORT, "{made}");
         }
@@ -371,7 +416,8 @@ mod suite_paths {
         let mut paths = Vec::new();
         for name in ["first", "second"] {
             let report = root.join(name);
-            let mut command = crate::env::command(std::env::current_exe().unwrap(), &root);
+            let mut command =
+                crate::env::command(link_secretive::process::program().unwrap(), &root);
             command
                 .args([
                     "--exact",

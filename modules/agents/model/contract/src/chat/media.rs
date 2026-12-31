@@ -92,6 +92,36 @@ impl Media {
     /// they say (an image or a PDF by its first bytes, text by being
     /// UTF-8); else why not, in words for the sender.
     pub fn new(media: &str, name: Option<&str>, bytes: Vec<u8>) -> Result<Self, String> {
+        let (kind, media, name) = Self::taken(media, name, &bytes)?;
+        Ok(Self {
+            kind,
+            media: media.to_string(),
+            name,
+            bytes,
+        })
+    }
+
+    /// Whether it's a PDF its maker locked: with a password no model has, or
+    /// only against printing or copying, which some providers read.
+    pub fn locked(&self) -> bool {
+        self.media == "application/pdf" && locked(&self.bytes)
+    }
+
+    /// Whether it's what [`Media::new`] would make of it, read where it is.
+    pub fn check(&self) -> Result<(), String> {
+        let (kind, ..) = Self::taken(&self.media, self.name.as_deref(), &self.bytes)?;
+        match kind == self.kind {
+            true => Ok(()),
+            false => Err("media kind differs from its MIME type".into()),
+        }
+    }
+
+    /// The kind, media type and name [`Media::new`] gives `bytes`.
+    fn taken(
+        media: &str,
+        name: Option<&str>,
+        bytes: &[u8],
+    ) -> Result<(Kind, &'static str, Option<String>), String> {
         let name = name
             .map(|name| name.rsplit(['/', '\\']).next().unwrap_or_default())
             .map(|name| link_format::clean(name.trim()))
@@ -113,15 +143,10 @@ impl Media {
         if bytes.len() as u64 > PART_MAX {
             return Err(format!("{what} is larger than {} MiB", PART_MAX >> 20));
         }
-        if !is(media, &bytes) {
+        if !is(media, bytes) {
             return Err(format!("{what} isn't what it says it is ({media})"));
         }
-        Ok(Self {
-            kind: *kind,
-            media: media.to_string(),
-            name,
-            bytes,
-        })
+        Ok((*kind, media, name))
     }
 
     /// It as a part kept in `file`.
@@ -204,15 +229,119 @@ pub struct Call {
     pub arguments: Value,
 }
 
-/// What a response cost in tokens, as the provider counts them.
+/// What a response cost in tokens, as its provider counts them: each
+/// kind its provider counts or prices apart in its own bucket, and none
+/// in a bucket its provider didn't report, never a zero standing for it.
+/// The buckets never overlap: the whole prompt is [`Tokens::prompt`],
+/// the whole answer [`Tokens::answer`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct Tokens {
-    /// The whole prompt, cached or not.
-    pub input: u64,
-    pub output: u64,
-    /// Of `input`, those read from the provider's cache.
-    pub cached: u64,
+    /// Of the prompt, those neither read from the provider's cache nor
+    /// written to it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub uncached: Option<u64>,
+    /// Of the prompt, those read from the provider's cache.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_read: Option<u64>,
+    /// Of the prompt, those written to the provider's cache, by how long
+    /// it keeps them (`5m`, `1h`, a [`crate::Offer`]'s `lasts`), since
+    /// each lifetime is priced apart: empty where its provider reported
+    /// no writes.
+    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub cache_write: std::collections::BTreeMap<String, u64>,
+    /// Of the prompt, those written to the cache at a lifetime its
+    /// provider didn't say.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_unsaid: Option<u64>,
+    /// Of the answer, those that aren't its thinking: its thinking too
+    /// where `thinking` is unknown, as a provider that doesn't count
+    /// thinking apart counts it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<u64>,
+    /// Of the answer, its thinking (reasoning), where its provider counts
+    /// it apart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub thinking: Option<u64>,
+}
+
+impl Tokens {
+    /// Whether its provider reported any bucket.
+    pub fn reported(&self) -> bool {
+        *self != Self::default()
+    }
+
+    /// The tokens written to the cache, at every lifetime: none where
+    /// its provider reported no writes.
+    pub fn written(&self) -> Option<u64> {
+        let by_lifetime = self
+            .cache_write
+            .values()
+            .copied()
+            .reduce(|sum, count| sum.saturating_add(count));
+        sum([by_lifetime, self.cache_write_unsaid])
+    }
+
+    /// The whole prompt, cached or not: none where its provider reported
+    /// none of its buckets.
+    pub fn prompt(&self) -> Option<u64> {
+        sum([self.uncached, self.cache_read, self.written()])
+    }
+
+    /// The whole answer, thinking included: none where its provider
+    /// reported neither bucket.
+    pub fn answer(&self) -> Option<u64> {
+        sum([self.output, self.thinking])
+    }
+
+    /// Every token, the prompt's and the answer's: none where its
+    /// provider reported nothing.
+    pub fn total(&self) -> Option<u64> {
+        sum([self.prompt(), self.answer()])
+    }
+
+    /// Its prompt's buckets alone.
+    pub fn prompt_part(&self) -> Tokens {
+        Tokens {
+            output: None,
+            thinking: None,
+            ..self.clone()
+        }
+    }
+
+    /// Its answer's buckets alone.
+    pub fn answer_part(&self) -> Tokens {
+        Tokens {
+            output: self.output,
+            thinking: self.thinking,
+            ..Tokens::default()
+        }
+    }
+
+    /// Adds `more`'s to each bucket: a bucket stays unknown only where
+    /// both are.
+    pub fn add(&mut self, more: &Tokens) {
+        let add = |mine: &mut Option<u64>, theirs: Option<u64>| {
+            *mine = sum([*mine, theirs]);
+        };
+        add(&mut self.uncached, more.uncached);
+        add(&mut self.cache_read, more.cache_read);
+        add(&mut self.cache_write_unsaid, more.cache_write_unsaid);
+        add(&mut self.output, more.output);
+        add(&mut self.thinking, more.thinking);
+        for (lasts, tokens) in &more.cache_write {
+            let mine = self.cache_write.entry(lasts.clone()).or_default();
+            *mine = mine.saturating_add(*tokens);
+        }
+    }
+}
+
+/// The sum of the known of `counts`: none where none is known.
+fn sum<const N: usize>(counts: [Option<u64>; N]) -> Option<u64> {
+    counts
+        .into_iter()
+        .flatten()
+        .reduce(|sum, count| sum.saturating_add(count))
 }
 
 pub const MEDIA: [&str; 14] = [
@@ -254,6 +383,44 @@ pub fn is(media: &str, bytes: &[u8]) -> bool {
         "audio/webm" => bytes.starts_with(&[0x1a, 0x45, 0xdf, 0xa3]),
         media if media.starts_with("text/") => std::str::from_utf8(bytes).is_ok(),
         _ => false,
+    }
+}
+
+/// Whether the PDF `bytes` is locked: its trailer names how it's encrypted
+/// (`/Encrypt 5 0 R`, or the dictionary itself). The words in its text name
+/// none.
+fn locked(bytes: &[u8]) -> bool {
+    const ENTRY: &[u8] = b"/Encrypt";
+    let mut entries = (bytes.windows(ENTRY.len()).enumerate()).filter(|(_, at)| *at == ENTRY);
+    entries.any(|(at, _)| {
+        let after = bytes[at + ENTRY.len()..].trim_ascii_start();
+        let number = after.iter().take_while(|b| b.is_ascii_digit()).count();
+        after.starts_with(b"<<") || (number > 0 && after[number..].starts_with(b" "))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A locked PDF is told from one that only speaks of it.
+    #[test]
+    fn a_locked_pdf_is_told_by_its_trailer() {
+        let read = |trailer: &str| {
+            let bytes = format!("%PDF-1.7\n{trailer}\n%%EOF").into_bytes();
+            Media::new("application/pdf", Some("deed.pdf"), bytes)
+                .unwrap()
+                .locked()
+        };
+        for locked in [
+            "trailer\n<< /Root 1 0 R /Encrypt 5 0 R >>",
+            "<</Encrypt<</Filter/Standard>>>>",
+        ] {
+            assert!(read(locked), "{locked}");
+        }
+        for open in ["(the /Encrypt entry)", "/EncryptMetadata true"] {
+            assert!(!read(open), "{open}");
+        }
     }
 }
 

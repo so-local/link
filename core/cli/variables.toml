@@ -202,6 +202,24 @@ access = ["read", "set", "unset"]
 context = "runtime"
 
 [[uses]]
+name = "LNK_COMPONENTS"
+access = ["set", "unset"]
+context = "runtime"
+
+[[uses]]
+name = "LNK_CORE_VERSION"
+access = ["set"]
+context = "runtime"
+
+[[uses]]
 name = "LNK_INNER"
+access = ["read"]
+context = "runtime"
+
+[readers]
+"source::command" = "The variable a source build lists its component folders by, named in source.toml (`LNK_COMPONENTS`), set for the build or removed from it."
+
+[[uses]]
+name = "LNK_SANDBOX_CALLER_ID"
 access = ["read"]
 context = "runtime"

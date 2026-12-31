@@ -10,7 +10,7 @@
 #
 #   bundle    a built-in bundle (devbox, link, prodbox, staging) or a spec's path from the repository root
 #   signer    link or staging, the environment's secret named SIGNING_SECRET
-#   targets   the targets to build, space-separated
+#   targets   the targets to build, space-separated, each one Link builds
 #   file      a file to seal with the bundle, by its path from the repository root
 name: bundle
 
@@ -29,6 +29,10 @@ on:
         description: "Targets, space-separated"
         required: true
         default: "aarch64-apple-darwin x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl"
+      releases:
+        description: "Release download source embedded in this bundle"
+        required: false
+        default: ""
       file:
         description: "A file to seal with it, by its path from the repository root"
         required: false
@@ -44,6 +48,10 @@ on:
       targets:
         type: string
         required: true
+      releases:
+        type: string
+        required: false
+        default: ""
       file:
         type: string
         required: false
@@ -51,6 +59,12 @@ on:
 
 permissions:
   contents: read
+
+# Named, so GitHub runs it with `pipefail`: a step fails when any part of
+# a pipe does.
+defaults:
+  run:
+    shell: bash
 
 env:
   # As checks.yml's: a bundle is built by the compiler that was tested.
@@ -63,19 +77,34 @@ jobs:
     outputs:
       matrix: ${{ steps.plan.outputs.matrix }}
     steps:
+      # Only the staging signer's bundle follows releases of its own: a
+      # build signed by any other follows Link's releases alone.
+      - name: Only the staging signer embeds a release source
+        if: ${{ inputs.releases != '' && inputs.signer != 'staging' }}
+        env:
+          RELEASES_SOURCE: ${{ inputs.releases }}
+          SIGNER: ${{ inputs.signer }}
+        run: |
+          echo "the $SIGNER signer embeds no release source, not '$RELEASES_SOURCE'" >&2
+          exit 1
       - id: plan
         env:
           TARGETS: ${{ inputs.targets }}
         run: |
-          matrix=$(for target in $TARGETS; do
+          # Only the targets Link builds, by their whole names. The loop is
+          # in no pipe, so a target it refuses ends the step.
+          parts=()
+          for target in $TARGETS; do
             case $target in
-              *-apple-darwin) os=macos-26 ;;
+              aarch64-apple-darwin | x86_64-apple-darwin) os=macos-26 ;;
               aarch64-unknown-linux-musl) os=ubuntu-24.04-arm ;;
               x86_64-unknown-linux-musl) os=ubuntu-24.04 ;;
               *) echo "no runner builds $target" >&2; exit 1 ;;
             esac
-            printf '{"target":"%s","os":"%s"}\n' "$target" "$os"
-          done | jq -sc '{include: .}')
+            parts+=("{\"target\":\"$target\",\"os\":\"$os\"}")
+          done
+          if [ "${#parts[@]}" -eq 0 ]; then echo "no target to build" >&2; exit 1; fi
+          matrix=$(printf '%s\n' "${parts[@]}" | jq -sc '{include: .}')
           echo "matrix=$matrix" >> "$GITHUB_OUTPUT"
 
   part:
@@ -84,12 +113,14 @@ jobs:
       fail-fast: true
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN" && rustup target add ${{ matrix.target }}
+      - env:
+          TARGET: ${{ matrix.target }}
+        run: rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal && rustup default "$RUST_TOOLCHAIN" && rustup target add "$TARGET"
       - if: contains(matrix.target, 'linux-musl')
         run: sudo apt-get update -q && sudo apt-get install -y -q musl-tools zstd
       - name: Build lnk bundle
@@ -99,13 +130,16 @@ jobs:
           BUNDLE: ${{ inputs.bundle }}
           SIGNER: ${{ inputs.signer }}
           TARGET: ${{ matrix.target }}
+          RELEASES_SOURCE: ${{ inputs.releases }}
         run: |
           case $BUNDLE in */*) given=(--spec "$GITHUB_WORKSPACE/$BUNDLE") ;; *) given=("$BUNDLE") ;; esac
           # A prod build's lnk is compiled to trust Link's signer, whose
           # public line is committed; with no secret here the part is
           # unsigned. Any other build's part names no signer.
           case $SIGNER in link) signer=link ;; *) signer=none ;; esac
-          ./target/debug/lnk-bundle create "${given[@]}" --target "$TARGET" --signer "$signer" \
+          releases=()
+          if [ -n "$RELEASES_SOURCE" ]; then releases+=(--releases "$RELEASES_SOURCE"); fi
+          ./target/debug/lnk-bundle create "${given[@]}" "${releases[@]}" --target "$TARGET" --signer "$signer" \
             --out "$RUNNER_TEMP/part"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -137,6 +171,7 @@ jobs:
           SIGNING_SECRET: ${{ secrets.SIGNING_SECRET }}
           SIGNING_SECRET_ML_DSA: ${{ secrets.SIGNING_SECRET_ML_DSA }}
           FILE: ${{ inputs.file }}
+          RELEASES_SOURCE: ${{ inputs.releases }}
         # Says first what reached this job, never the secret itself.
         run: |
           if [ -z "$SIGNING_SECRET" ]; then
@@ -169,7 +204,9 @@ jobs:
           for part in "$RUNNER_TEMP"/parts/part-*; do from+=(--from "$part"); done
           files=()
           if [ -n "$FILE" ]; then files+=(--file "$GITHUB_WORKSPACE/$FILE"); fi
-          ./target/debug/lnk-bundle create "${given[@]}" "${from[@]}" "${files[@]}" \
+          releases=()
+          if [ -n "$RELEASES_SOURCE" ]; then releases+=(--releases "$RELEASES_SOURCE"); fi
+          ./target/debug/lnk-bundle create "${given[@]}" "${from[@]}" "${files[@]}" "${releases[@]}" \
             --signer "$SIGNER" --signing-secret "$secret" --ml-dsa-secret "$ml_dsa_secret" \
             --out "$RUNNER_TEMP/bundle"
           rm -f "$secret" "$ml_dsa_secret"

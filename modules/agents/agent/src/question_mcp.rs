@@ -1,80 +1,133 @@
-//! The host-side tool adapter waits on a handle; response ingress stays independent.
+//! The question tool: each call asks in its agent's own question files and
+//! waits there, so response ingress stays independent.
 use anyhow::{Context, ensure};
 use link_agent::settings::Settings;
-use link_interactions::{sources, *};
+use link_connection_contract::access::{CALL_META, THREAD_META};
+use link_interactions::{
+    questions::{Asked, Call, Ending, How, Limits, Outcome, Questions, Waiting},
+    sources, *,
+};
 use serde_json::Value;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub(crate) fn offered() -> Value {
     serde_json::json!({"name":"question_create",
-        "description":"Ask the owner one related set of confirmation, text or choice questions and wait for its exact typed result. Mark recommendations explicitly. Preserve user qualifications and distinguish selected supplied wording from user-written text. Clarify material conflicts. Ordinary answers and automatic fallbacks grant no execution authority.",
+        "description":"Ask the owner one related set of confirmation, text or choice questions and wait for its exact typed result. Ordinary answers and automatic fallbacks grant no execution authority.",
         "inputSchema": QuestionProposal::schema()})
 }
 
-pub(crate) fn create(
-    agent: &Settings,
-    args: Value,
-    meta: &Value,
-) -> anyhow::Result<(Store, RequestId)> {
+fn create(agent: &Settings, args: Value, meta: &Value) -> anyhow::Result<Waiting> {
     let proposal: QuestionProposal = serde_json::from_value(args)?;
-    let thread = meta["link.local/thread"]
-        .as_str()
-        .context("question requires its calling conversation")?;
-    let attempt = meta["link.local/attempt"]
-        .as_str()
-        .context("this harness cannot bind a question to an exact attempt")?;
-    let call = meta["link.local/call"]
-        .as_str()
-        .context("question requires its original tool call")?;
+    let said = |key: &str| meta[key].as_str().filter(|said| !said.is_empty());
+    let thread = said(THREAD_META);
     ensure!(
-        !thread.is_empty()
-            && thread.len() <= 512
-            && !thread.chars().any(char::is_control)
-            && !attempt.is_empty()
-            && !call.is_empty(),
-        "invalid question continuation"
+        thread.is_none_or(|t| t.len() <= 512 && !t.chars().any(char::is_control)),
+        "the question's conversation has no name a chat could have"
     );
-    let store = Store::machine()?;
-    let token = meta["link.local/work"]
-        .as_str()
-        .context("this harness cannot authenticate the exact work")?;
     let spec = agent.spec()?.spec;
-    let wait = spec
-        .connections
-        .as_ref()
+    let connections = spec.connections.as_ref();
+    let wait = connections
         .and_then(|c| c.ask_wait)
         .context("agent has no question wait")?;
-    let fallback_wait = wait.get();
-    let id = sources::create_question(
-        &store,
-        sources::QuestionCaller {
-            revision: meta["link.local/control_revision"]
-                .as_u64()
-                .context("question call has no control revision")?,
-            token: &link_secretive::Secret::new(token.to_owned()),
-            agent: &agent.key(),
-            service: agent
-                .service
-                .as_deref()
-                .context("this agent acts as no service, so it asks nothing")?,
-            label: &agent.name,
-            session: thread,
-            attempt,
-            call,
-        },
+    let limits = Limits {
+        waiting: connections
+            .and_then(|c| c.ask_waiting)
+            .context("agent has no [connections] ask_waiting")? as usize,
+        per_day: connections
+            .and_then(|c| c.ask_per_day)
+            .context("agent has no [connections] ask_per_day")? as usize,
+    };
+    let asker = sources::Asker {
+        service: agent
+            .service
+            .as_deref()
+            .context("this agent acts as no service, so it asks nothing")?,
+        label: &agent.name,
+        call: said(CALL_META),
+    };
+    ask(
+        &Questions::machine(&agent.key())?.limited(limits),
+        thread,
+        &asker,
         proposal,
-        &spec.approvals.unwrap_or_default(),
-        fallback_wait,
+        (&spec.approvals.unwrap_or_default(), wait.get()),
         now(),
-    )?;
-    Ok((store, id))
+    )
 }
 
-type Output = std::sync::Arc<std::sync::Mutex<link_format::streams::Protocol>>;
+/// Asks `proposal` among `questions`, its agent's own, from conversation
+/// `thread`. A call that its harness names asks once.
+fn ask(
+    questions: &Questions,
+    thread: Option<&str>,
+    asker: &sources::Asker<'_>,
+    proposal: QuestionProposal,
+    (opinions, wait): (&InteractionOpinions, std::time::Duration),
+    now: u64,
+) -> anyhow::Result<Waiting> {
+    let (requester, draft) = sources::asks(asker, proposal, opinions, wait)?;
+    let call = thread
+        .zip(asker.call)
+        .map(|(thread, call)| Call::named(thread, call));
+    let question = sources::question(
+        requester,
+        sources::owner(),
+        DomainId::new("question").map_err(anyhow::Error::msg)?,
+        draft,
+        approval::Effect::ReplyOnly,
+        None,
+        now,
+    )?;
+    questions.ask_once(match call {
+        Some(call) => Asked::of_call(question, call),
+        None => Asked::to_reply(question, thread.map(str::to_owned))?,
+    })
+}
+
+/// Where answers are written, one at a time.
+pub(crate) type Output = std::sync::Arc<std::sync::Mutex<dyn std::io::Write + Send>>;
 const MAX_PENDING: usize = 32;
+
+/// How the thread that waits on a question is told its caller left.
+struct Leaver {
+    left: Arc<AtomicBool>,
+    waker: link_interactions::watch::Waker,
+}
+impl Leaver {
+    fn leave(&self) {
+        self.left.store(true, Ordering::Relaxed);
+        self.waker.wake();
+    }
+}
+
+/// The answers to `waiting`'s question, once it ends: by an answer, at its
+/// time, or because its caller `left`. Settles it.
+fn answer(mut waiting: Waiting, left: &AtomicBool) -> anyhow::Result<Value> {
+    let ended = (|| -> anyhow::Result<Ending> {
+        loop {
+            if let Some(ending) = waiting.wait()? {
+                return Ok(ending);
+            }
+            if left.load(Ordering::Relaxed) {
+                return waiting.end(How::CallerLeft);
+            }
+        }
+    })();
+    let ending = ended.inspect_err(|err| {
+        // Dropped unsettled, so the next sweep settles it.
+        link_format::aside_failed("wait for a question's answer", &format!("{err:#}"));
+    })?;
+    let resolution = ending.resolution(waiting.asked().question());
+    if let Err(err) = waiting.settle(Outcome::NoCall) {
+        link_format::aside_failed("settle a question", &format!("{err:#}"));
+    }
+    Ok(serde_json::to_value(resolution)?)
+}
 
 #[derive(Default)]
 pub(crate) struct Waits {
-    pending: std::collections::BTreeMap<String, std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    pending: std::collections::BTreeMap<String, Leaver>,
     workers: Vec<(String, std::thread::JoinHandle<()>)>,
 }
 impl Waits {
@@ -87,14 +140,12 @@ impl Waits {
         call: Value,
         output: Output,
     ) -> anyhow::Result<()> {
-        use std::sync::{
-            Arc,
-            atomic::{AtomicBool, Ordering},
-        };
         let mut active = Vec::new();
         for (key, worker) in self.workers.drain(..) {
             if worker.is_finished() {
-                let _ = worker.join();
+                if worker.join().is_err() {
+                    link_format::aside_failed("wait for a thread in start", &"it panicked");
+                }
                 self.pending.remove(&key);
             } else {
                 active.push((key, worker));
@@ -109,38 +160,52 @@ impl Waits {
             self.pending.len() < MAX_PENDING,
             "too many pending questions in this session"
         );
-        let (store, id) = create(agent, args, meta)?;
-        let stop = Arc::new(AtomicBool::new(false));
-        self.pending.insert(key.clone(), stop.clone());
+        let waiting = create(agent, args, meta)?;
+        self.wait_on(key, waiting, call, output);
+        Ok(())
+    }
+
+    /// Answers `call` from a thread of its own, as `waiting`'s question ends.
+    fn wait_on(&mut self, key: String, waiting: Waiting, call: Value, output: Output) {
+        let left = Arc::new(AtomicBool::new(false));
+        let leaver = Leaver {
+            left: left.clone(),
+            waker: waiting.waker(),
+        };
+        self.pending.insert(key.clone(), leaver);
         self.workers.push((key, std::thread::spawn(move || {
-            let result = store.wait(&id, || stop.load(Ordering::Relaxed)).and_then(|snapshot|
-                serde_json::to_value(snapshot.resolution.context("question has no result")?).map_err(Into::into));
-            let reply = match result {
+            let reply = match answer(waiting, &left) {
                 Ok(answer) => serde_json::json!({"jsonrpc":"2.0","id":call,"result":{
                     "content":[{"type":"text","text":answer.to_string()}],"structuredContent":answer}}),
                 Err(err) => serde_json::json!({"jsonrpc":"2.0","id":call,"error":{"code":-32603,"message":format!("Question failed: {err:#}")}}),
             };
-            if let Ok(mut output) = output.lock() {
-                use std::io::Write;
-                let _ = writeln!(output, "{reply}");
-                let _ = output.flush();
+            match output.lock() {
+                Ok(mut output) => {
+                    link_format::Reported::reported(writeln!(output, "{reply}"), "write the answer to the question tool's caller");
+                    link_format::Reported::reported(output.flush(), "flush a stream");
+                }
+                Err(err) => link_format::aside_failed("write the answer to the question tool's caller", &err.to_string()),
             }
         })));
-        Ok(())
     }
     pub fn cancel(&self, call: &Value) {
-        if let Some(stop) = self.pending.get(&call.to_string()) {
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Some(leaver) = self.pending.get(&call.to_string()) {
+            leaver.leave();
         }
     }
 }
 impl Drop for Waits {
     fn drop(&mut self) {
-        for stop in self.pending.values() {
-            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        for leaver in self.pending.values() {
+            leaver.leave();
         }
         for (_, worker) in self.workers.drain(..) {
-            let _ = worker.join();
+            if worker.join().is_err() {
+                link_format::aside_failed("wait for a thread in drop", &"it panicked");
+            }
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

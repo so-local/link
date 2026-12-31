@@ -12,6 +12,35 @@ Keychain. `stash` and `fetch` let callers save and load credentials
 without changing their in-memory representation. Callers retain
 ownership of credential policy.
 
+### Long Secrets
+
+`security` reads one line of input at a time, at most `LINE_MAX` bytes,
+and takes what is past it for another command, whose text it prints. A
+secret goes in as hex, two characters a byte, so one item holds about
+2,000 bytes. `set` keeps a longer secret, such as a service account's
+key file, over several items. An error of `set` never repeats what
+`security` printed.
+
+### One Secret Over Several Items
+
+Each part of a long secret is an item named
+`<account>:part:<save>:<number>`, with a new name for each save. The
+account's own item then names the save, the number of parts and the
+whole secret's SHA-256 digest. Writing that one item is what changes the
+secret, so a save cut short leaves the old secret or the new one. `get`
+fails when a part is missing or changed, and never returns some of a
+secret. `security` makes and reads every item, so more parts ask a
+person nothing more.
+
+### Parts Left Behind
+
+A save or a removal that is killed can leave parts no item names. `get`
+never reads them. The account's next `set` or `delete` removes them, and
+any account's does where theirs has no item of its own. `accounts` lists
+the account they belong to, so an uninstall takes them too. One save or
+removal runs at a time, held by a lock in the runtime folder, which
+`security` holds as well until it ends.
+
 ## Reading a secret back
 
 `get` reads with `security find-generic-password -g`, not `-w`. `-w`

@@ -12,6 +12,7 @@ role = "library"
 owner = "packages/settings"
 
 [dependencies]
+link-untrusted.workspace = true
 link-files.workspace = true
 link-format.workspace = true
 serde.workspace = true

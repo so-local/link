@@ -16,9 +16,10 @@ pub struct Driver {
 
 /// The places whose saved names aren't their drivers' module IDs, and
 /// those IDs: a spec names the place, `lnk module add` the driver.
-pub const MODULES: [(&str, &str); 2] = [
+pub const MODULES: [(&str, &str); 3] = [
     (crate::storage::FILE, "file-store"),
     (crate::storage::SQLITE, "sqlite-store"),
+    (crate::storage::BUCKET, "bucket-store"),
 ];
 
 /// The module ID of place `name`'s driver.
@@ -60,22 +61,45 @@ impl Driver {
         self
     }
 
-    /// What `lnk-<name> contract` says: an error unless it's this
-    /// version's.
+    /// What `lnk-<name> contract` says, stopped past [`CALL_TIMEOUT`]: an
+    /// error unless it's this version's.
     pub fn contract(&self) -> anyhow::Result<Contract> {
-        let out = link_secretive::process::ours(&self.program)
-            .arg("contract")
-            .env(DIR_ENV, &self.dir)
-            .envs(self.env.iter().map(|(k, v)| (k, v)))
-            .stdin(Stdio::null())
-            .stderr(Stdio::null())
-            .output()
-            .with_context(|| format!("running lnk-{} contract", module_for(&self.name)))?;
+        self.contract_within(CALL_TIMEOUT)
+    }
+
+    /// [`Driver::contract`], stopped past `timeout`.
+    pub(super) fn contract_within(&self, timeout: Duration) -> anyhow::Result<Contract> {
+        let running = || format!("running lnk-{} contract", module_for(&self.name));
+        // A process group of its own: stopping it stops whatever it
+        // started, which could otherwise hold its answer's pipe open.
+        let child = std::os::unix::process::CommandExt::process_group(
+            &mut link_secretive::process::ours(&self.program),
+            0,
+        )
+        .arg("contract")
+        .env(DIR_ENV, &self.dir)
+        .envs(self.env.iter().map(|(k, v)| (k, v)))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(running)?;
+        let watched = serving::Watched::start(-(child.id() as libc::pid_t), timeout);
+        let out = child.wait_with_output();
+        let stopped = watched.end();
+        let out = out.with_context(running)?;
+        anyhow::ensure!(
+            !stopped || out.status.success(),
+            "lnk-{} contract: {}",
+            module_for(&self.name),
+            serving::took_too_long(timeout)
+        );
         anyhow::ensure!(
             out.status.success(),
-            "lnk-{} contract failed ({})",
+            "lnk-{} contract failed ({}): {}",
             module_for(&self.name),
-            out.status
+            out.status,
+            link_format::said_as_written(&out.stderr)
         );
         let contract: Contract = serde_json::from_slice(&out.stdout)
             .with_context(|| format!("reading lnk-{}'s contract", module_for(&self.name)))?;
@@ -94,14 +118,29 @@ impl Driver {
     pub fn call(&self, request: &Request) -> anyhow::Result<Reply> {
         let kept = kept();
         let contract = kept.contract(self);
-        kept.answer(self, contract.as_ref(), request)
+        kept.answer(self, contract, request)
     }
 
     /// Runs `lnk-<name> call` with `request`, stopped past
     /// [`CALL_TIMEOUT`]: its reply, an error when it says one.
     pub fn call_once(&self, request: &Request) -> anyhow::Result<Reply> {
+        self.call_within(request, CALL_TIMEOUT)
+    }
+
+    /// [`Driver::call_once`], stopped past `timeout`.
+    pub(super) fn call_within(
+        &self,
+        request: &Request,
+        timeout: Duration,
+    ) -> anyhow::Result<Reply> {
         let running = || format!("running lnk-{} call", module_for(&self.name));
-        let mut child = link_secretive::process::ours(&self.program)
+        // A group of its own, so what it started is stopped with it: an
+        // engine that went on would write after the bucket's lock is gone.
+        // A Ctrl-C reaches this process alone then, so it ends with it.
+        let mut command = link_secretive::process::ours(&self.program);
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        let mut child = link_secretive::process::watched_by_parent(&mut command, libc::SIGKILL)
+            .with_context(running)?
             .arg("call")
             .env(DIR_ENV, &self.dir)
             .envs(self.env.iter().map(|(k, v)| (k, v)))
@@ -110,24 +149,17 @@ impl Driver {
             .stderr(Stdio::piped())
             .spawn()
             .with_context(running)?;
-        let pid = child.id();
-        let (done, waiting) = std::sync::mpsc::channel::<()>();
-        let watchdog = std::thread::spawn(move || {
-            if let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
-                waiting.recv_timeout(CALL_TIMEOUT)
-            {
-                // SAFETY: a signal to the child, not yet waited for.
-                unsafe { libc::kill(pid as libc::pid_t, libc::SIGKILL) };
-            }
-        });
+        let watched = serving::Watched::start(-(child.id() as libc::pid_t), timeout);
         if let Some(mut stdin) = child.stdin.take() {
             use std::io::Write;
             // A driver that stops before reading says why on stderr.
-            let _ = stdin.write_all(&serde_json::to_vec(request)?);
+            link_format::Reported::reported(
+                stdin.write_all(&serde_json::to_vec(request)?),
+                "write to a stream",
+            );
         }
         let output = child.wait_with_output();
-        let _ = done.send(());
-        let _ = watchdog.join();
+        let stopped = watched.end();
         let output = output.with_context(running)?;
         let reply: Option<Reply> = serde_json::from_slice(&output.stdout).ok();
         match reply {
@@ -139,6 +171,11 @@ impl Driver {
                 )
             }
             Some(reply) if output.status.success() => Ok(reply),
+            _ if stopped => bail!(
+                "lnk-{} call: {}",
+                module_for(&self.name),
+                serving::took_too_long(timeout)
+            ),
             _ => bail!(
                 "lnk-{} call failed ({}): {}",
                 module_for(&self.name),
@@ -236,6 +273,34 @@ mod tests {
             enough.file_list(&agent, "skills/").unwrap().len(),
             FILES_MAX
         );
+
+        for bad in ["..", "../x", "/x", "a/b", "", "a:b:c", "-a"] {
+            let threads = Answering(Reply::Threads {
+                threads: vec![Kept {
+                    thread: bad.into(),
+                    last: 1,
+                }],
+            });
+            assert!(threads.threads(&agent).is_err(), "{bad:?}");
+            let narrowed = Answering(Reply::Narrowed {
+                narrowed: [(bad.to_string(), Vec::new())].into(),
+            });
+            assert!(narrowed.tools_list(&agent).is_err(), "{bad:?}");
+        }
+        let path = "skills/../../x";
+        let outside = Answering(Reply::Files {
+            files: vec![path.into()],
+        });
+        assert!(outside.file_list(&agent, "skills/").is_err());
+        let outside = Answering(Reply::Read {
+            files: vec![Named {
+                path: path.into(),
+                data: String::new(),
+                version: 1,
+            }],
+            more: false,
+        });
+        assert!(outside.files_read(&agent, "skills/").is_err());
 
         let asked = ["web__search".to_string()];
         let wider = Answering(Reply::Tools {

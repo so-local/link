@@ -14,6 +14,7 @@ pub(crate) struct Formatting {
     pub(crate) channel: Channel,
     pub(crate) parse_mode: String,
     pub(crate) unparsed: String,
+    pub(crate) unmodified: String,
 }
 
 pub(crate) static FORMATTING: std::sync::LazyLock<Formatting> = std::sync::LazyLock::new(|| {
@@ -209,5 +210,34 @@ mod tests {
             seen.extend(plain(piece).split_whitespace().map(str::to_string));
         }
         assert_eq!(seen, words);
+    }
+
+    /// Every character of a question reaches the owner, whatever markup it
+    /// holds and however many messages it takes.
+    #[test]
+    fn a_question_is_shown_whole() {
+        use link_connection_contract::questions;
+        for review in questions::fake::reviews() {
+            let asked = questions::fake::asked(&review);
+            let text = |html: &str| {
+                html.replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&amp;", "&")
+            };
+            let messages: Vec<_> = pieces(&questions::markdown(&asked))
+                .iter()
+                .map(|piece| {
+                    let code = piece.out.split_once("<pre>");
+                    let code = code.and_then(|(_, rest)| rest.split_once("</pre>"));
+                    let code = code.map(|(code, _)| {
+                        assert!(!code.contains(['<', '>']), "{code}");
+                        text(code)
+                    });
+                    (text(&piece.out), code.into_iter().collect())
+                })
+                .collect();
+            questions::fake::shown_whole(&asked, &messages);
+        }
     }
 }

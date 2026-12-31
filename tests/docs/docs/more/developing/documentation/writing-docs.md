@@ -25,7 +25,7 @@ the limit it raises.
 | Characters in a table cell | 60 | A cell is a few words; more is a section. |
 | Links a reader follows from the root README to a page | 5 | Link a page where a reader meets what it explains. |
 | Levels from the home page to a page's deepest heading | 7 | The address and the headings are one tree. |
-| Times a package's docs are off its Rust lines to the 0.7 | 3.5 | Docs grow with the code they explain, more slowly. |
+| Times a package's docs fall short of its Rust to the 0.7 | 3.5 | A minimum, growing with the code. Docs have no maximum. |
 | Characters before two pages may not share a paragraph | 120 | Say it once, where it belongs, and link there. |
 | Pages a page with pages under it holds at least | 3 | Fewer is a level opened for one or two pages. |
 | Headings under a heading, and at a page's top | 10 | Group a longer list a level deeper. |
@@ -36,7 +36,7 @@ the limit it raises.
 | Lines in a Markdown file | 500 | Split a longer page by subject. |
 | Pages under a page in the site's tree | 10 | Group a longer list in a folder. |
 | Pages under a page in the site's tree, at `/agents` | 16 | Agents lists its guides and its parts in one menu. |
-| Pages under a page in the site's tree, at `/agents/tools` | 12 | Each tool is a first-class page of the product's center. |
+| Pages under a page in the site's tree, at `/agents/tools` | 13 | Each tool is a first-class page of the product's center. |
 | Characters in a paragraph | 600 | More is two subjects: two sections. |
 | Links under a README's ## Code | 5 | Name the entry points, three or so. |
 | Lines in a Rust file | 1,000 | Split where a responsibility ends. |
@@ -82,7 +82,7 @@ extra operands, or an ambiguous argument suffix remain review problems.
 ## A Page for Each Verb
 
 The suggested shape of a module's docs: each verb its commands start
-with, such as [`lnk agent move`](../../../../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) or [`lnk box create`](../../../../../../modules/compute/box/docs/services/boxes/guide.md#create-a-box), has a page or folder of its own
+with, such as [`lnk agent move`](../../../../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) or [`lnk box create`](../../../../../../modules/compute/box/docs/services/boxes/README.md#create-a-box), has a page or folder of its own
 in its module's `docs/`, named for the verb, saying what it does and how
 it works with the module. The module's other pages say how its verbs
 connect and what the module is, as the agent module's `move/`, `chat/`

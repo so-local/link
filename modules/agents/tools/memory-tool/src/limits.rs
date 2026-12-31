@@ -15,6 +15,9 @@ pub struct Limits {
     pub message_max_bytes: u64,
     /// The most sessions the service serves at once.
     pub sessions_max: usize,
+    /// The sessions one agent may always have, and the places kept for
+    /// others past them.
+    pub sessions_share: usize,
     /// The largest file indexed, in bytes.
     pub file_max_bytes: u64,
     /// The most removed documents remembered.
@@ -38,11 +41,25 @@ pub struct Limits {
     pub walk_every_secs: u64,
     /// How often a folder no watch reaches whole is walked, in seconds.
     pub walk_unwatched_secs: u64,
+    /// How long a call waits for the walk it asked for, in milliseconds.
+    pub walk_wait_millis: u64,
+    /// How many bytes of an index a service sends off the machine a
+    /// minute, at most, while its agent has a session.
+    pub write_back_minute_bytes: u64,
     /// How long the writer waits after a commit found the disk full, in
     /// seconds.
     pub full_retry_secs: u64,
+    /// The largest ID a fetched copy may name.
+    pub copy_id_max: i64,
     /// The most removed documents one indexing batch drops.
     pub removed_batch: usize,
+    /// The most files and folders that couldn't be read remembered of a walk.
+    pub passed_max: usize,
+    /// The most characters of a path a call's notice names.
+    pub notice_path_characters: usize,
+    /// How long before a file that couldn't be read is tried again, in
+    /// seconds, at first.
+    pub reread_secs: u64,
     /// The most noted paths one writer's turn takes from the journal.
     pub journal_batch: usize,
     /// How many times the writer tries again a document whose parser
@@ -57,6 +74,14 @@ pub struct Limits {
     /// How many passages a search by meaning rescores with their small
     /// vectors.
     pub rescore: usize,
+    /// The part of the rescore budget reserved for distinct coarse codes.
+    pub rescore_diverse: usize,
+    /// The most whitespace separated words in a matching excerpt.
+    pub snippet_words: usize,
+    /// The most source characters in an excerpt without matching words.
+    pub excerpt_characters: usize,
+    /// The marker for source text beyond an excerpt.
+    pub snippet_ellipsis: String,
 }
 
 impl Limits {
@@ -81,6 +106,7 @@ mod tests {
     fn the_limits_read() {
         let limits = super::limits();
         assert!(limits.extract_batch > 0 && limits.sessions_max > 0);
+        assert!(limits.sessions_share > 0 && limits.sessions_share < limits.sessions_max);
         assert!(limits.file_max_bytes > 0 && limits.removed_max > 0 && limits.links_max > 0);
         // The converter is given time and memory enough for a document.
         assert!(limits.extract_deadline() >= std::time::Duration::from_secs(1));
@@ -98,11 +124,16 @@ mod tests {
         assert!(
             0 < limits.walk_unwatched_secs && limits.walk_unwatched_secs <= limits.walk_every_secs
         );
+        assert!(limits.walk_wait_millis > 0 && limits.write_back_minute_bytes > 0);
         assert!(limits.journal_batch > 0 && limits.full_retry_secs > 0);
-        assert!(limits.removed_batch > 0);
+        assert!(limits.passed_max > 0 && limits.notice_path_characters > 8);
+        assert!(0 < limits.reread_secs && limits.reread_secs <= limits.walk_every_secs);
+        assert!(limits.removed_batch > 0 && limits.copy_id_max > 0);
         // A call reads any file the index holds.
         assert!(limits.source_max_bytes >= limits.frames_max_bytes);
-        assert!(limits.rescore > 0);
+        assert!(0 < limits.rescore_diverse && limits.rescore_diverse < limits.rescore);
+        assert!(limits.snippet_words > 0 && limits.excerpt_characters > 0);
+        assert!(!limits.snippet_ellipsis.is_empty());
         assert!(limits.rank_title >= 0.0 && (0.0..1.0).contains(&limits.rank_common));
     }
 }

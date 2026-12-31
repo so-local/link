@@ -83,6 +83,24 @@ fn user_id(name: &str) -> anyhow::Result<Option<u32>> {
         }))
 }
 
+/// Whether `status`, a task's as it was read, names `uid` among its user
+/// IDs: a task that ended before or during the read is no one's.
+fn owned_by(status: std::io::Result<String>, uid: u32) -> std::io::Result<bool> {
+    match status {
+        Ok(status) => Ok(status
+            .lines()
+            .find_map(|l| l.strip_prefix("Uid:"))
+            .is_some_and(|ids| ids.split_whitespace().any(|id| id.parse() == Ok(uid)))),
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                || e.raw_os_error() == Some(libc::ESRCH) =>
+        {
+            Ok(false)
+        }
+        Err(e) => Err(e),
+    }
+}
+
 fn processes(uid: u32) -> anyhow::Result<Vec<OwnedFd>> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir("/proc")? {
@@ -95,20 +113,15 @@ fn processes(uid: u32) -> anyhow::Result<Vec<OwnedFd>> {
         let fd = match pidfd(pid) {
             Ok(fd) => fd,
             Err(e) if e.raw_os_error() == Some(libc::ESRCH) => continue,
-            Err(e) => return Err(e.into()),
-        };
-        match std::fs::read_to_string(entry.path().join("status")) {
-            Ok(status) => {
-                let matches = status
-                    .lines()
-                    .find_map(|l| l.strip_prefix("Uid:"))
-                    .is_some_and(|ids| ids.split_whitespace().any(|id| id.parse() == Ok(uid)));
-                if matches && !exited(&fd, 0)? {
-                    found.push(fd);
-                }
+            Err(e) => {
+                return Err(e).with_context(|| format!("pinning task {pid} during worker cleanup"));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
+        };
+        let status = std::fs::read_to_string(entry.path().join("status"));
+        let owned = owned_by(status, uid)
+            .with_context(|| format!("reading task {pid}'s identity during worker cleanup"))?;
+        if owned && !exited(&fd, 0)? {
+            found.push(fd);
         }
     }
     Ok(found)
@@ -304,6 +317,7 @@ pub(super) fn records() -> anyhow::Result<link_files::nofollow::Dir> {
         link_files::fs::Trust {
             owners: &[0],
             deny_mode: 0o022,
+            group: None,
             ancestors: true,
             no_link: true,
         },
@@ -334,4 +348,31 @@ pub(super) fn reap_in(dir: &link_files::nofollow::Dir) -> anyhow::Result<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A task can end between its status opening and its read, which Linux
+    /// answers with ESRCH: the cleanup goes on without it.
+    #[test]
+    fn a_task_that_ends_while_read_is_no_ones() {
+        let dir = link_test_kit::TempDir::new("task-ends-while-read");
+        let mut child = link_test_kit::env::command("sleep", &dir)
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let mut status = std::fs::File::open(format!("/proc/{}/status", child.id())).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        let mut said = String::new();
+        let read = std::io::Read::read_to_string(&mut status, &mut said).map(|_| said);
+        assert_eq!(
+            read.as_ref().unwrap_err().raw_os_error(),
+            Some(libc::ESRCH),
+            "{read:?}"
+        );
+        assert!(!owned_by(read, 0).unwrap());
+    }
 }

@@ -18,6 +18,11 @@ pub struct Trace {
     /// `~/` for the home folder and `{uid}` for the user's ID, else an
     /// absolute path: `~/.openclaw`, `/tmp/openclaw-state-locks-{uid}`.
     pub path: Cow<'static, str>,
+    /// Of a [`Kind::Profile`]: what the harness writes there as it runs.
+    /// A folder of that name without it, such as a copy a person kept,
+    /// is no profile.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ran: Option<Cow<'static, str>>,
 }
 
 /// What kind of thing is at a [`Trace`]: what a migration does with it.
@@ -46,7 +51,8 @@ pub enum Kind {
     Cache,
     /// Its logs.
     Log,
-    /// Locks and runtime files of a running harness.
+    /// Locks and runtime files of a running harness: never copied, in
+    /// its home or out of it, since it makes them again where it runs.
     Lock,
     /// A browser profile it drives.
     Browser,
@@ -58,6 +64,9 @@ pub enum Kind {
     /// Another agent's whole home, `{agent}` its name (a profile): each
     /// becomes an agent of Link's, the folder landing as its home.
     Profile,
+    /// A folder or file it reads that other programs use too
+    /// (`~/.agents`): copied into Link, and never removed.
+    Shared,
 }
 
 /// The name of an install's own agent, in a [`Kind::Agent`] path.
@@ -72,6 +81,14 @@ pub struct Written {
     /// As the harness writes it (`2026.9.6`, `46`); none when its state
     /// holds none.
     pub version: Option<String>,
+    /// Folders its settings name outside it, which a move leaves: the
+    /// plan names each before anything is copied.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub left: Vec<String>,
+    /// Of a [`Kind::Profile`] in the install's home: only a service of its
+    /// own runs it, never the install's too.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub alone: bool,
 }
 
 /// The variables a store of the harness's own keeps in an install's home,
@@ -83,6 +100,26 @@ pub struct Written {
 #[serde(deny_unknown_fields)]
 pub struct Stored {
     pub variables: Vec<StoredVariable>,
+    /// Each file of its settings the harness's adapter can't read, so what
+    /// keys it holds isn't known: copied as it is, and named to the person.
+    #[serde(default)]
+    pub unread: Vec<PathBuf>,
+    /// Where its settings send keys, each by a name a key goes by: in the
+    /// settings, the store or a `.env`.
+    #[serde(default)]
+    pub sent: Vec<Sent>,
+}
+
+/// One address the settings send a key to.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Sent {
+    /// The key's name (`OPENAI_API_KEY`), or `*` for any: what says where
+    /// it goes couldn't be read.
+    pub name: String,
+    /// The address; empty for the key of a tool or a server of the
+    /// settings, never the model's.
+    pub to: String,
 }
 
 /// One variable of a harness's own store.
@@ -103,6 +140,32 @@ pub struct Native {
     /// Files and folders of its home that are Link's own, relative to the
     /// home, left out of the install (`.hermes/link.env`).
     pub leave: Vec<String>,
+    /// Names it gives none of its profiles or agents (`default`): an agent
+    /// with one lands as `<agent>-link`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reserved: Vec<String>,
+}
+
+impl Native {
+    /// An install that leaves out `leave` and takes every name.
+    pub fn leaving(leave: &[&str]) -> Self {
+        Self {
+            leave: leave.iter().map(|l| l.to_string()).collect(),
+            reserved: Vec::new(),
+        }
+    }
+}
+
+/// A path a harness's database holds as part of an identity, not as a
+/// place: field `field` of the JSON in column `column` of table `table`.
+/// What was derived from it names it still, so it stays as it was
+/// written when a home lands elsewhere.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Identity {
+    pub table: Cow<'static, str>,
+    pub column: Cow<'static, str>,
+    pub field: Cow<'static, str>,
 }
 
 /// Where a harness works inside its home, where it doesn't work in the
@@ -159,6 +222,7 @@ impl Kind {
             Kind::Browser => "browser",
             Kind::Agent => "agent",
             Kind::Profile => "profile",
+            Kind::Shared => "shared",
         }
     }
 }
@@ -169,6 +233,17 @@ impl Trace {
         Self {
             kind,
             path: Cow::Borrowed(path),
+            ran: None,
+        }
+    }
+
+    /// A profile's trace, one only where the harness has run: `ran` is
+    /// in each it has.
+    pub const fn profile(path: &'static str, ran: &'static str) -> Self {
+        Self {
+            kind: Kind::Profile,
+            path: Cow::Borrowed(path),
+            ran: Some(Cow::Borrowed(ran)),
         }
     }
 

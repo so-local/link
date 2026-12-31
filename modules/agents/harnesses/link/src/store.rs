@@ -48,7 +48,7 @@ use std::ffi::OsStr;
 use std::io::{Read, Seek, Write};
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::bail;
 use link_files::nofollow::{self, Dir, Kind, read_open};
@@ -64,15 +64,19 @@ impl<F: Fn() -> String> std::fmt::Display for When<F> {
     }
 }
 
+mod alive;
+mod apart;
 mod chat;
 mod copies;
 mod deletion;
+pub(crate) mod depth;
 mod files;
 mod firsts;
 mod frames;
 mod held;
 mod instruction;
 mod kept;
+mod lasting;
 mod log;
 mod moving;
 mod places;
@@ -85,7 +89,8 @@ mod tests;
 pub use copies::markdown;
 use held::{Held, left_out, parted, write_in};
 pub use instruction::InstructionRead;
-use log::{ends_with, event_of, last_seq, log_last, read_log, recovered_in};
+use log::{Unread, ends_with, event_of, last_seq, log_last, read_log, recovered_in};
+pub use moving::Moved;
 use seen::Logs;
 pub use snapshot::Snapshot;
 
@@ -100,15 +105,28 @@ use link_store_contract::store::copy::{self, Said};
 
 /// An agent's settings, the files of its prompt and its conversations.
 pub trait Store: Send + Sync {
-    /// The trusted host holds the work's execution lease and has admitted an explicit owner scope.
-    fn delete_work(
-        &self,
-        _agent: &Agent,
-        _thread: &Thread,
-        _scope: &link_interactions::control::DeleteScope,
-    ) -> anyhow::Result<()> {
-        anyhow::bail!("this store does not support scoped work deletion")
+    /// Erases `thread`'s conversation: its events, its marks and its
+    /// copy. The caller holds its turn's lease, which goes too.
+    fn erase(&self, _agent: &Agent, thread: &Thread) -> anyhow::Result<()> {
+        bail!("this store can't erase {}", thread.name())
     }
+
+    /// Marks that message `id` of `thread` waits for a turn, so it's
+    /// found again after a crash with no conversation opened. The mark
+    /// is on the disk before this returns.
+    fn mark_waiting(&self, agent: &Agent, thread: &Thread, id: &str) -> anyhow::Result<()>;
+
+    /// Lets go of message `id`'s mark, where it has one.
+    fn unmark(&self, agent: &Agent, thread: &Thread, id: &str) -> anyhow::Result<()>;
+
+    /// Each of `agent`'s conversations with a message marked, and the IDs
+    /// of those.
+    fn marked(&self, agent: &Agent) -> Vec<(Thread, Vec<String>)>;
+
+    /// Forgets what it remembers of conversations no one has read for a
+    /// while: read again when they're next taken up.
+    fn rest(&self) {}
+
     /// `agent`'s settings, as `configure` last kept them: an error when
     /// there are none.
     fn config(&self, agent: &Agent) -> anyhow::Result<Config>;
@@ -168,7 +186,8 @@ pub trait Store: Send + Sync {
     }
 
     /// Adds `event` as number `event.seq`, which must be the next: an
-    /// error when that number is taken (another turn wrote it first).
+    /// error when that number is taken (another turn wrote it first). One
+    /// that [`lasts`](Event::lasts) outlives a power cut once this returns.
     /// `before` is what the caller holds of the events before it, the
     /// last of them numbered `event.seq - 1`, or none: the copy for
     /// people follows from them, or from every event when they don't
@@ -185,19 +204,41 @@ pub trait Store: Send + Sync {
     /// fewer when it holds fewer.
     fn last_events(&self, agent: &Agent, thread: &Thread, n: u64) -> anyhow::Result<Vec<Event>>;
 
-    /// Where the window's walk resumes, as the agent's latest answer of
-    /// the last [`MARK_EVENTS`] kept it: none when none did (a new
-    /// conversation, or a long run of calls). It's derived from the
-    /// events: lost, it costs only a read of every event.
+    /// Where the window's walk resumes, as the agent's latest answer kept
+    /// it: looked for in the last [`MARK_EVENTS`], then further back each
+    /// time (a long run of calls), so a mark is found by reading what
+    /// follows it, never the whole conversation. None when no answer kept
+    /// one. It's derived from the events: lost, it costs only a read of
+    /// every event.
     fn mark(&self, agent: &Agent, thread: &Thread) -> Option<Mark> {
-        let events = self.last_events(agent, thread, MARK_EVENTS).ok()?;
-        events.into_iter().rev().find_map(|e| e.window)
+        let mut n = MARK_EVENTS;
+        loop {
+            let events = self.last_events(agent, thread, n).ok()?;
+            let all = (events.len() as u64) < n;
+            let last = events.last().map(|e| e.seq);
+            let found = events.into_iter().rev().find_map(|e| e.window);
+            if found.is_some() || all {
+                return found;
+            }
+            // Most of what's left is read at once: each look reads again
+            // what the one before did.
+            let last = last.unwrap_or_default();
+            n = Some(n.saturating_mul(MARK_FURTHER))
+                .filter(|further| *further < last / 2)
+                .unwrap_or(u64::MAX);
+        }
     }
 
     /// The conversations `agent` has, each kept any way: none for a
     /// store that doesn't list them.
     fn threads(&self, _agent: &Agent) -> anyhow::Result<Vec<Thread>> {
         Ok(Vec::new())
+    }
+
+    /// [`Self::threads`] for a list of them, which one that can't be read
+    /// is left out of, said on stderr, rather than fails.
+    fn listed(&self, agent: &Agent) -> anyhow::Result<Vec<Thread>> {
+        self.threads(agent)
     }
 
     /// The tools `thread` may use, as a list narrowed it last: none when
@@ -234,23 +275,23 @@ pub trait Store: Send + Sync {
     /// `agent`'s conversations whose turn crashed: a lease that lapsed.
     fn lapsed_turns(&self, agent: &Agent) -> Vec<Thread>;
 
-    /// Keeps that `thread`'s answer numbered `seq` finished a crashed
-    /// turn, and nobody waited for it: the agent's bridge takes it
-    /// ([`Self::take_recovered`]) and sends it to the chat.
-    fn set_recovered(&self, agent: &Agent, thread: &Thread, seq: u64) -> anyhow::Result<()>;
+    /// Keeps that nobody waited for `thread`'s answer `kept`, beside those
+    /// kept before: the agent's bridge takes each
+    /// ([`Self::take_recovered`]) and sends it where it goes.
+    fn set_recovered(&self, agent: &Agent, thread: &Thread, kept: Owing) -> anyhow::Result<()>;
 
-    /// Each of `agent`'s answers that finished a crashed turn and wasn't
-    /// taken yet, by its conversation and number; taken now, so each is
-    /// handed over once.
-    fn take_recovered(&self, agent: &Agent) -> Vec<(Thread, u64)>;
+    /// Each of `agent`'s answers kept and not taken yet, by its
+    /// conversation and number, in order; taken now, so each is handed
+    /// over once.
+    fn take_recovered(&self, agent: &Agent) -> Vec<(Thread, Owing)>;
 
     /// [`Self::take_recovered`]'s answers, left in place until each is
     /// let go ([`Self::drop_recovered`]): handed over until it's sent.
-    fn recovered(&self, agent: &Agent) -> Vec<(Thread, u64)>;
+    fn recovered(&self, agent: &Agent) -> Vec<(Thread, Owing)>;
 
-    /// Lets go of `thread`'s answer numbered `seq` that finished a
-    /// crashed turn: it was sent. Nothing when another is kept since.
-    fn drop_recovered(&self, agent: &Agent, thread: &Thread, seq: u64) -> anyhow::Result<()>;
+    /// Lets go of `thread`'s answer `kept`: it was sent. Any other kept
+    /// stays.
+    fn drop_recovered(&self, agent: &Agent, thread: &Thread, kept: Owing) -> anyhow::Result<()>;
 
     /// Each tool's list of calls as `agent`'s harness last listed it,
     /// derived: none when there are none, or they can't be read, and
@@ -301,26 +342,7 @@ pub trait Store: Send + Sync {
 /// for its owner are written to.
 pub const EXPORTS: &str = link_agent_contract::folder::EXPORTS;
 
-/// The folder of a conversation's parts, in its folder.
-pub const PARTS: &str = "parts";
-
-/// The name of `file` in [`PARTS`], when it's a part's: `parts/` and a
-/// name of letters, digits, `-`, `_` and `.`, never starting with a dot,
-/// so it can't reach outside it.
-pub fn part_name(file: &str) -> anyhow::Result<&str> {
-    let name = file
-        .strip_prefix(PARTS)
-        .and_then(|rest| rest.strip_prefix('/'))
-        .unwrap_or_default();
-    let plain = !name.is_empty()
-        && name.len() <= 128
-        && !name.starts_with('.')
-        && name
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'));
-    anyhow::ensure!(plain, "{file:?} isn't a part's file");
-    Ok(name)
-}
+pub use link_store_contract::store::folder::{PARTS, part_name};
 
 /// What taking a turn's lease came to.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -397,7 +419,7 @@ impl Repeat {
 
     /// The keys a message is found by: one for its delivery, one for who
     /// said it.
-    fn keys(event: &Event) -> Vec<String> {
+    fn keys(event: &Event) -> Vec<firsts::Name> {
         if event.role != crate::event::USER {
             return Vec::new();
         }
@@ -410,13 +432,13 @@ impl Repeat {
             .collect()
     }
 
-    fn key(&self) -> String {
-        match self {
+    fn key(&self) -> firsts::Name {
+        firsts::name(&match self {
             Self::Delivery(id) => {
                 format!("delivery {}", serde_json::to_string(id).unwrap_or_default())
             }
             Self::From(from) => format!("from {from}"),
-        }
+        })
     }
 }
 
@@ -446,14 +468,6 @@ fn kept_in(folder: &Held) -> anyhow::Result<Option<Way>> {
     Ok(ways.pop())
 }
 
-/// The store driver that keeps the conversation in `folder`, if one does.
-fn driver_of(folder: &Held) -> Option<String> {
-    match kept_in(folder).ok()?? {
-        Way::Driver(name) => Some(name),
-        _ => None,
-    }
-}
-
 /// A turn's lease, in the conversation's folder.
 pub const TURN: &str = "turn.json";
 
@@ -463,9 +477,118 @@ const INTERRUPT: &str = "turn.interrupt";
 /// Held by the one taking a lapsed lease over, beside it.
 const TAKE: &str = "turn.take";
 
-/// The number of an answer that finished a crashed turn, beside the
-/// lease, until the agent's bridge takes it.
+/// The answers nobody waited for ([`Owing`]), beside the lease, until the
+/// agent's bridge takes them.
 const RECOVERED: &str = "turn.recovered";
+
+/// The folder of the messages that wait for a turn, beside the lease: a
+/// file for each, named by its ID, that names the conversation.
+const WAITS: &str = "waits";
+
+/// The most of them a conversation keeps, for an agent whose bridge never
+/// comes: past it the oldest is let go, still in the conversation.
+const RECOVERED_MOST: usize = 1000;
+
+/// The largest file of them, each at its longest.
+const RECOVERED_MAX: u64 = 64 << 10;
+
+/// An answer nobody waited for, by its number in its conversation, and
+/// which of the places it goes it's still to be sent to.
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(deny_unknown_fields)]
+pub struct Owing {
+    pub seq: u64,
+    #[serde(default, skip_serializing_if = "Part::is_whole")]
+    pub part: Part,
+}
+
+/// Which of an answer's places one is kept for. Each is kept, sent and let
+/// go by itself, so one that went never takes the other's with it.
+#[derive(
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    PartialEq,
+    Eq,
+    PartialOrd,
+    Ord,
+    serde::Serialize,
+    serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum Part {
+    /// Wherever it goes: nobody has it.
+    #[default]
+    Whole,
+    /// Where the firing it answers says: its chat is shown it already, as
+    /// the answer to a person's message it read too.
+    Firing,
+    /// The conversation's chat alone: the firing has it.
+    Chat,
+}
+
+impl Part {
+    fn is_whole(&self) -> bool {
+        *self == Self::Whole
+    }
+
+    /// Its word in an answer's id ([`Owing::id`]).
+    fn word(self) -> Option<&'static str> {
+        match self {
+            Self::Whole => None,
+            Self::Firing => Some("firing"),
+            Self::Chat => Some("chat"),
+        }
+    }
+}
+
+impl From<u64> for Owing {
+    /// Answer `seq`, whole.
+    fn from(seq: u64) -> Self {
+        Self {
+            seq,
+            part: Part::Whole,
+        }
+    }
+}
+
+impl Owing {
+    /// Whether its chat is shown it already, as another message's.
+    pub fn along(self) -> bool {
+        self.part == Part::Firing
+    }
+
+    /// What its bridge says it went by: `<thread>/<number>`, then its
+    /// part's word where it isn't whole.
+    pub fn id(self, thread: &Thread) -> String {
+        let whole = format!("{}/{}", thread.name(), self.seq);
+        match self.part.word() {
+            Some(word) => format!("{whole}/{word}"),
+            None => whole,
+        }
+    }
+
+    /// The answer `id` names ([`Self::id`]), and its conversation: none for
+    /// one that isn't an id.
+    pub fn named(id: &str) -> Option<(Thread, Self)> {
+        let (rest, last) = id.rsplit_once('/')?;
+        let part = [Part::Firing, Part::Chat]
+            .into_iter()
+            .find(|part| part.word() == Some(last));
+        let (thread, seq) = match part {
+            Some(_) => rest.rsplit_once('/')?,
+            None => (rest, last),
+        };
+        let kept = Self {
+            seq: seq.parse().ok()?,
+            part: part.unwrap_or_default(),
+        };
+        Some((Thread::new(thread).ok()?, kept))
+    }
+}
 
 /// Now, in seconds since 1970.
 fn secs() -> u64 {
@@ -489,14 +612,22 @@ pub const MARKDOWN: &str = link_store_contract::store::folder::MARKDOWN;
 /// The folder of the agent's conversations, in its data and in its own.
 const CHATS: &str = link_store_contract::storage::Collection::Conversations.directory();
 
-/// How many of the last events [`Store::mark`] reads for the window's
-/// [`Mark`].
+/// How many of the last events [`Store::mark`] reads first for the
+/// window's [`Mark`].
 pub const MARK_EVENTS: u64 = 32;
+
+/// How many times more of them it reads each time it finds none.
+const MARK_FURTHER: u64 = 8;
 
 /// The most an event's line holds: a message's text is at most 2 MiB
 /// (the endpoint's limit; its parts are files of their own), and an
 /// answer less, written as JSON.
 pub const EVENT_MAX: u64 = 16 << 20;
+
+/// The most levels of objects and arrays an event's line nests: JSON is
+/// read to 127, and what reads an event wraps it in a few more (an
+/// export, a store driver's reply).
+pub const EVENT_DEPTH: usize = 96;
 
 /// The most a small file of the conversation's holds (its lease).
 const MARK_MAX: u64 = 4 << 10;
@@ -530,7 +661,7 @@ pub struct Files {
     /// Each agent's settings as last read, with the file they came from,
     /// so a turn, a proof and a key check read the file only once it
     /// changes. Derived: a process without it reads the file.
-    configs: Mutex<BTreeMap<Agent, (Stamp, Config)>>,
+    configs: Mutex<BTreeMap<Agent, (Stamp, Arc<Config>)>>,
     /// Each skill's front matter as last read, by its `SKILL.md`, with
     /// the file it came from: none when it said no name and purpose.
     /// Derived, as `configs` is.
@@ -539,13 +670,19 @@ pub struct Files {
     /// Link runs one: yes but for a step run while the agent may be
     /// stopped ([`Files::without_bridge`]).
     bridged: bool,
+    /// The storage bridge a command was handed for as long as it runs, in
+    /// place of its settings' ([`Files::through`]).
+    handed: Option<link_harness_contract::harness::HandedStorage>,
     /// The settings of each agent that has no `config.json`, held in
     /// memory: a harness started blank, bound to its agent with them
     /// ([`Files::holding`]). Never written to a file.
-    held: Mutex<BTreeMap<Agent, Config>>,
+    held: Mutex<BTreeMap<Agent, Arc<Config>>>,
     /// The marks of conversations kept off this machine, which are never
     /// on its disk.
     marks: Mutex<Marks>,
+    /// Where each conversation its folder says nothing of was found, with
+    /// the place it was asked under ([`Files::apart`]). Derived.
+    found: Mutex<Found>,
     /// What this process last read of each conversation's log, so a read
     /// parses only what was added since ([`seen`]). Derived.
     logs: Logs,
@@ -556,17 +693,29 @@ pub struct Files {
     /// by a driver, so a read asks for only what was added ([`recent`]).
     /// Derived.
     recent: recent::Recent,
+    /// The logs whose folders this process put on the disk, so a line that
+    /// [`lasts`](Event::lasts) is never in a file a power cut loses.
+    lasting: Mutex<std::collections::HashSet<PathBuf>>,
+    /// The file each turn of this process holds locked while it runs
+    /// ([`alive`]).
+    lives: Mutex<BTreeMap<PathBuf, std::fs::File>>,
 }
 
+/// The driver keeping each conversation, none for its folder, by its agent,
+/// thread and place.
+type Found = BTreeMap<(Agent, Thread, Option<String>), Option<String>>;
+
 /// A conversation's marks for this process alone, held in memory where
-/// its conversations are kept off this machine: a turn asked to end, and
-/// an answer of a crashed turn not yet sent. Losing them costs only that
-/// interruption, or that answer's copy to the chat; the answer itself is
-/// in the conversation.
+/// its conversations are kept off this machine: a turn asked to end, the
+/// answers nobody waited for not yet sent, and a message that waits. Losing
+/// them costs only that interruption, or those answers' copies to the chat;
+/// the answers are in the conversation, and so is the message, which the
+/// next turn there answers.
 #[derive(Default)]
 struct Marks {
     interrupted: std::collections::BTreeSet<(Agent, String)>,
-    recovered: BTreeMap<(Agent, Thread), u64>,
+    recovered: std::collections::BTreeMap<(Agent, Thread), Vec<Owing>>,
+    waiting: std::collections::BTreeSet<(Agent, Thread, String)>,
 }
 
 impl Files {
@@ -576,12 +725,23 @@ impl Files {
             configs: Mutex::default(),
             skills: Mutex::default(),
             bridged: true,
+            handed: None,
             held: Mutex::default(),
             marks: Mutex::default(),
+            found: Mutex::default(),
             logs: Logs::default(),
             firsts: firsts::Firsts::default(),
             recent: recent::Recent::default(),
+            lasting: Mutex::default(),
+            lives: Mutex::default(),
         }
+    }
+
+    /// Forgets what it remembers of conversations no one has read for
+    /// `idle`.
+    fn rest_after(&self, idle: std::time::Duration) {
+        self.recent.rest(idle);
+        self.logs.rest(idle);
     }
 
     /// How many bytes of its conversations' logs it has parsed into
@@ -606,7 +766,7 @@ impl Files {
         self.held
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(agent.clone(), config);
+            .insert(agent.clone(), Arc::new(config));
         self
     }
 
@@ -615,6 +775,17 @@ impl Files {
     /// conversation, moving them), whose bridge is then gone.
     pub fn without_bridge(mut self) -> Self {
         self.bridged = false;
+        self
+    }
+
+    /// [`Self::without_bridge`], or through the storage bridge the step was
+    /// `handed`, which reaches what a step with no network can't.
+    pub fn through(
+        mut self,
+        handed: Option<link_harness_contract::harness::HandedStorage>,
+    ) -> Self {
+        self.bridged = handed.is_some();
+        self.handed = handed;
         self
     }
 
@@ -641,12 +812,14 @@ impl Files {
     /// `agent`'s own folder, held open: never through a link, which Link
     /// never follows there. None when it isn't there, unless `make`.
     fn own(&self, agent: &Agent, make: bool) -> anyhow::Result<Option<Held>> {
-        Ok(Held::unlinked(&self.agents.paths(agent)?.own, make)?)
+        let own = self.agents.paths(agent)?.own;
+        Held::unlinked(&own, make).within(When(&|| format!("opening {}", own.display())))
     }
 
     /// `agent`'s data, held open, as [`Files::own`] is.
     fn data(&self, agent: &Agent, make: bool) -> anyhow::Result<Option<Held>> {
-        Ok(Held::unlinked(&self.agents.paths(agent)?.data, make)?)
+        let data = self.agents.paths(agent)?.data;
+        Held::unlinked(&data, make).within(When(&|| format!("opening {}", data.display())))
     }
 
     /// `agent`'s `chats/` in its data, held open, as [`Files::own`] is:
@@ -655,7 +828,8 @@ impl Files {
         let Some(data) = self.data(agent, make)? else {
             return Ok(None);
         };
-        Ok(data.folder(CHATS, make)?)
+        data.folder(CHATS, make)
+            .within(When(&|| format!("opening {}", data.at(CHATS).display())))
     }
 
     /// `agent`'s `chats/` in its own folder, held open: a folder per
@@ -664,7 +838,8 @@ impl Files {
         let Some(own) = self.own(agent, make)? else {
             return Ok(None);
         };
-        Ok(own.folder(CHATS, make)?)
+        own.folder(CHATS, make)
+            .within(When(&|| format!("opening {}", own.at(CHATS).display())))
     }
 
     /// The folder named `named` of a conversation's copy for people, held
@@ -693,7 +868,12 @@ impl Files {
         let Some(conversations) = self.conversations(agent, make)? else {
             return Ok(None);
         };
-        let Some(folder) = conversations.folder(&thread.folder(), make)? else {
+        let name = thread.folder();
+        let mut folder = conversations.folder(&name, false)?;
+        if folder.is_none() && (moving::put_back(&conversations, &name)? || make) {
+            folder = conversations.folder(&name, true)?;
+        }
+        let Some(folder) = folder else {
             return Ok(None);
         };
         if make {

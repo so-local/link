@@ -49,7 +49,8 @@ fn a_folder_with_a_final_slash_matches_below_it() {
 
 /// With `developer_tools`, the developer tools' programs run where
 /// `[commands]` lists programs, and the shell xcrun starts Xcode's
-/// xcodebuild through; without it, neither does.
+/// xcodebuild through, and xcrun, which Apple's `pip3` names as what runs
+/// it; without it, none does.
 #[test]
 fn developer_tools_run_only_when_opened() {
     let git = vec![PathBuf::from("/usr/bin/git")];
@@ -69,7 +70,9 @@ fn developer_tools_run_only_when_opened() {
         "{opened}"
     );
     assert!(opened.contains("(literal \"/bin/sh\")"), "{opened}");
+    assert!(opened.contains("(literal \"/usr/bin/xcrun\")"), "{opened}");
     let closed = exec(&listing(git, false));
+    assert!(!closed.contains("xcrun"), "{closed}");
     assert!(!closed.contains("/Library/Developer"), "{closed}");
     assert!(!closed.contains("(literal \"/bin/sh\")"), "{closed}");
 }

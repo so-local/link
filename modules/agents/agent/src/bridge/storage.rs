@@ -1,6 +1,7 @@
 //! The storage bridge an agent's bridge runs ([`StoragePlan`]).
 
 use super::*;
+use std::collections::BTreeSet;
 
 /// The storage bridge an agent's bridge runs: where its machine keeps
 /// each of its collections, the socket it listens at (in the harness's
@@ -11,7 +12,15 @@ use super::*;
 /// bridge, wherever it's kept.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct StoragePlan {
+    /// The agent's name, which this machine's records of it go by: the one
+    /// its plan is loaded by ([`Plan::load`]).
+    #[serde(skip)]
+    pub agent: String,
     pub places: link_store_contract::storage::Places,
+    /// The other places this machine kept its chats at
+    /// ([`crate::settings::records::chats_at`]), each still served.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub chats: Vec<String>,
     pub socket: PathBuf,
     /// The agent's data.
     pub data: PathBuf,
@@ -19,14 +28,9 @@ pub struct StoragePlan {
     pub write: Vec<String>,
     /// What the agent's memory may change besides, through its own socket
     /// ([`memory_storage`]): its `memory` collection (its index's copy),
-    /// and its notes ([`NOTES`]) where they're written
-    /// ([`link_harness_contract::harness::Folders::writes_notes`]), no other file of
-    /// its instructions.
+    /// never its notes ([`NOTES`]) or another file of its instructions.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub memory: Vec<String>,
-    /// Notes are bounded by the agent's memory spec, when it sets one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub notes_most: Option<u64>,
 }
 
 impl StoragePlan {
@@ -43,7 +47,14 @@ impl StoragePlan {
         }
         let preferred = agent.spec()?.spec.storage.unwrap_or_default();
         let places = crate::machine_settings::storage()?.resolve(&preferred);
-        Ok(Some(Self::with(places, boxed)))
+        let chats = places.of(link_store_contract::storage::Collection::Conversations);
+        let kept = crate::settings::records::chats_at(&agent.name)?;
+        let chats = kept.into_iter().filter(|place| place != chats).collect();
+        Ok(Some(Self {
+            agent: agent.name.clone(),
+            chats,
+            ..Self::with(places, boxed)
+        }))
     }
 
     /// The plan for `places`, run by harness `boxed`.
@@ -52,8 +63,9 @@ impl StoragePlan {
         boxed: &crate::adapter::Boxed,
     ) -> Self {
         Self {
+            agent: boxed.agent.clone(),
             places,
-            notes_most: None,
+            chats: Vec::new(),
             socket: boxed.dir.join(STORE_SOCKET),
             data: boxed.folder.data.clone(),
             write: boxed
@@ -64,16 +76,12 @@ impl StoragePlan {
             memory: boxed
                 .folders
                 .as_ref()
-                .map(|folders| {
-                    let mut memory = vec![
+                .map(|_| {
+                    vec![
                         link_store_contract::storage::Collection::Memory
                             .name()
                             .to_string(),
-                    ];
-                    if folders.writes_notes() {
-                        memory.push(NOTES.to_string());
-                    }
-                    memory
+                    ]
                 })
                 .unwrap_or_default(),
         }
@@ -88,8 +96,9 @@ impl StoragePlan {
     }
 
     /// Whether the agent may change the file at `path` through the bridge:
-    /// one of a folder its sandbox writes, or one named whole (memory's
-    /// notes, [`NOTES`]).
+    /// one of a folder its sandbox writes, or one named whole. Its notes
+    /// ([`NOTES`]) are changed only when named whole, never as a file of
+    /// the `memory` folder.
     pub fn changes(&self, path: &str) -> bool {
         let folder = path.split('/').next().unwrap_or_default();
         self.write
@@ -102,6 +111,7 @@ impl StoragePlan {
     pub fn at(&self) -> link_store_contract::storage::StorageAt {
         link_store_contract::storage::StorageAt {
             places: self.places.clone(),
+            chats: self.chats.clone(),
             socket: Some(self.socket.clone()),
         }
     }
@@ -128,9 +138,13 @@ impl StoragePlan {
         + 'static,
     ) -> Arc<link_store_contract::store::PlacedDriver> {
         let plan = self.clone();
+        // Once for each place while it's up: one its owner gave up since
+        // isn't noted again.
+        let noted = std::sync::Mutex::new(BTreeSet::new());
         Arc::new(
             move |caller: &link_sandbox_binding::Identity,
                   collection: link_store_contract::storage::Collection,
+                  place: Option<&str>,
                   request: &link_store_contract::store::Request| {
                 anyhow::ensure!(
                     caller.agent == me.agent && caller.owner == me.owner,
@@ -138,34 +152,32 @@ impl StoragePlan {
                     me.agent,
                     link_format::clean(&caller.agent)
                 );
-                if let Some(path) = request.changed_file() {
+                // Each file it changes, a batch's every one.
+                for path in request.changed_files() {
                     anyhow::ensure!(
                         plan.changes(path),
                         "agent {} may not change {}: refused",
                         me.agent,
                         link_format::clean(path)
                     );
-                    if path == NOTES
-                        && let Some(most) = plan.notes_most
-                    {
-                        match request {
-                            link_store_contract::store::Request::FileWrite { data, .. } => {
-                                anyhow::ensure!(
-                                    link_store_contract::store::file_data(path, data)?.len() as u64
-                                        <= most,
-                                    "the agent's notes hold at most {most} bytes"
-                                );
-                            }
-                            link_store_contract::store::Request::FileAppend { .. } => {
-                                anyhow::bail!(
-                                    "notes require a bounded versioned FileWrite, not FileAppend"
-                                )
-                            }
-                            _ => {}
-                        }
+                }
+                let driver = plan.driver_with(&me.agent, collection, place, &find)?;
+                // Before a chat's first event, or the tools it's narrowed
+                // to, are kept there: once the setting changes, nothing else
+                // here says where they are.
+                if matches!(
+                    request,
+                    link_store_contract::store::Request::Append { .. }
+                        | link_store_contract::store::Request::ToolsNarrow { .. }
+                ) {
+                    let at = place.unwrap_or(plan.places.of(collection));
+                    let mut noted = noted.lock().unwrap_or_else(|e| e.into_inner());
+                    if !noted.contains(at) {
+                        crate::settings::records::note_chats_at(&plan.agent, at)?;
+                        noted.insert(at.to_string());
                     }
                 }
-                plan.driver_with(&me.agent, collection, &find)
+                Ok(driver)
             },
         )
     }
@@ -180,18 +192,49 @@ impl StoragePlan {
         agent: &str,
         collection: link_store_contract::storage::Collection,
     ) -> anyhow::Result<link_store_contract::store::Driver> {
-        self.driver_with(agent, collection, &link_store_contract::store::Driver::find)
+        self.driver_with(
+            agent,
+            collection,
+            None,
+            &link_store_contract::store::Driver::find,
+        )
     }
 
-    /// [`Self::driver`], each place's driver found by `find` (its name,
+    /// The driver of `place`, one its chats are or were kept at.
+    pub fn driver_at(
+        &self,
+        agent: &str,
+        place: &str,
+    ) -> anyhow::Result<link_store_contract::store::Driver> {
+        self.driver_with(
+            agent,
+            link_store_contract::storage::Collection::Conversations,
+            Some(place),
+            &link_store_contract::store::Driver::find,
+        )
+    }
+
+    /// [`Self::driver`], or the driver of `place` where the call names one
+    /// this machine keeps or kept its chats at, each place's driver found by `find` (its name,
     /// the folder it keeps what it keeps in).
     pub fn driver_with(
         &self,
         agent: &str,
         collection: link_store_contract::storage::Collection,
+        place: Option<&str>,
         find: &dyn Fn(&str, &std::path::Path) -> anyhow::Result<link_store_contract::store::Driver>,
     ) -> anyhow::Result<link_store_contract::store::Driver> {
-        match self.places.of(collection) {
+        let own = self.places.of(collection);
+        let place = place.unwrap_or(own);
+        anyhow::ensure!(
+            place == own
+                || (collection == link_store_contract::storage::Collection::Conversations
+                    && self.chats.iter().any(|kept| kept == place)),
+            "agent {agent} keeps no {} at {}: refused",
+            collection.name(),
+            link_format::clean(place)
+        );
+        match place {
             // Link Harness keeps what's at `file` in its folder itself,
             // as its sandbox lets it: `lnk-file-store`, outside the sandbox and
             // rooted at the whole folder, is never run for it.

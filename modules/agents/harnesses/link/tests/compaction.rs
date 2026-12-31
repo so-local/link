@@ -1,13 +1,17 @@
 //! Compaction end to end, in process: a conversation past its window
 //! keeps going, what left it summarized in an event of its own, and
 //! saved to notes first where the agent has a tool to. A fake model
-//! (OpenAI's chat completions, streamed) and a fake memory (MCP over
-//! HTTP, `search` and `remember`) stand in for both.
+//! (OpenAI's chat completions, streamed) and a fake Notepad (MCP over
+//! HTTP, `remember`, and `search`, another call) stand in for both.
 
 use crate::common;
 
+mod failed;
+mod later;
+mod long_turn;
 mod quiet;
 mod steered;
+mod too_long;
 
 use std::{
     path::{Path, PathBuf},
@@ -23,23 +27,31 @@ use link_harness::{
     model::SUMMARY_HEAD,
     store::{Files, Store},
     tools,
-    turn::Harness,
+    turn::{Harness, Telling},
 };
 use link_harness_contract::harness::Model;
 use link_test_kit::TempDir;
 use serde_json::{Value, json};
 
-/// A memory with `search` and `remember`: the calls it was made.
+/// A Notepad with `remember`, and `search`, another call, which saving
+/// never makes: the calls it was made.
+async fn fake_notepad() -> (String, Arc<Mutex<Vec<Value>>>) {
+    fake_notepad_saying("Kept.").await
+}
+
+/// [`fake_notepad`], whose every answer is `said`, `{n}` in it the answer's
+/// number.
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-async fn fake_memory() -> (String, Arc<Mutex<Vec<Value>>>) {
+async fn fake_notepad_saying(said: &str) -> (String, Arc<Mutex<Vec<Value>>>) {
+    let said = said.to_string();
     let calls = Arc::new(Mutex::new(Vec::<Value>::new()));
     let app = Router::new()
         .route(
-            "/_link/mcp/memory-main",
+            "/_link/mcp/notepad-main",
             post(
-                |State(calls): State<Arc<Mutex<Vec<Value>>>>,
-                 headers: HeaderMap,
-                 Json(message): Json<Value>| async move {
+                move |State(calls): State<Arc<Mutex<Vec<Value>>>>,
+                      headers: HeaderMap,
+                      Json(message): Json<Value>| async move {
                     let method = message["method"].as_str().unwrap_or_default();
                     if method == "initialize" {
                         let answer = json!({"jsonrpc": "2.0", "id": message["id"],
@@ -57,10 +69,14 @@ async fn fake_memory() -> (String, Arc<Mutex<Vec<Value>>>) {
                     let result = match method {
                         "tools/list" => json!({"tools": [
                             {"name": "search", "description": "Search your files.", "inputSchema": schema},
-                            {"name": "remember", "description": "Add to your notes.", "inputSchema": schema}]}),
+                            {"name": "remember", "description": "Add to your notes.", "inputSchema": schema},
+                            {"name": "write", "description": "Write a file.", "inputSchema": {"type": "object",
+                                "properties": {"file_path": {"type": "string"}, "content": {"type": "string"}}}}]}),
                         "tools/call" => {
-                            calls.lock().unwrap().push(message["params"].clone());
-                            json!({"content": [{"type": "text", "text": "Kept."}]})
+                            let mut calls = calls.lock().unwrap();
+                            calls.push(message["params"].clone());
+                            let said = said.replace("{n}", &calls.len().to_string());
+                            json!({"content": [{"type": "text", "text": said}]})
                         }
                         _ => json!({}),
                     };
@@ -70,7 +86,7 @@ async fn fake_memory() -> (String, Arc<Mutex<Vec<Value>>>) {
             ),
         )
         .route(
-            "/_link/mcp/memory-main",
+            "/_link/mcp/notepad-main",
             axum::routing::delete(|| async {
                 // Ending a session takes a while, as a busy tool's may.
                 tokio::time::sleep(std::time::Duration::from_millis(1500)).await;
@@ -79,81 +95,64 @@ async fn fake_memory() -> (String, Arc<Mutex<Vec<Value>>>) {
         .with_state(calls.clone());
     let port = common::serve(app).await;
     (
-        format!("http://127.0.0.1:{port}/_link/mcp/memory-main"),
+        format!("http://127.0.0.1:{port}/_link/mcp/notepad-main"),
         calls,
     )
 }
 
-/// A model that answers each message "Answer <n>". Asked to summarize,
-/// it first calls `memory__remember` and `memory__search` when it's
-/// asked to save and may call, then answers with the numbers of the
-/// messages it was sent: "Summary of 1, 2, 3." It keeps what it was
-/// asked.
-async fn fake_model(hold: common::Hold) -> (String, common::Asked) {
-    let (port, asked) = common::fake_model_with(axum::Router::new(), hold, |body, n| {
-        let messages = body["messages"].as_array().unwrap();
-        let last = messages.last().unwrap();
-        let text = last["content"].as_str().unwrap_or_default();
-        let summarizing = text.starts_with("[Link: everything above");
-        let may_call = body["tools"].is_array() && body["tool_choice"] != "none";
-        let mut said = Vec::new();
-        if summarizing && may_call && text.contains("memory__remember") {
-            for (i, (name, args)) in [
-                (
-                    "memory__remember",
-                    r#"{"text":"The owner counts messages."}"#,
-                ),
-                ("memory__search", r#"{"text":"anything"}"#),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                said.push(json!({"id": "gen-1", "choices": [{"delta": {"tool_calls": [
-                    {"index": i, "id": format!("call_{n}_{i}"), "type": "function",
-                     "function": {"name": name, "arguments": args}}]}}]}));
-            }
-        } else {
-            let answer = match last["role"] == "tool" || summarizing {
-                true => {
-                    let all = serde_json::to_string(messages).unwrap();
-                    // What the summary before held, and the
-                    // messages since.
-                    let before: Vec<String> = all
-                        .split_once("Summary of ")
-                        .and_then(|(_, rest)| rest.split_once('.'))
-                        .map(|(list, _)| list.split(", ").map(str::to_string).collect())
-                        .unwrap_or_default();
-                    let numbers: Vec<String> = (1..=99)
-                        .map(|k| k.to_string())
-                        .filter(|k| before.contains(k) || all.contains(&format!("Message {k}:")))
-                        .collect();
-                    format!("Summary of {}.", numbers.join(", "))
-                }
-                false => format!("Answer {n}"),
-            };
-            said.push(common::delta(json!({"content": answer})));
-        }
-        // A model of Link's facts' (Haiku 5.5's) counts its prompt as
-        // Link estimates it, so its cost is its prompt's size's.
-        let prompt = match body["model"] == "claude-haiku-5-5" {
-            true => link_model_contract::context::text_tokens(&body.to_string()),
-            false => 30,
-        };
-        said.push(
-            json!({"id": "gen-1", "choices": [], "usage": {"prompt_tokens": prompt,
-            "completion_tokens": 5}}),
-        );
-        said
-    })
-    .await;
-    (format!("http://127.0.0.1:{port}"), asked)
+/// The model, answering each message "Answer <n>". Asked to summarize,
+/// it first calls `notepad__remember` and `notepad__search` when it's
+/// asked to save and may call, then answers "Summary of request <n>.",
+/// <n> the request's number. Its rest comes as `hold` says. A model of
+/// Link's facts (Haiku 5.5) counts its prompt as Link estimates it, a
+/// token each four bytes, so its cost is its prompt's size's; any other
+/// counts 30. It keeps what it was asked.
+fn fake_model(hold: common::Hold, model: &str) -> common::Model {
+    let mut script = common::scripted(
+        r#"
+otherwise = "Answer {n}"
+status = "Refuse with"
+
+[[rules]]
+when = "notepad__remember"
+calls = [
+  { name = "notepad__remember", arguments = { text = "The owner counts messages." } },
+  { name = "notepad__search", arguments = { text = "anything" } },
+]
+say = "Summary of request {n}."
+no_tool = "Summary of request {n}."
+
+[[rules]]
+when = "[Link: everything above"
+say = "Summary of request {n}."
+
+[usage]
+output = 5
+costs = false
+"#,
+    );
+    if model != "claude-haiku-5-5" {
+        script.usage.input = Some(30);
+    }
+    if let common::Hold::For(_) = hold {
+        script.pieces = 2;
+    }
+    common::model_holding(script, hold)
+}
+
+/// The request a summary was answered, by the number it says.
+fn summarized_by<'a>(asked: &'a [Value], summary: &str) -> &'a Value {
+    let n: usize = (summary.strip_prefix("Summary of request "))
+        .and_then(|n| n.strip_suffix('.')?.parse().ok())
+        .unwrap_or_else(|| panic!("not a summary: {summary}"));
+    &asked[n - 1]
 }
 
 struct World {
     root: TempDir,
     agent: Agent,
     harness: Harness,
-    asked: Arc<Mutex<Vec<Value>>>,
+    asked: common::Model,
 }
 
 /// Link Harness for `main`, with Link's spec but `own`, the tools of
@@ -223,7 +222,23 @@ async fn world_of(
     first_off: bool,
 ) -> World {
     let root = TempDir::new(&format!("compaction-{name}"));
-    let (model_url, asked) = fake_model(hold).await;
+    let asked = fake_model(hold, model);
+    let model_url = asked.url();
+    world_at(root, asked, model_url, own, env, budget, model, first_off).await
+}
+
+/// [`world_of`] in `root`, asking `asked`, at `model_url`.
+#[expect(clippy::too_many_arguments, reason = "a world's parts, each named")]
+async fn world_at(
+    root: TempDir,
+    asked: common::Model,
+    model_url: String,
+    own: &str,
+    env: Vec<(String, String)>,
+    budget: Option<usize>,
+    model: &str,
+    first_off: bool,
+) -> World {
     let fake = Model {
         provider: "local".into(),
         name: Some(model.into()),
@@ -309,7 +324,7 @@ impl World {
     }
 
     fn asked(&self) -> Vec<Value> {
-        self.asked.lock().unwrap().clone()
+        self.asked.asked()
     }
 }
 
@@ -336,7 +351,7 @@ fn answering(request: &Value) -> bool {
 fn only_summarizing(request: &Value) -> bool {
     let text = last_text(request);
     summarizing(request)
-        && !text.contains("memory__remember")
+        && !text.contains("notepad__remember")
         && text.ends_with(&compact::SUMMARIZE[compact::SUMMARIZE.len() - 40..])
 }
 
@@ -357,25 +372,32 @@ fn summaries(folder: &Path) -> Vec<Value> {
 /// people.
 #[tokio::test]
 async fn a_conversation_past_its_window_keeps_going_with_a_summary() {
-    let (memory, calls) = fake_memory().await;
-    let world = world("summary", "", vec![("LNK_MEMORY".into(), memory)], 600).await;
+    let (notepad, calls) = fake_notepad().await;
+    let world = world(
+        "summary",
+        "",
+        vec![("LNK_TOOL_NOTEPAD".into(), notepad)],
+        600,
+    )
+    .await;
     let thread = Thread::new("telegram:42").unwrap();
     world.say(&thread, 1, 14).await;
 
     let folder = world.folder("telegram-42");
     let summaries = summaries(&folder);
     assert!(summaries.len() >= 2, "{summaries:?}");
+    let asked = world.asked();
     let mut covers = 0;
+    for pair in summaries.windows(2) {
+        // Each covers more, and was asked with the one before it: it
+        // holds every message the one before did.
+        let (before, summary) = (pair[0]["text"].as_str().unwrap(), &pair[1]);
+        let request = summarized_by(&asked, summary["text"].as_str().unwrap());
+        assert!(request.to_string().contains(before), "{summary}");
+    }
     for summary in &summaries {
-        // Each covers more, and holds every message the one before did.
         assert!(summary["covers"].as_u64().unwrap() > covers, "{summary}");
         covers = summary["covers"].as_u64().unwrap();
-        assert!(
-            summary["text"]
-                .as_str()
-                .unwrap()
-                .starts_with("Summary of 1, ")
-        );
         // Saved first: the remember call kept with it, the other refused.
         let saved: Vec<&str> = summary["calls"]
             .as_array()
@@ -384,7 +406,7 @@ async fn a_conversation_past_its_window_keeps_going_with_a_summary() {
             .map(|c| c["name"].as_str().unwrap())
             .collect();
         assert_eq!(saved, [compact::REMEMBER], "{summary}");
-        assert!(summary["tokens"]["input"].as_u64().unwrap() > 0);
+        assert!(summary["tokens"]["uncached"].as_u64().unwrap() > 0);
     }
     let made: Vec<Value> = calls.lock().unwrap().clone();
     assert_eq!(made.len(), summaries.len(), "{made:?}");
@@ -394,7 +416,7 @@ async fn a_conversation_past_its_window_keeps_going_with_a_summary() {
     // The last answer: a summary at the window's head, the first message
     // gone.
     let last = asked.iter().rev().find(|r| answering(r)).unwrap();
-    let head = last["messages"][1]["content"].as_str().unwrap();
+    let head = last["messages"][0]["content"].as_str().unwrap();
     assert!(head.starts_with(SUMMARY_HEAD), "{head}");
     assert!(
         summaries
@@ -419,7 +441,7 @@ async fn a_conversation_past_its_window_keeps_going_with_a_summary() {
             assert_eq!(now["tools"], before["tools"]);
             assert_eq!(now.get("tool_choice"), before.get("tool_choice"));
             let ask = last_text(now);
-            assert!(ask.contains("memory__remember"), "{ask}");
+            assert!(ask.contains("notepad__remember"), "{ask}");
             assert!(ask.contains("the message that begins \"Message "), "{ask}");
             checked += 1;
         }
@@ -437,7 +459,7 @@ async fn a_conversation_past_its_window_keeps_going_with_a_summary() {
     world.say(&thread, 15, 15).await;
     let asked = world.asked();
     let last = asked.iter().rev().find(|r| answering(r)).unwrap();
-    let head = last["messages"][1]["content"].as_str().unwrap().to_string();
+    let head = last["messages"][0]["content"].as_str().unwrap().to_string();
     assert!(head.starts_with(SUMMARY_HEAD), "{head}");
 }
 
@@ -460,7 +482,7 @@ async fn with_the_first_model_off_the_fallback_summarizes() {
     assert!(!summaries.is_empty());
     for summary in &summaries {
         let text = summary["text"].as_str().unwrap();
-        assert!(text.starts_with("Summary of 1, "), "{summary}");
+        assert!(text.starts_with("Summary of request "), "{summary}");
     }
     assert!(world.asked().iter().any(summarizing));
 }
@@ -473,10 +495,10 @@ async fn with_the_first_model_off_the_fallback_summarizes() {
 /// what the test let go, never how long anything took.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_turn_that_compacts_answers_first() {
-    let (memory, _calls) = fake_memory().await;
-    let (let_go, hold) = common::LetGo::new();
-    let env = vec![("LNK_MEMORY".into(), memory)];
-    let world = world_paused("first", "", env, 600, hold).await;
+    let (notepad, _calls) = fake_notepad().await;
+    let env = vec![("LNK_TOOL_NOTEPAD".into(), notepad)];
+    let world = world_paused("first", "", env, 600, common::Hold::Until).await;
+    let let_go = &world.asked.stand_in;
     let thread = Thread::new("telegram:42").unwrap();
     let folder = world.folder("telegram-42");
     let mut compacted = 0;
@@ -492,7 +514,7 @@ async fn a_turn_that_compacts_answers_first() {
             event::Event::user(&text),
             pieces,
             None,
-            Some(told),
+            Some(Telling::new(told, Default::default())),
             None,
         );
         let watch = async {
@@ -502,7 +524,7 @@ async fn a_turn_that_compacts_answers_first() {
             let asked = world.asked();
             assert_eq!(asked.len(), asked_before + 1, "message {n}: {asked:?}");
             assert!(answering(&asked[asked_before]), "message {n}: {asked:?}");
-            let_go.up_to(asked_before + 1);
+            let_go.let_go_only(asked_before + 1);
             // Told with every answer after its own held: it waits for
             // none of the summary's. Not told, the turn ended.
             let limit = link_test_kit::wait::scaled(std::time::Duration::from_secs(30));
@@ -512,14 +534,14 @@ async fn a_turn_that_compacts_answers_first() {
                 .ok();
             if told.is_some() {
                 assert_eq!(summaries(&folder).len(), before, "message {n}");
-                let_go.all();
+                let_go.let_go();
             }
             told
         };
         let (asked, told) = tokio::join!(turn, watch);
         asked.unwrap();
         // The next turn's answers held again.
-        let_go.up_to(world.asked().len());
+        let_go.let_go_only(world.asked().len());
         if summaries(&folder).len() == before {
             assert!(told.is_none(), "message {n}: told without a summary");
             continue;
@@ -543,9 +565,9 @@ async fn a_turn_that_compacts_answers_first() {
 /// for a turn of its own: the answer it would have joined is given.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_message_while_it_summarizes_gets_its_own_answer() {
-    let (memory, _calls) = fake_memory().await;
+    let (notepad, _calls) = fake_notepad().await;
     let pause = std::time::Duration::from_millis(300);
-    let env = vec![("LNK_MEMORY".into(), memory)];
+    let env = vec![("LNK_TOOL_NOTEPAD".into(), notepad)];
     let world = world_paused("while", "", env, 600, pause).await;
     let thread = Thread::new("telegram:42").unwrap();
     // Message 5 is the first whose turn compacts (as above).
@@ -559,7 +581,7 @@ async fn a_message_while_it_summarizes_gets_its_own_answer() {
         say(5),
         pieces,
         None,
-        Some(told),
+        Some(Telling::new(told, Default::default())),
         None,
     );
     let next = async {
@@ -594,10 +616,10 @@ async fn a_message_while_it_summarizes_gets_its_own_answer() {
 #[tokio::test(flavor = "multi_thread")]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 async fn a_message_as_the_summarizing_turn_ends_gets_its_own_answer() {
-    let (memory, _calls) = fake_memory().await;
+    let (notepad, _calls) = fake_notepad().await;
     // A tool of its own, not memory's kept one: its session ends with
     // the turn, slowly.
-    let env = vec![("LNK_TOOL_MEMORY".into(), memory)];
+    let env = vec![("LNK_TOOL_NOTEPAD".into(), notepad)];
     let world = world("ending", "", env, 600).await;
     let thread = Thread::new("telegram:42").unwrap();
     let folder = world.folder("telegram-42");
@@ -611,7 +633,7 @@ async fn a_message_as_the_summarizing_turn_ends_gets_its_own_answer() {
         say(5),
         pieces,
         None,
-        Some(told),
+        Some(Telling::new(told, Default::default())),
         None,
     );
     let next = async {
@@ -639,8 +661,14 @@ async fn a_message_as_the_summarizing_turn_ends_gets_its_own_answer() {
 /// without saving notes: notes are the owner's.
 #[tokio::test]
 async fn others_conversations_save_no_notes() {
-    let (memory, calls) = fake_memory().await;
-    let world = world("others", "", vec![("LNK_MEMORY".into(), memory)], 600).await;
+    let (notepad, calls) = fake_notepad().await;
+    let world = world(
+        "others",
+        "",
+        vec![("LNK_TOOL_NOTEPAD".into(), notepad)],
+        600,
+    )
+    .await;
     let thread = Thread::new("agent:abc").unwrap();
     for n in 1..=10 {
         let text = format!("Message {n}: {}", "word ".repeat(80));
@@ -669,13 +697,13 @@ async fn others_conversations_save_no_notes() {
 /// leaves the window leaves unsummarized.
 #[tokio::test]
 async fn it_saves_only_where_it_can_and_compacts_only_when_asked() {
-    let (memory, calls) = fake_memory().await;
+    let (notepad, calls) = fake_notepad().await;
     for (name, own, env) in [
         ("bare", "", vec![]),
         (
             "unsaved",
             "[window]\nsave_notes = false\n",
-            vec![("LNK_MEMORY".to_string(), memory.clone())],
+            vec![("LNK_TOOL_NOTEPAD".to_string(), notepad.clone())],
         ),
     ] {
         let world = world(name, own, env, 600).await;
@@ -746,7 +774,7 @@ async fn a_conversation_compacts_before_its_models_price_jumps() {
         let mut past = 0;
         let answers = common::events(&world.folder("telegram-42"));
         for answer in answers.iter().filter(|e| e["role"] == "assistant") {
-            let input = answer["tokens"]["input"].as_u64().unwrap();
+            let input = answer["tokens"]["uncached"].as_u64().unwrap();
             let price = match input > u64::from(jump.tokens) {
                 true => jump.price,
                 false => base,
@@ -754,7 +782,7 @@ async fn a_conversation_compacts_before_its_models_price_jumps() {
             past += usize::from(input > u64::from(jump.tokens));
             let cost = answer["cost"].as_f64().unwrap();
             assert!(
-                (cost - price.of(input, 0, 5)).abs() < 1e-12,
+                (cost - price.of(&tokens(input, 5), &[]).unwrap()).abs() < 1e-12,
                 "{name}: {answer}"
             );
         }
@@ -858,27 +886,24 @@ async fn the_status_names_the_window_a_turn_sends() {
 #[tokio::test]
 async fn a_summary_that_comes_back_empty_never_leaves_a_turn_running() {
     let root = TempDir::new("compaction-empty-summary");
-    let (port, asked) =
-        common::fake_model_with(axum::Router::new(), std::time::Duration::ZERO, |body, n| {
-            let messages = body["messages"].as_array().unwrap();
-            let text = messages.last().unwrap()["content"]
-                .as_str()
-                .unwrap_or_default();
-            let mut said = Vec::new();
-            if !text.starts_with("[Link: everything above") {
-                said.push(common::delta(json!({"content": format!("Answer {n}")})));
-            }
-            said.push(
-                json!({"id": "gen-1", "choices": [], "usage": {"prompt_tokens": 30,
-                "completion_tokens": 5}}),
-            );
-            said
-        })
-        .await;
+    let asked = common::model(common::scripted(
+        r#"
+otherwise = "Answer {n}"
+
+[[rules]]
+when = "[Link: everything above"
+say = ""
+
+[usage]
+input = 30
+output = 5
+costs = false
+"#,
+    ));
     let fake = Model {
         provider: "local".into(),
         name: Some("fake".into()),
-        base_url: Some(format!("http://127.0.0.1:{port}")),
+        base_url: Some(asked.url()),
         ..Model::default()
     };
     let (home, files) = (root.join("home"), root.join("files"));
@@ -923,7 +948,7 @@ async fn a_summary_that_comes_back_empty_never_leaves_a_turn_running() {
         );
     }
     assert!(
-        asked.lock().unwrap().iter().any(summarizing),
+        asked.asked().iter().any(summarizing),
         "a summary was asked, or the window never filled"
     );
     let events = common::events(&root.join("files/chats/telegram-42"));
@@ -936,4 +961,13 @@ async fn a_summary_that_comes_back_empty_never_leaves_a_turn_running() {
         12,
         "every message was answered"
     );
+}
+
+/// `input` tokens of prompt, none of them cached, and `output` of answer.
+fn tokens(input: u64, output: u64) -> link_model_contract::chat::Tokens {
+    link_model_contract::chat::Tokens {
+        uncached: Some(input),
+        output: Some(output),
+        ..Default::default()
+    }
 }

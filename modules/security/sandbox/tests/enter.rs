@@ -210,6 +210,9 @@ fn text(output: &std::process::Output) -> String {
 
 #[test]
 fn a_key_entering_by_spec_lands_in_that_specs_sandbox_and_folder() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
     let target = Path::new(env!("CARGO_TARGET_TMPDIR"));
     // Outside /tmp, which no spec reads.
     if !link_test_kit::out_of_tmp(target) {
@@ -278,6 +281,13 @@ fn a_key_entering_by_spec_lands_in_that_specs_sandbox_and_folder() {
     let out = text(&ran);
     assert_eq!(ran.status.code(), Some(3), "{out}");
     assert!(out.contains("NOTES") && !out.contains("SECRET"), "{out}");
+
+    // Paused, it stays so when another session of the same name ends.
+    let paused = world.home.join(".lnk/safe/sandboxes/paused/dana");
+    std::fs::create_dir_all(paused.parent().unwrap()).unwrap();
+    std::fs::write(&paused, "by the owner\n").unwrap();
+    assert!(world.ssh(&[], "true").status.success());
+    assert!(paused.exists(), "a session's end lifted the pause");
 
     // Neither a spec without its folder, nor nothing.
     for refused in [&["enter", "--spec", "x.toml"][..], &["enter"]] {
@@ -349,4 +359,47 @@ fn a_spec_entered_is_checked_and_said() {
         let (ok, out) = check_at("[commands]\ntoolchains = [\"shell\"]\n", &linked);
         assert!(!ok && out.contains("a non-root user controls"), "{out}");
     }
+}
+
+/// A box user's folder is their home, which holds where Link's own folders
+/// would be: they still get a session, whose home it is, and with a
+/// compiler's toolchain run what they compile there.
+#[test]
+fn a_session_whose_folder_is_its_home_starts() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
+    let target = Path::new(env!("CARGO_TARGET_TMPDIR"));
+    if !link_test_kit::out_of_tmp(target) {
+        return;
+    }
+    let temp = link_test_kit::TempDir::under(target, "enter-home");
+    let (home, spec) = (temp.join("home"), temp.join("dana.toml"));
+    std::fs::create_dir(&home).unwrap();
+    std::fs::write(
+        &spec,
+        "schema = 1\n[commands]\ntoolchains = [\"shell\", \"c\"]\n",
+    )
+    .unwrap();
+    let ran = link_test_kit::env::command(env!("CARGO_BIN_EXE_lnk-sandbox"), &home)
+        .env_remove("LNK_INSTALLATION_DIR")
+        .env("TMPDIR", "/tmp")
+        .args(["enter", "--spec"])
+        .arg(&spec)
+        .arg("--folder")
+        .arg(&home)
+        .args([
+            "--",
+            "echo $HOME; cp /usr/bin/true made && ./made && echo made > made.txt",
+        ])
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&ran.stderr);
+    assert!(ran.status.success(), "{said}");
+    assert_eq!(
+        String::from_utf8_lossy(&ran.stdout).trim(),
+        home.display().to_string()
+    );
+    assert!(home.join("made.txt").exists());
 }

@@ -36,15 +36,55 @@ reads easily over the flowers, and their colors still show softly through.
 
 White pills are the tabs and the buttons. Each is white at 80% with a
 12-pixel blur, a ring, and a deeper shadow, and it turns solid white with
-darker text under the pointer. The dark pill marks the tab you're on and a
-card's main action. Every button has one size, and every tab another, so two
-apps never disagree about how tall a button is.
+darker text under the pointer. The dark pill is a card's main action and its
+calls to action, and nothing else. A website's own navigation marks the page
+you're on as selected, as an app marks its tab. Pills use a radius capped at
+24 pixels, so one-line controls stay round and wrapped labels keep readable
+corners. Every button has one size, and every tab another. The bottom
+page-navigation buttons use the default neutral pills.
 
-### Insets and Fields
+### Calls to Action
 
-An inset is a softer box inside a card, for one item of a list or one pick
-among several, with a dark ring when picked. A field is a white pill to type
-in, rounded like a card when it takes several lines.
+Action links and form buttons contrast with their cards. Light appearance
+uses a solid dark pill with white text. Dark appearance uses a solid white
+pill with dark text. Hover keeps that contrast. Navigation and appearance
+settings keep their own selected states. The shared `action`, `button`, and
+`primary` recipes own these surfaces across the websites. The Previous and
+Next buttons at a page's foot are the default neutral pills.
+
+### Selected and Highlighted
+
+A thing is highlighted while the pointer is over it or it has the keyboard's
+focus. A highlighted pill or grid card turns solid white with the darkest
+words. A highlighted row or flat tile inside a card, already on white, takes
+a faint gray instead (`highlightedInCard`), so the highlight shows. Nothing
+highlighted wears a ring. A thing is selected when it's the
+tab you're on or the pick you made. A selected thing wears a dark two-pixel
+ring, which nothing highlighted wears. The two states never look the same,
+and neither looks like the dark main action.
+
+### Rows and Fields
+
+A row is one item of a card's list or one pick among several. A row is flat,
+with no fill or ring, so spacing alone sets one row apart from the next, and
+no box ever sits inside a card. A field is a white pill to type in, rounded
+like a card when it takes several lines.
+
+### Page Grid
+
+The page grid lays cards in as many columns as fit, each at least 224 pixels
+wide and 16 pixels apart. Each card in it pads its words by 24 pixels and
+shows at most three lines of summary. On a website's collection of pages,
+each grid card is a card of its own beside the page's other cards. A grid
+inside a card lays the same columns with the same spacing, and each item is
+a flat tile (`flatTile`), as a row of a card's list is: no fill, border, or
+shadow at rest, so no card sits inside a card. `gridColumns` gives how many
+columns fit in a width.
+
+## Tones and Messages
+
+What a page tells you, good or bad, takes a tone, sits in a notice, and
+puts the button that acts on it on its own line.
 
 ### Tones
 
@@ -56,6 +96,13 @@ interface never picks another color for a label, a price, or a state, so a new
 kind of message takes one of these tones, or the look gains a tone first.
 
 ### Messages and Actions
+
+A notice is a full-width flat panel with 12-pixel corners and 16 pixels
+of padding. A message uses normal copy weight and keeps its tone without
+a button's shadow. Short badges use a compact label with a radius capped
+at 16 pixels. Wrapped text keeps modest corners in both shapes.
+
+### Message Actions
 
 A message and the button that acts on it each take their own line. The
 message is a paragraph, and its button sits below it, never at the end of the
@@ -81,11 +128,28 @@ spaces its letters apart.
 
 ### Names
 
-The wordmark is `local.link`, lowercase, only in the header. On every
-website, the wordmark links to the home page,
-`https://www.local.link`, the look's `brand.home`. Prose names the
-company and product Local Link, in title case. A product is Link and its name,
-such as Link Harness or Link Models, never Local Link Harness.
+Each website's header names the site: `local.link`, `docs.local.link`, or `cloud.local.link`. The wordmark keeps its original centered position and links to that website's own home page. Navigation and one background controls button sit in the header. The button's right edge aligns with the main card through shared `frame` and `columns` recipes. Prose names the company and product Local Link, in title case. A product is Link and its name, such as Link Harness or Link Models, never Local Link Harness.
+
+### Header Spacing
+
+The navigation sits inside the same `frame` as the page. Its row keeps
+the frame's side gutters when tabs overflow on a phone or tablet and
+remains centered when it fits. Borders, shadows and focus outlines have
+space. Appearance stays beside the wordmark, aligned with the main
+card's right edge. They scroll away together while navigation stays
+pinned 16 pixels from the top.
+
+#### Initial Loading
+
+Navigation reserves the same size before and after hydration. Its
+scrolling viewport reaches the frame's outer edge. A 16 pixel gap
+separates the header from the page content on initial load. Header
+measurement updates the page tree and anchor offsets without changing
+that gap.
+
+### Dark Appearance
+
+Dark Mode changes the entire website to black surfaces, white text, and neutral gray controls. White action pills use dark text. Selected and disabled appearance controls retain white text. Text and surfaces switch together to preserve contrast during appearance changes. The provider resolves saved appearance into the document's `data-theme` before paint. `web/packages/site/src/theme.css` themes the shared styles. Light appearance restores white cards and dark text. Geometry, spacing, photographs, and artwork retain their values.
 
 ## One Look, Two Spellings
 
@@ -115,12 +179,18 @@ draws the rest.
 ### Held Together by a Test
 
 `look.test.mts` reads Tailwind's own theme from the installed `tailwindcss`
-package. It checks that every color converts to the look's hex and that every
-size, radius, shadow, and blur matches. Then it checks that each class string
-in `card.ts` holds the classes the look's recipe for that part names. It also
-checks that the wordmark's CSS in `globals.css` uses the look's sizes, and that
-`cardsWidth` gives the widths a browser measures for the column's classes. A
-change to one spelling without the other fails `npm test`.
+package and holds every spelling to the look:
+
+- every color converts to the look's hex, and every size, radius, shadow, and
+  blur matches;
+- each class string in `card.ts` holds the classes the look's recipe for that
+  part names;
+- the wordmark's CSS in `globals.css` uses the look's sizes, and `cardsWidth`
+  gives the widths a browser measures for the column's classes;
+- the page grid's CSS matches the look's grid, a flat tile is as flat as a
+  row, and selected and highlighted never look the same.
+
+A change to one spelling without the other fails `npm test`.
 
 ## Named Parts
 

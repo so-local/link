@@ -41,6 +41,7 @@ use std::{
 use anyhow::{Context, bail};
 use serde::{Deserialize, Serialize};
 
+mod builds;
 pub mod confinement;
 pub mod flags;
 pub mod grants;
@@ -223,6 +224,10 @@ pub struct ProxyBind {
     /// [`Proxy::per_minute`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub per_minute: Option<u32>,
+    /// How many seconds a connection may carry nothing before it's
+    /// ended (`tunnel_quiet`); none, Link's shortest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub quiet: Option<u64>,
     /// [`Proxy::routes`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     #[duplicate]
@@ -297,9 +302,12 @@ pub const SYSTEM_FOLDERS: &[&str] = &[
     "/lib",
     "/lib32",
     "/lib64",
+    "/libx32",
     "/boot",
+    "/efi",
     "/dev",
     "/proc",
+    "/run",
     "/sys",
     "/opt",
     "/nix",
@@ -336,6 +344,22 @@ pub fn socket_folders() -> Vec<PathBuf> {
             .filter(|p| p.is_absolute()),
     );
     folders.push(std::env::temp_dir());
+    folders
+}
+
+/// Of [`socket_folders`], those people keep projects in too, where a folder
+/// of your own that holds no socket is a sandbox's as any other is: never
+/// the session's own (`$XDG_RUNTIME_DIR`).
+pub fn shared_folders() -> Vec<String> {
+    let mut folders = vec!["/tmp".to_string()];
+    let session = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from);
+    let temp = std::env::temp_dir();
+    if temp != std::path::Path::new("/tmp") && session.is_none_or(|own| !temp.starts_with(own)) {
+        folders.push(temp.display().to_string());
+    }
+    if cfg!(target_os = "linux") {
+        folders.push("/run/media".into());
+    }
     folders
 }
 
@@ -427,7 +451,7 @@ impl RunRoutes {
     }
 }
 
-pub use link_sandbox_contract::check_given_variable;
+pub use link_sandbox_contract::{check_given_variable, check_launch_variable};
 
 /// What `lnk sandbox wrap` reads: what to confine `argv` to, and
 /// `argv`.
@@ -553,7 +577,7 @@ pub fn files(name: &str) -> [PathBuf; 3] {
 /// Removes sandbox `name`'s [`secret_files`], once its proxy has ended.
 pub fn forget_secrets(name: &str) {
     for file in secret_files(name) {
-        let _ = std::fs::remove_file(file);
+        link_format::aside_unless_missing(&file, std::fs::remove_file(&file));
     }
 }
 
@@ -561,9 +585,13 @@ pub fn forget_secrets(name: &str) {
 /// it, once it has ended, and the folder of runs once none is left in it.
 pub fn forget(name: &str) {
     let dir = run_dir(name);
-    let _ = std::fs::remove_dir_all(&dir);
+    link_format::aside_unless_missing(&dir, std::fs::remove_dir_all(&dir));
     if let Some(runs) = dir.parent() {
-        let _ = std::fs::remove_dir(runs);
+        match std::fs::remove_dir(runs) {
+            // Other runs still own this parent; the last one removes it.
+            Err(err) if err.kind() == std::io::ErrorKind::DirectoryNotEmpty => {}
+            result => link_format::aside_unless_missing(runs, result),
+        }
     }
 }
 
@@ -694,27 +722,87 @@ pub fn check_reading(
     }
 }
 
+/// A folder a file asks to write that no file may, and why.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteRefused {
+    pub folder: std::path::PathBuf,
+    pub why: String,
+    /// A tool runs from the folder: the reason there's one, not a file's.
+    #[serde(default)]
+    pub tool: bool,
+}
+
+/// What a file someone else may have written writes, and keeps read only in
+/// that (`[files] keep`): what [`writes_refused`] asks about.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FileWrites {
+    pub write: Vec<std::path::PathBuf>,
+    pub keep: Vec<std::path::PathBuf>,
+}
+
+/// Which folders `asked` writes that `lnk sandbox run --spec` refuses there
+/// (`lnk sandbox check --file-writes`), and why.
+pub fn writes_refused(asked: &FileWrites) -> anyhow::Result<Vec<WriteRefused>> {
+    if asked.write.is_empty() {
+        return Ok(Vec::new());
+    }
+    ensure()?;
+    let output = with_input(
+        crate::lnk()
+            .args(["sandbox", "check", "--file-writes"])
+            .stdout(Stdio::piped()),
+        asked,
+    )?;
+    if !output.status.success() {
+        return Err(link_format::child_failed(
+            output.status,
+            anyhow::anyhow!("lnk sandbox check --file-writes failed (above)"),
+        ));
+    }
+    serde_json::from_slice(&output.stdout).context("reading what lnk sandbox check printed")
+}
+
 /// Runs `command` with `input` as JSON on its stdin, its errors on this
-/// terminal.
+/// terminal. One that ended before it read it all isn't an error here: how
+/// it ended says how it went.
 fn with_input(
     command: &mut Command,
     input: &impl Serialize,
 ) -> anyhow::Result<std::process::Output> {
+    let input = serde_json::to_vec(input)?;
     let mut child = command
         .stdin(Stdio::piped())
         .spawn()
         .context("running lnk")?;
-    child
-        .stdin
-        .take()
-        .context("no input to lnk")?
-        .write_all(serde_json::to_string(input)?.as_bytes())?;
-    Ok(child.wait_with_output()?)
+    let mut stdin = child.stdin.take().context("no input to lnk")?;
+    let written = stdin.write_all(&input);
+    drop(stdin);
+    let output = child.wait_with_output().context("waiting for lnk")?;
+    match written {
+        Err(err) if err.kind() != std::io::ErrorKind::BrokenPipe => {
+            Err(err).context("handing lnk its input")
+        }
+        _ => Ok(output),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A command that ends before it has read its input, as one that
+    /// refuses early does, is known by how it ended. The input is longer
+    /// than a pipe holds, so it's always still being written.
+    #[cfg(unix)]
+    #[test]
+    fn a_command_that_ends_before_its_input_is_read_says_how_it_ended() {
+        let home = link_test_kit::TempDir::new("ends-early");
+        let mut command = link_test_kit::env::command("sh", &home);
+        let ended = with_input(command.args(["-c", "exit 3"]), &"x".repeat(1 << 20)).unwrap();
+        assert_eq!(ended.status.code(), Some(3));
+    }
 
     #[test]
     fn given_variables_cannot_inject_startup_code() {
@@ -794,6 +882,7 @@ mod tests {
             name: name.into(),
             write: Vec::new(),
             write_dot_files: Vec::new(),
+            keep: Vec::new(),
             read: Vec::new(),
             hide: Vec::new(),
             read_home: false,

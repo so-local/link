@@ -20,4 +20,4 @@ pub mod cli {
 }
 
 #[cfg(test)]
-link_test_kit::program!(unit);
+link_test_kit::program!(system);

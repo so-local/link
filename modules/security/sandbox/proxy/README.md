@@ -13,7 +13,7 @@ package.
 ### Pages
 
 - [Filtering Proxy](docs/tooling/sandbox/more/proxy/README.md): The package `link-sandbox-proxy` is the sandbox's one way out, a filtering proxy that Local Link runs outside the sandbox, with a table of routes that names none of them
-  - [Where a Sandbox May Connect](docs/tooling/sandbox/more/proxy/connect.md): What the filtering proxy refuses, and how it reaches the hosts, endpoints and ports a sandbox may
+  - [Allowed Connections](docs/tooling/sandbox/more/proxy/connect.md): What the filtering proxy refuses, and how it reaches the hosts, endpoints and ports a sandbox may
   - [Proxy Protocol](docs/tooling/sandbox/more/proxy/wire.md): What the filtering proxy logs of every call, and how its wire is stopped or paused
 
 ### More

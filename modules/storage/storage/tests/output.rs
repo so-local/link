@@ -6,6 +6,27 @@ link_test_kit::program!(system);
 
 use link_test_kit::{TempDir, env, write_program};
 
+#[path = "output/checking.rs"]
+mod checking;
+#[path = "output/deleting.rs"]
+mod deleting;
+#[path = "output/hosted.rs"]
+mod hosted;
+#[path = "output/keychain.rs"]
+mod keychain;
+#[path = "output/linked.rs"]
+mod linked;
+#[path = "output/refused.rs"]
+mod refused;
+#[path = "output/setting_up.rs"]
+mod setting_up;
+#[path = "output/strangers.rs"]
+mod strangers;
+#[path = "output/twice.rs"]
+mod twice;
+#[path = "output/unmounted.rs"]
+mod unmounted;
+
 fn storage(home: &TempDir, args: &[&str]) -> std::process::Output {
     let program = std::env::var_os("LNK_TEST_STORAGE_PROGRAM")
         .unwrap_or_else(|| env!("CARGO_BIN_EXE_lnk-storage").into());
@@ -98,6 +119,74 @@ fn a_bucket_is_listed_by_its_id() {
             "{why}"
         );
     }
+}
+
+/// A cloud's state (`lnk storage show <name> --json`) says what's yours by
+/// its kind, so a bug report stands in for each: its bucket's name and ID,
+/// its remote and who it's only for.
+#[test]
+fn a_clouds_state_says_what_is_yours_by_its_kind() {
+    let home = TempDir::new("storage-kinds");
+    let safe = home.join(".lnk/safe/storage");
+    std::fs::create_dir_all(&safe).unwrap();
+    std::fs::create_dir_all(home.join("Link/Drive")).unwrap();
+    std::fs::write(
+        safe.join("clouds.toml"),
+        "schema = 1\n[[cloud]]\nname = \"acme\"\nkind = \"aws\"\nregion = \"us-east-1\"\n\
+         only_for = \"agent:k3v9q2x7m1ab\"\n\
+         [cloud.buckets.\"agent:k3v9q2x7m1ab\"]\nid = \"a1b2c3d4e5f6\"\nname = \"acme-merger\"\n",
+    )
+    .unwrap();
+    let out = storage(&home, &["show", "acme", "--json"]);
+    assert!(out.status.success(), "{}", said(&out.stderr));
+    let shown = said(&out.stdout).replace(": ", ":");
+    for typed in [
+        r#"{"bucket":"acme-merger"}"#,
+        r#"{"bucket":"bucket:a1b2c3d4e5f6"}"#,
+        r#"{"remote":"acme:acme-merger"}"#,
+        r#""label":"Only for","value":{"owner":"agent:k3v9q2x7m1ab's files"}"#,
+        r#""label":"Holds","value":{"owner":"agent:k3v9q2x7m1ab's files"}"#,
+    ] {
+        assert!(shown.contains(typed), "{typed}: {shown}");
+    }
+}
+
+/// A cloud that can't be listed again says why, and what to run next.
+#[test]
+fn a_cloud_that_refuses_a_refresh_says_why() {
+    let home = TempDir::new("storage-refresh-refused");
+    std::fs::create_dir_all(home.join("disk/local-link/personal")).unwrap();
+    let safe = home.join(".lnk/safe/storage");
+    std::fs::create_dir_all(&safe).unwrap();
+    std::fs::create_dir_all(home.join("Link/Drive")).unwrap();
+    std::fs::write(
+        safe.join("clouds.toml"),
+        format!(
+            "schema = 1\n[[cloud]]\nname = \"disk\"\nkind = \"drive\"\npath = \"{}/disk\"\n\
+             drive = \"{}\"\n\
+             [cloud.buckets.personal]\nid = \"a1b2c3d4e5f6\"\nname = \"local-link/personal\"\n",
+            home.display(),
+            link_storage::drives::identify(&home.join("disk")).unwrap()
+        ),
+    )
+    .unwrap();
+    let rclone = home.join("rclone");
+    write_program(
+        &rclone,
+        "#!/bin/sh\necho 'the drive is unplugged' >&2\nexit 1\n",
+    )
+    .unwrap();
+    let program = std::env::var_os("LNK_TEST_STORAGE_PROGRAM")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_lnk-storage").into());
+    let out = env::command(program, &home)
+        .env("LNK_RCLONE", &rclone)
+        .args(["list", "--tree", "--refresh"])
+        .output()
+        .unwrap();
+    let err = said(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("the drive is unplugged"), "{err}");
+    assert!(err.contains("lnk storage list"), "{err}");
 }
 
 #[test]
@@ -278,13 +367,16 @@ fn two_buckets(home: &TempDir) {
     let safe = home.join(".lnk/safe/storage");
     std::fs::create_dir_all(&safe).unwrap();
     std::fs::create_dir_all(home.join("Link/Drive")).unwrap();
+    std::fs::create_dir_all(home.join("disk")).unwrap();
     std::fs::write(
         safe.join("clouds.toml"),
         format!(
             "schema = 1\n[[cloud]]\nname = \"disk\"\nkind = \"drive\"\npath = \"{}/disk\"\n\
+             drive = \"{}\"\n\
              [cloud.buckets.personal]\nid = \"p1e2r3s4o5n6\"\nname = \"local-link/personal\"\n\
              [cloud.buckets.\"agent:k3v9q2x7m1ab\"]\nid = \"a1g2e3n4t5b6\"\nname = \"local-link/agent-k3v9q2x7m1ab\"\nencrypted = true\n",
-            home.display()
+            home.display(),
+            link_storage::drives::identify(&home.join("disk")).unwrap()
         ),
     )
     .unwrap();
@@ -463,52 +555,6 @@ fn a_bucket_is_made_only_after_a_yes() {
     assert!(made(), "{}", said(&pushed.stderr));
 }
 
-/// A Keychain that can't keep an encrypted bucket's password (locked, or
-/// asking for a person) fails `lnk storage create`: no bucket is made, and
-/// the password is in no file.
-#[test]
-#[cfg(unix)]
-fn a_failing_keychain_fails_create_and_keeps_no_file() {
-    let home = TempDir::new("storage-refusing");
-    let rclone = home.join("rclone");
-    write_program(
-        &rclone,
-        format!(
-            r#"#!/bin/sh
-echo "$*" >> "{log}"
-case "$*" in
-  *"config providers"*) echo '[{{"Name": "b2", "Options": []}}]' ;;
-  *"backend features"*) echo '{{"Features": {{"BucketBased": true}}}}' ;;
-  *obscure*) cat > /dev/null; echo OBSCURED-PASSWORD ;;
-esac
-"#,
-            log = home.join("rclone.log").display()
-        ),
-    )
-    .unwrap();
-    let refusing = link_test_kit::keychain::refusing(&home.join("keychain"));
-    let program = std::env::var_os("LNK_TEST_STORAGE_PROGRAM")
-        .unwrap_or_else(|| env!("CARGO_BIN_EXE_lnk-storage").into());
-    let out = env::command(program, &home)
-        .env("LNK_RCLONE", &rclone)
-        .env("LNK_SECURITY", &refusing)
-        .args(["create", "b2", "--setting", "account=x"])
-        .args(["--encrypt", "--yes"])
-        .output()
-        .unwrap();
-    assert!(!out.status.success(), "{}", said(&out.stdout));
-    assert!(
-        said(&out.stderr).contains("Keychain"),
-        "{}",
-        said(&out.stderr)
-    );
-    let log = std::fs::read_to_string(home.join("rclone.log")).unwrap_or_default();
-    assert!(!log.lines().any(|l| l.contains(" mkdir ")), "{log}");
-    let conf =
-        std::fs::read_to_string(home.join(".lnk/safe/storage/rclone.conf")).unwrap_or_default();
-    assert!(!conf.contains("OBSCURED-PASSWORD"), "{conf}");
-}
-
 /// The docs say `lnk storage create` connects the cloud first when none
 /// is connected. It learns there's none from `lnk cloud list --json`,
 /// never from the words `lnk cloud env` refuses with.
@@ -534,7 +580,16 @@ esac
         ),
     )
     .unwrap();
-    let out = storage_with(&home, &lnk, &["create", "gcp", "--yes"]);
+    let program = std::env::var_os("LNK_TEST_STORAGE_PROGRAM")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_lnk-storage").into());
+    // The cloud module is the one above, where none is built beside it.
+    let path = format!("{}:/usr/bin:/bin", home.display());
+    let out = env::command(program, &home)
+        .env("LNK_EXE", &lnk)
+        .env("PATH", path)
+        .args(["create", "gcp", "--yes"])
+        .output()
+        .unwrap();
     let log = std::fs::read_to_string(home.join("lnk.log")).unwrap_or_default();
     assert!(
         log.contains("cloud connect gcp"),
@@ -550,6 +605,7 @@ esac
 fn push_of_a_path_not_in_link_drive_names_link_drive() {
     let home = TempDir::new("storage-push-elsewhere");
     two_buckets(&home);
+    std::fs::create_dir_all(home.join("disk/local-link/personal")).unwrap();
     let rclone = bucket_rclone(&home);
     let elsewhere = home.join("elsewhere/photos/2019");
     std::fs::create_dir_all(&elsewhere).unwrap();
@@ -573,4 +629,368 @@ fn push_of_a_path_not_in_link_drive_names_link_drive() {
     assert!(says.contains("lnk storage push <folder>"), "{says}");
     assert!(!says.contains("check the clouds they go to"), "{says}");
     assert!(!says.contains("Report it"), "{says}");
+}
+
+/// The settings of a cloud `name` of a folder on this machine, mounted,
+/// with one bucket, `bucket`, for `folder`, its ID as Link mints one:
+/// twelve letters and digits.
+fn drive_cloud(home: &TempDir, name: &str, folder: &str, encrypted: bool) -> String {
+    std::fs::create_dir_all(home.join(name).join("bucket")).unwrap();
+    let drive = link_storage::drives::identify(&home.join(name)).unwrap();
+    format!(
+        "[[cloud]]\nname = \"{name}\"\nkind = \"drive\"\npath = \"{}/{name}\"\n\
+         drive = \"{drive}\"\n\
+         [cloud.buckets.\"{folder}\"]\nid = \"{name:k<12}\"\nname = \"bucket\"\n\
+         encrypted = {encrypted}\n",
+        home.display()
+    )
+}
+
+/// The folder of the job [`shelf`] keeps, with one file, pushed to one
+/// cloud, `disk`, encrypted: the `lnk` to run with.
+fn job_with_a_cloud(home: &TempDir) -> std::path::PathBuf {
+    let lnk = shelf(home);
+    std::fs::write(home.join("Jobs/build/report.md"), "a report").unwrap();
+    let safe = home.join(".lnk/safe/storage");
+    std::fs::create_dir_all(&safe).unwrap();
+    std::fs::write(
+        safe.join("clouds.toml"),
+        format!(
+            "schema = 1\n{}",
+            drive_cloud(home, "disk", "job:k3v9q2x7m1ab", true)
+        ),
+    )
+    .unwrap();
+    lnk
+}
+
+/// What a push sends is copied first, never a second name of an owner's
+/// file, which an archive of it would refuse; and a push stopped in any
+/// way, killed outright too, leaves no copy.
+#[test]
+fn a_push_killed_outright_leaves_no_copy_of_a_file() {
+    use std::os::unix::fs::MetadataExt;
+    let home = TempDir::new("storage-killed-gather");
+    let lnk = job_with_a_cloud(&home);
+    let rclone = home.join("rclone");
+    write_program(
+        &rclone,
+        format!(
+            r#"#!/bin/sh
+case "$*" in
+  *"backend features"*) echo '{{"Hashes": ["md5"], "Features": {{}}}}' ;;
+  *" lsjson "*) echo '[]' ;;
+  *"backend encode"*) while [ "$1" != -- ]; do shift; done; shift; printf '%s\n' "$@" ;;
+  *" copy "*) : > '{}'; exec sleep 600 ;;
+esac
+"#,
+            // In the bucket, where alone what sends to it can write.
+            home.join("disk/bucket/sending").display()
+        ),
+    )
+    .unwrap();
+    let root = home.join("Jobs/build");
+    let mut command = env::command(
+        std::env::var_os("LNK_TEST_STORAGE_PROGRAM")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_lnk-storage").into()),
+        &home,
+    );
+    command
+        .env("LNK_EXE", &lnk)
+        .env("LNK_RCLONE", &rclone)
+        .args(["push", &root.display().to_string(), "--yes"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let push = link_test_kit::process::ChildGroup::spawn(&mut command).unwrap();
+    let limit = std::time::Duration::from_secs(20);
+    link_test_kit::wait::appears(
+        "the engine sending",
+        &home.join("disk/bucket/sending"),
+        limit,
+    );
+    let copies = || -> Vec<std::path::PathBuf> {
+        std::fs::read_dir(home.join(".lnk/safe/storage/runs"))
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|kind| kind == "files"))
+            .collect()
+    };
+    let sent = copies()[0].join("part/report.md");
+    assert_eq!(std::fs::read_to_string(sent).unwrap(), "a report");
+    let names = std::fs::metadata(root.join("report.md")).unwrap().nlink();
+    assert_eq!(names, 1, "its file has a second name while it's sent");
+    // SAFETY: a plain signal to the one process the guard owns.
+    unsafe { libc::kill(push.id() as libc::pid_t, libc::SIGKILL) };
+    link_test_kit::wait::eventually("the copy going", limit, || copies().is_empty());
+}
+
+/// A folder's owner that goes on running while its folder is pushed can
+/// swap a folder in it for a link after Link looked. Nothing the link
+/// leads to is sent, and the rest is.
+#[test]
+fn a_push_while_its_owner_runs_sends_nothing_from_outside_its_folder() {
+    let home = TempDir::new("storage-swapped");
+    let lnk = job_with_a_cloud(&home);
+    let module = home.join("lnk-shelf");
+    let runs = std::fs::read_to_string(&module)
+        .unwrap()
+        .replace("\"running\": false", "\"running\": true");
+    write_program(&module, runs).unwrap();
+    let root = home.join("Jobs/build");
+    std::fs::create_dir_all(root.join("notes")).unwrap();
+    std::fs::write(root.join("notes/diary"), "the job's own").unwrap();
+    let private = home.join("private");
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::write(private.join("diary"), "a person's own").unwrap();
+    // It swaps the folder once the files are gathered, as the engine is
+    // first run, which then opens each file by its name, as rclone does.
+    let rclone = home.join("rclone");
+    write_program(
+        &rclone,
+        format!(
+            r#"#!/bin/sh
+case "$*" in
+  *"backend features"*) echo '{{"Hashes": ["md5"], "Features": {{}}}}'; exit 0 ;;
+  *" lsjson "*) echo '[]'; exit 0 ;;
+  *"backend encode"*)
+    rm -rf '{root}/notes'
+    ln -s '{private}' '{root}/notes'
+    while [ "$1" != -- ]; do shift; done
+    shift
+    printf '%s\n' "$@"
+    exit 0 ;;
+esac
+while [ $# -gt 0 ]; do
+  case "$1" in
+    copy|cryptcheck) did=$1 from=$2 ;;
+    --files-from-raw) list=$2 ;;
+  esac
+  shift
+done
+[ -n "$did" ] || exit 0
+while read -r file || [ -n "$file" ]; do
+  if [ "$did" = copy ]; then
+    mkdir -p "$(dirname "{sent}/$file")"
+    cp -p "$from/$file" "{sent}/$file"
+  else
+    echo "= $file"
+  fi
+done < "$list"
+"#,
+            root = root.display(),
+            private = private.display(),
+            sent = home.join("disk/bucket/sent").display(),
+        ),
+    )
+    .unwrap();
+    let program = std::env::var_os("LNK_TEST_STORAGE_PROGRAM")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_lnk-storage").into());
+    let written = std::fs::metadata(root.join("report.md")).unwrap();
+    let pushed = env::command(program, &home)
+        .env("LNK_EXE", &lnk)
+        .env("LNK_RCLONE", &rclone)
+        .args(["push", &root.display().to_string(), "--yes"])
+        .output()
+        .unwrap();
+    assert!(pushed.status.success(), "{}", said(&pushed.stderr));
+    let sent =
+        |file: &str| std::fs::read_to_string(home.join("disk/bucket/sent").join(file)).unwrap();
+    assert!(root.join("notes").is_symlink(), "nothing was swapped");
+    assert_eq!(sent("notes/diary"), "the job's own");
+    assert_eq!(sent("report.md"), "a report");
+    assert_eq!(
+        std::fs::metadata(home.join("disk/bucket/sent/report.md"))
+            .unwrap()
+            .modified()
+            .unwrap(),
+        written.modified().unwrap()
+    );
+    assert_eq!(
+        std::fs::read_dir(home.join(".lnk/safe/storage/runs"))
+            .unwrap()
+            .count(),
+        0
+    );
+}
+
+/// `lnk storage list` reads what's recorded and never waits on a command
+/// that holds it, such as a long push.
+#[test]
+fn a_list_waits_on_no_other_command() {
+    let home = TempDir::new("storage-list-held");
+    two_buckets(&home);
+    let lock = std::fs::File::create(home.join(".lnk/safe/storage/lock-personal")).unwrap();
+    lock.lock().unwrap();
+    let mut command = env::command(
+        std::env::var_os("LNK_TEST_STORAGE_PROGRAM")
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_lnk-storage").into()),
+        &home,
+    );
+    command
+        .args(["list"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null());
+    let list = link_test_kit::process::ChildGroup::spawn(&mut command).unwrap();
+    let status = link_test_kit::wait::eventually(
+        "the list ending while a push holds the record",
+        std::time::Duration::from_secs(20),
+        || list.try_status().ok().flatten(),
+    );
+    assert!(status.success());
+}
+
+/// A bucket's key longer than one Keychain item, as a Google Cloud
+/// service account's is, is saved with its section and read back whole.
+#[test]
+fn a_key_longer_than_a_keychain_item_is_saved_with_its_section() {
+    use link_storage::rclone::Rclone;
+    use link_test_kit::{ChildGroup, keychain, process};
+    const FIXTURE: &str = "LNK_STORAGE_KEYCHAIN_FIXTURE";
+    if let Some(dir) = std::env::var_os(FIXTURE) {
+        let rclone = Rclone::with("rclone".into(), dir.as_ref()).unwrap();
+        let long = format!("{{\"private_key\":\"{}\"}}", "made-up".repeat(500));
+        for key in [&long, "short", &long] {
+            let given = [("service_account_credentials", key)];
+            rclone.set_section("gcs", &given).unwrap();
+            let config = std::path::Path::new(&dir).join("rclone.conf");
+            let read = link_storage::rclone::section(&config, "gcs").unwrap();
+            assert_eq!(
+                read.unwrap(),
+                [("service_account_credentials".to_string(), key.to_string())]
+            );
+        }
+        return;
+    }
+    let home = TempDir::new("storage-keychain-long");
+    let safe = home.join(".lnk/safe/storage");
+    std::fs::create_dir_all(&safe).unwrap();
+    let thread = std::thread::current();
+    let log = home.join("fixture.log");
+    let mut command = process::rerun(thread.name().unwrap(), &home, &log).unwrap();
+    command.env(FIXTURE, &safe).env(
+        keychain::SECURITY,
+        keychain::stand_in(&home.join("keychain")),
+    );
+    let child = ChildGroup::spawn(&mut command).unwrap();
+    let status = link_test_kit::eventually(
+        "the section written over the stand-in",
+        std::time::Duration::from_secs(30),
+        || child.try_status().unwrap(),
+    );
+    assert!(status.success(), "{}", process::rerun_said(&log));
+}
+
+/// A Keychain that refuses partway, at a save or at a removal, leaves the
+/// section as it was: its secrets, its list and its config file. One that
+/// then refuses to take the old ones back is said.
+#[test]
+#[cfg(unix)]
+fn a_section_the_keychain_refuses_partway_is_put_back() {
+    use link_storage::rclone::Rclone;
+    use link_test_kit::{ChildGroup, keychain, process};
+    const FIXTURE: &str = "LNK_STORAGE_KEYCHAIN_PARTWAY_FIXTURE";
+    if let Some(dir) = std::env::var_os(FIXTURE) {
+        let dir = std::path::PathBuf::from(dir);
+        let files = || {
+            ["rclone.conf", "rclone-keychain.toml"]
+                .map(|file| std::fs::read_to_string(dir.join(file)).unwrap())
+        };
+        let rclone = Rclone::with("rclone".into(), &dir).unwrap();
+        let had = [
+            ("account", "old"),
+            ("secret_access_key", "old"),
+            ("session_token", "old"),
+        ];
+        rclone.set_section("aws", &had).unwrap();
+        let before = files();
+        let section = || {
+            let config = dir.join("rclone.conf");
+            link_storage::rclone::section(&config, "aws")
+                .unwrap()
+                .unwrap()
+        };
+        let refuse = |what: &str| std::fs::write(dir.join("refuse"), what).unwrap();
+        let old = |settings: Vec<(String, String)>| {
+            assert_eq!(settings.len(), 3, "{settings:?}");
+            assert!(
+                settings.iter().all(|(_, value)| value == "old"),
+                "{settings:?}"
+            );
+        };
+
+        // A save, with a secret new to the section saved before it.
+        refuse("add session_token");
+        let given = [
+            ("account", "new"),
+            ("password", "new"),
+            ("secret_access_key", "new"),
+            ("session_token", "new"),
+        ];
+        let refused = format!("{:#}", rclone.set_section("aws", &given).unwrap_err());
+        assert!(refused.contains("session_token"), "{refused}");
+        assert!(!refused.contains("old settings"), "{refused}");
+        old(section());
+        assert_eq!(files(), before);
+
+        // A removal, once the config file is written.
+        refuse("delete session_token");
+        let given = [("account", "new"), ("secret_access_key", "new")];
+        rclone.set_section("aws", &given).unwrap_err();
+        old(section());
+        assert_eq!(files(), before);
+
+        // Everything, from the first refusal on.
+        refuse("lock session_token");
+        let given = [("secret_access_key", "new"), ("session_token", "new")];
+        let refused = format!("{:#}", rclone.set_section("aws", &given).unwrap_err());
+        assert!(
+            refused.contains("old settings") && refused.contains("secret_access_key"),
+            "{refused}"
+        );
+        return;
+    }
+    let home = TempDir::new("storage-keychain-partway");
+    let safe = home.join(".lnk/safe/storage");
+    std::fs::create_dir_all(&safe).unwrap();
+    let real = keychain::stand_in(&home.join("keychain"));
+    // The stand-in, refusing what `refuse` in the config's folder says.
+    let security = home.join("security");
+    write_program(
+        &security,
+        format!(
+            r#"#!/bin/sh
+real={real:?} refuse={refuse:?}
+no() {{ echo 'security: refused' >&2; exit 36; }}
+[ -f "$refuse" ] && read -r how what < "$refuse"
+[ "$how" = locked ] && {{ [ "$1" = -i ] && cat > /dev/null; no; }}
+if [ "$1" = -i ]; then
+  read -r line
+  case "$how $line" in
+    "add "*"$what"*) no ;;
+    "lock "*"$what"*) echo locked > "$refuse"; no ;;
+  esac
+  printf '%s\n' "$line" | "$real" -i
+  exit
+fi
+case "$how $*" in "delete delete-"*"$what"*) no ;; esac
+exec "$real" "$@"
+"#,
+            refuse = safe.join("refuse")
+        ),
+    )
+    .unwrap();
+    let thread = std::thread::current();
+    let log = home.join("fixture.log");
+    let mut command = process::rerun(thread.name().unwrap(), &home, &log).unwrap();
+    command
+        .env(FIXTURE, &safe)
+        .env(keychain::SECURITY, &security);
+    let child = ChildGroup::spawn(&mut command).unwrap();
+    let status = link_test_kit::eventually(
+        "the section put back over the stand-in",
+        std::time::Duration::from_secs(30),
+        || child.try_status().unwrap(),
+    );
+    assert!(status.success(), "{}", process::rerun_said(&log));
 }

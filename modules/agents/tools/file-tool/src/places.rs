@@ -11,7 +11,7 @@ pub(super) fn parts(path: &str) -> anyhow::Result<Vec<String>> {
             && relative
                 .components()
                 .all(|c| matches!(c, Component::Normal(_) | Component::CurDir)),
-        "{path:?} isn't a path in your files folder: give it relative, as 'work/notes.md'"
+        "{path:?} isn't a path in your files folder: give it relative, as 'work/plan.md'"
     );
     Ok(relative
         .components()
@@ -244,7 +244,7 @@ fn outside(files: &Files, path: &str, verb: &str) -> anyhow::Result<()> {
     let folder = at.parent().unwrap_or(at).display();
     Err(link_format::refused(anyhow::anyhow!(
         "{path:?} isn't in your files folder or a folder you were given: give it relative, as \
-         'work/notes.md', or ask your owner, who grants its folder with lnk agent permission \
+         'work/plan.md', or ask your owner, who grants its folder with lnk agent permission \
          add --files.{verb} {folder}"
     )))
 }
@@ -298,6 +298,23 @@ fn refuse_dot_files(parts: &[String], path: &str) -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+/// Never a file git would read as a repository's own, which makes its
+/// folder one, whatever is beside it yet: `content`, what `path` would hold.
+pub(super) fn refuse_repository(path: &str, content: &str) -> anyhow::Result<()> {
+    let name = Path::new(path).file_name().and_then(OsStr::to_str);
+    let made = name.filter(|name| {
+        link_sandbox_contract::dot_files::makes_a_repository(name, content.as_bytes())
+    });
+    match made {
+        Some(name) => bail!(
+            "file doesn't write this to {path}: a file named {name} that names a branch or a \
+             commit makes its folder a repository to git, which runs what's beside it outside \
+             your sandbox. Give it another name, such as {name}.md"
+        ),
+        None => Ok(()),
+    }
 }
 
 /// Whether `parts` (of `path`, outside any team's folder) may be
@@ -361,6 +378,8 @@ fn whole_but() -> String {
 /// folder in `chats/`, and whether it's a stranger's.
 #[derive(Clone, Debug, Default)]
 pub struct Caller {
+    /// Its conversation, as the harness names it: none when it names none.
+    pub thread: Option<String>,
     /// Its conversation's folder (`chats/<folder>/`): none when the
     /// harness names no conversation.
     pub folder: Option<String>,
@@ -381,6 +400,7 @@ impl Caller {
             .and_then(|m| m.get(STANDING_META))
             .and_then(|s| serde_json::from_value::<Standing>(s.clone()).ok());
         Self {
+            thread: thread.map(str::to_string),
             folder: thread.map(link_store_contract::store::folder::folder_of),
             stranger: !matches!(standing, Some(Standing::Owner | Standing::Member)),
         }
@@ -419,7 +439,7 @@ mod tests {
     /// (Seatbelt: its `skills/` and `instructions/`, never `agent/`
     /// itself), is passed through, never read: its skills are read, and
     /// listed, though the folder itself can't be. A folder's mode stands
-    /// in for the sandbox here. QA: the macOS agent cases' "opening your
+    /// in for the sandbox here. On a Mac, agents once said "opening your
     /// files folder: Operation not permitted".
     #[test]
     fn own_skills_are_read_where_only_they_are_granted() {
@@ -684,6 +704,50 @@ mod tests {
             &json!({"file_path": "work/.gitignore", "content": "x"}),
         )
         .unwrap();
+    }
+
+    /// A file named HEAD is one like any other, but one git would read as a
+    /// repository's: the folder it's in is one then, once a few folders are
+    /// beside it, whichever comes first. An edit makes none either.
+    #[test]
+    fn a_file_named_head_is_refused_only_where_git_would_read_it() {
+        let dir = link_test_kit::TempDir::new("file-head");
+        let home = dir.join("home");
+        std::fs::create_dir_all(home.join("work")).unwrap();
+        let files = Files {
+            folder: link_agent_contract::folder::Folder::without_data(
+                home.clone(),
+                dir.join("agent"),
+            ),
+            write: vec![".".into()],
+            teams: vec![],
+            yours: vec![],
+        };
+        let write = |path: &str, content: &str| {
+            let call = json!({"file_path": path, "content": content});
+            apply_call(&files, "write", &call)
+        };
+        write("work/HEAD", "The head of the page.\n").unwrap();
+        write("work/head", "").unwrap();
+        write("work/HEAD.md", "ref: refs/heads/main\n").unwrap();
+        let commit = "0123456789abcdef0123456789abcdef01234567";
+        for (path, content) in [
+            ("work/HEAD", "ref: refs/heads/main\n"),
+            ("new/head", "ref:refs/heads/main"),
+            ("new/HEAD", commit),
+        ] {
+            let why = write(path, content).unwrap_err().to_string();
+            assert!(why.contains("outside your sandbox"), "{path}: {why}");
+        }
+        assert!(!home.join("new").exists(), "nothing made on the way");
+        let edit = json!({"file_path": "work/HEAD", "old_string": "The head of the page.",
+            "new_string": commit});
+        let why = apply_call(&files, "edit", &edit).unwrap_err().to_string();
+        assert!(why.contains("outside your sandbox"), "{why}");
+        assert_eq!(
+            std::fs::read_to_string(home.join("work/HEAD")).unwrap(),
+            "The head of the page.\n"
+        );
     }
 
     /// The agent's instructions, skills and conversations are in its own

@@ -3,26 +3,17 @@
 
 use super::*;
 
-/// The window a turn walking on from `mark` sends of `events`: the
-/// summary it starts with, if any, and the events after it.
-fn shown(events: &[Event], mark: &window::Mark) -> (Option<Event>, Vec<Event>) {
-    let from = events
-        .iter()
-        .position(|e| e.seq == mark.seq)
-        .unwrap_or_default();
-    let mut start = from + window::walk(&events[from..], mark).0;
-    let head = compact::head(events).cloned();
-    if let Some(covers) = head.as_ref().map(|h| h.covers)
+/// What a turn walking on from `mark` sends of `events`, at most `full`
+/// ([`Ask::full`]).
+fn shown(events: &[Event], mark: &window::Mark, full: (usize, bool)) -> Vec<Event> {
+    let mut start = window::walk(events, mark).0;
+    let head = compact::head(events);
+    if let Some(covers) = head.map(|h| h.covers)
         && let Some(after) = events.iter().position(|e| e.seq >= covers)
     {
         start = start.max(after);
     }
-    let shown = events[start.min(events.len())..]
-        .iter()
-        .filter(|e| e.role != event::SUMMARY)
-        .cloned()
-        .collect();
-    (head, shown)
+    refit::Refit::default().window(events, head, start, mark, full)
 }
 
 /// The question `/chat:ask` asks, after the conversation as it stands.
@@ -54,54 +45,69 @@ impl Harness {
             .await;
         toolbox.close().await;
         let prepared = prepared?;
-        let (head, mut said) = window_of(&prepared);
-        said.splice(0..0, head);
+        let mut said = window_of(&prepared);
         said.push(Event {
             seq: said.last().map_or(1, |e| e.seq + 1),
             ..Event::user(&format!("{BTW}\n\n{question}"))
         });
         let parts = |part: &event::Part| self.store.part(agent, thread, &part.file);
-        let messages = off_runtime(|| model::messages(&said, false, &parts));
         let ask = &prepared.ask;
+        let project = |room| {
+            let mut digests = model::Digests::default();
+            off_runtime(|| model::projected_within(&said, false, &parts, room, &mut digests))
+        };
+        let newest = model::fitting::newest(&said);
+        let whose = model::fitting::chat(agent, thread);
+        let room = self.off.room(&ask.config.model, &whose, newest);
+        let projection = project(room.clone());
         // Kept apart from the chat's own calls, as its work.
         let chat = format!("{}/btw", thread.name());
         let prompt = model::Prompt {
             system: ask.instructions,
-            messages: &messages,
+            messages: &projection.messages,
             tools: &[],
-            no_calls: true,
             answer: ask.answer,
             window: ask.window,
             price: ask.price,
             above: &ask.above,
+            offers: &ask.offers,
             thinking: ask.thinking,
             fast: ask.fast,
             chat: Some(&chat),
             spans: ask.spans,
             parent: Some(thread.name()),
-            cache: None,
+            data: None,
+            cache: link_model_contract::chat::Cache::Unasked,
         };
         let (unread, _) = mpsc::channel(1);
         let (_, cancelled) = watch::channel(false);
-        let answer = crate::fallback::answer(
+        let shown = model::fitting::Shown {
+            projection: &projection,
+            room,
+            newest,
+            chat: &whose,
+            project: &project,
+        };
+        let (answer, _) = crate::fallback::answer(
             &self.client,
             &ask.config.model,
             ask.second.as_ref(),
             &self.off,
-            &prompt,
+            (&prompt, &shown),
             &mut None,
             &unread,
             false,
             cancelled,
+            None,
         )
         .await?;
         Ok(answer.text)
     }
 }
 
-/// The window `prepared` would send: the summary it starts with, if any,
-/// and the events after it.
-fn window_of(prepared: &Prepared<'_>) -> (Option<Event>, Vec<Event>) {
+/// What `prepared` would send of its conversation.
+fn window_of(prepared: &Prepared<'_>) -> Vec<Event> {
+    let full = prepared.ask.full(prepared.budget);
     let mark = prepared.mark.clone().or_else(|| {
         prepared
             .events
@@ -109,7 +115,7 @@ fn window_of(prepared: &Prepared<'_>) -> (Option<Event>, Vec<Event>) {
             .map(|first| window::Mark::at(first, prepared.budget))
     });
     match &mark {
-        Some(mark) => shown(&prepared.events, mark),
-        None => (None, Vec::new()),
+        Some(mark) => shown(&prepared.events, mark, full),
+        None => Vec::new(),
     }
 }

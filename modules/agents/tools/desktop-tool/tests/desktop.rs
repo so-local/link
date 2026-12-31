@@ -142,14 +142,19 @@ fn a_window_is_seen_clicked_and_typed_into() {
     let cookie = auth::read(&cookie_file).unwrap();
     assert_ne!(cookie, made);
     assert!(client(display, &made).is_err());
-    // The fence's note first, naming it a screenshot, then the image.
-    let note = shot["content"][0]["text"].as_str().unwrap_or_default();
-    let fenced = link_untrusted::fenced(note).expect("the note fenced");
-    assert_eq!(fenced.kind, "screenshot", "{note}");
-    assert_eq!(shot["content"][1]["mimeType"], "image/png");
-
+    // Nothing started: it says so, and how to start something, with no
+    // black picture to be sent on as an answer.
+    let parts = shot["content"].as_array().unwrap();
+    assert_eq!(parts.len(), 1, "{shot}");
+    let said = parts[0]["text"].as_str().unwrap_or_default();
+    assert!(said.contains("Nothing is on the screen"), "{said}");
     // Without the cookie, nothing reaches it.
     assert!(client(display, &[0u8; 16]).is_err());
+
+    // A window gone since it was listed isn't shown, and fails nothing.
+    let gone = client(display, &cookie).unwrap();
+    let never = gone.generate_id().unwrap();
+    assert!(!link_desktop_tool::shown(&gone, never).unwrap());
 
     // A red window of this test's, 400 by 300 at (100, 100), focused.
     let conn = client(display, &cookie).unwrap();
@@ -183,6 +188,11 @@ fn a_window_is_seen_clicked_and_typed_into() {
 
     // Seen.
     let shot = call(&mut desktop, "screenshot", json!({}));
+    // The fence's note first, naming it a screenshot, then the image.
+    let note = shot["content"][0]["text"].as_str().unwrap_or_default();
+    let fenced = link_untrusted::fenced(note).expect("the note fenced");
+    assert_eq!(fenced.kind, "screenshot", "{note}");
+    assert_eq!(shot["content"][1]["mimeType"], "image/png");
     use base64::Engine;
     let png = base64::engine::general_purpose::STANDARD
         .decode(shot["content"][1]["data"].as_str().unwrap())
@@ -429,7 +439,7 @@ fn a_sandboxed_program_reaches_the_display_with_its_cookie() {
     call(&mut desktop, "screenshot", json!({}));
     let other = dir.join("other");
     auth::make(&other, display).unwrap();
-    let me = std::env::current_exe().unwrap();
+    let me = link_secretive::process::program().unwrap();
     let inside = |given: &std::path::Path| -> String {
         let mut command = link_test_kit::env::command(&sandbox, &home);
         command

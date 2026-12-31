@@ -197,6 +197,12 @@ impl Dir {
         found(self.0.remove_file(part(name)?)).map(|done| done.is_some())
     }
 
+    /// Removes `name` and all it holds, never through a link: whether it
+    /// was there.
+    pub fn remove_all(&self, name: &str) -> io::Result<bool> {
+        found(self.0.remove_all(part(name)?)).map(|done| done.is_some())
+    }
+
     /// Removes the empty folder `name`: whether it was there.
     pub fn remove_dir(&self, name: &str) -> io::Result<bool> {
         found(self.0.remove_folder(part(name)?)).map(|done| done.is_some())

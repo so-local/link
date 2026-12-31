@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use link_format::{Done, Exit, Out, Path as Shown, Report, WithinExt, cmd, prose, sentence};
+use link_format::{Done, Exit, Name, Out, Path as Shown, Report, WithinExt, cmd, prose, sentence};
 use link_sandbox::cli::{self};
 use link_sandbox::spec::{self, Spec};
 use link_sandbox_client::{At, Confinement, Programs, ProxyAt, Way};
@@ -63,6 +63,7 @@ pub(crate) fn enter(out: &mut Out, entered: cli::SandboxEnterArgs) -> Result<Don
     // What a run as them is given, from this program's environment.
     let mut given = std::collections::BTreeMap::new();
     for name in keep_env {
+        link_sandbox_contract::check_given_variable(&name).map_err(link_format::refused)?;
         let value = link_secretive::Secret::from_env(&name)
             .or_else(|| std::env::var(&name).ok().map(link_secretive::Secret::new))
             .within(format!("--keep-env {name}: no such variable here"))?;
@@ -70,20 +71,72 @@ pub(crate) fn enter(out: &mut Out, entered: cli::SandboxEnterArgs) -> Result<Don
     }
     // Their SSH session's terminal is theirs alone.
     policy.terminal(std::io::IsTerminal::is_terminal(&std::io::stdin()));
+    // Before the settings move: every session of theirs shares one wire,
+    // whose log and pause outlast it, and which the box's owner reaches.
+    let wire = wired(&name, &file, &folder)?;
+    // Its own files, key and questions, which no other session of theirs
+    // shares, whatever else is of its name.
+    policy.rename(started(&name)?);
     let _settings = SessionSettings::outside(&folder)?;
-    let code = run(out, &policy, &command, Some(&folder), given);
+    let code = run(
+        out,
+        &policy,
+        &[],
+        &command,
+        Some(&folder),
+        given,
+        wire.as_ref(),
+    );
     if let Some(proxy) = link_sandbox::proxy_of(&policy) {
-        let _ = std::fs::remove_dir_all(&proxy.dir);
+        link_format::aside_unless_missing(&proxy.dir, std::fs::remove_dir_all(&proxy.dir));
     }
     Ok(Done::passed(code?))
 }
 
-/// A box user's whole home is work, so its session's control files live
-/// outside that grant. The original settings stay in the policy's hidden
-/// paths; this private temporary folder is removed when the session ends.
+/// Where the calls of `name`'s sessions, whose spec is `file`, are kept: a
+/// box user's in the folder root made them, else in this user's settings.
+/// None where `folder` holds those settings, which the session's own
+/// stand in for.
+fn wired(name: &str, file: &Path, folder: &Path) -> Result<Option<Wired>, Report> {
+    let places = link_sandbox_contract::box_users::Places::here();
+    if file != places.spec(name) {
+        if link_files::try_installation_dir()?.starts_with(folder) {
+            return Ok(None);
+        }
+        return Ok(Some(Wired {
+            name: name.to_string(),
+            dir: link_sandbox_proxy::wire::dir()?,
+            traffic: None,
+        }));
+    }
+    let kept = places.wire(name);
+    if !kept.is_dir() {
+        return Err(Report::error(sentence!(
+            "{} isn't there, where this box logs what {} reaches.",
+            Shown::new(&kept),
+            Name::new("user", name)
+        ))
+        .why(prose!(
+            "Ask the box's owner to run lnk sandbox workers --install on the box, which makes it."
+        ))
+        .exit(Exit::Usage));
+    }
+    let dir = link_files::layout::Hidden::Sandboxes.at(&kept);
+    link_files::create_private_dir(&dir).within("making their wire's folder")?;
+    Ok(Some(Wired {
+        name: name.to_string(),
+        traffic: Some(link_sandbox_proxy::wire::traffic_in(&dir)),
+        dir,
+    }))
+}
+
+/// A box user's whole home is work, so its session's control files, and
+/// the home and Link folder Link's own programs find for it, are outside
+/// that grant. The original settings stay in the policy's hidden paths;
+/// this private temporary folder is removed when the session ends.
 struct SessionSettings {
     path: std::path::PathBuf,
-    previous: Option<std::ffi::OsString>,
+    previous: [(&'static str, Option<std::ffi::OsString>); 2],
 }
 
 impl SessionSettings {
@@ -96,11 +149,15 @@ impl SessionSettings {
             !path.starts_with(folder),
             "session settings must be outside its writable folder; use a TMPDIR outside it"
         );
-        let previous = std::env::var_os(link_files::INSTALLATION_DIR_VAR);
-        // SAFETY: enter is a single-threaded command; it launches the proxy
-        // in a child, never a runtime on this process.
-        unsafe {
-            std::env::set_var(link_files::INSTALLATION_DIR_VAR, &path);
+        let (settings, home) = (path.join("settings"), path.join("home"));
+        link_files::create_private_dir(&settings)?;
+        link_files::create_private_dir(&home)?;
+        let previous = [link_files::INSTALLATION_DIR_VAR, "HOME"]
+            .map(|variable| (variable, std::env::var_os(variable)));
+        for ((variable, _), at) in previous.iter().zip([settings, home]) {
+            // SAFETY: enter is a single-threaded command; it launches the
+            // proxy in a child, never a runtime on this process.
+            unsafe { std::env::set_var(variable, at) };
         }
         Ok(Some(Self { path, previous }))
     }
@@ -108,14 +165,16 @@ impl SessionSettings {
 
 impl Drop for SessionSettings {
     fn drop(&mut self) {
-        // SAFETY: the session's child has ended; this command stays single threaded.
-        unsafe {
-            match &self.previous {
-                Some(value) => std::env::set_var(link_files::INSTALLATION_DIR_VAR, value),
-                None => std::env::remove_var(link_files::INSTALLATION_DIR_VAR),
+        for (variable, value) in &self.previous {
+            // SAFETY: the session's child has ended; this command stays single threaded.
+            unsafe {
+                match value {
+                    Some(value) => std::env::set_var(variable, value),
+                    None => std::env::remove_var(variable),
+                }
             }
         }
-        let _ = std::fs::remove_dir_all(&self.path);
+        link_format::aside_unless_missing(&self.path, std::fs::remove_dir_all(&self.path));
     }
 }
 
@@ -164,16 +223,14 @@ fn opened(
         &link_sandbox_confine::programs::temp_folders(),
     )?;
     if let Programs::Only(programs) = &programs {
-        listed(programs, &["/bin/bash".to_string()]).map_err(|report| {
-            report
+        let shown = file.unwrap_or(Path::new("<file>"));
+        listed(programs, &["/bin/bash".to_string()], |refusal, _| {
+            refusal
                 .why(prose!(
                     "A session is /bin/bash, which [commands] allow must list."
                 ))
                 .next(
-                    cmd!(
-                        "lnk sandbox spec show --spec {}",
-                        Shown::new(file.unwrap_or(Path::new("<file>")))
-                    ),
+                    cmd!("lnk sandbox spec show --spec {}", Shown::new(shown)),
                     "see what the spec allows",
                 )
         })?;
@@ -182,6 +239,8 @@ fn opened(
     policy.set_programs(programs);
     policy.hide_more(link_sandbox_contract::hidden_dirs());
     // Their folder is theirs, as an agent's is: nothing of yours runs there.
-    policy.session_folder(folder)?;
+    let toolchains = spec.commands.as_ref().and_then(|c| c.toolchains.as_deref());
+    let compiles = link_sandbox_contract::toolchains::runs_written(toolchains.unwrap_or_default());
+    policy.session_folder(folder, compiles)?;
     Ok(policy)
 }

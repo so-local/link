@@ -2,12 +2,25 @@
 //! works here (and Ubuntu's rule that stops it, with the AppArmor profile
 //! that lets it), and its arguments for a sandbox's [`Rules`].
 
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 
 use anyhow::Context;
+use serde::{Deserialize, Serialize};
 
+use crate::constants::MOUNTS_HERE;
+use crate::dotfiles::Entry;
+use crate::layers::{Gets, Layer, layers};
+use crate::links::Found;
 use crate::linux::{etc, kept};
+use crate::reopened::{Is, Seen, look};
 use crate::{Common, Linux};
+
+mod apparmor;
+
+pub use apparmor::{
+    APPARMOR_PROFILE, allow_bwrap, allow_bwrap_unasked, apparmor_commands, apparmor_profile,
+};
 
 /// Whether bubblewrap at `bwrap` can refuse user namespaces inside
 /// (`--disable-userns`, bubblewrap 0.8 and newer). Asked of bubblewrap
@@ -55,10 +68,11 @@ const DISABLES_USERNS: &str = "disables-userns";
 /// [`link_files::bubblewrap`] trusts; refused naming each place it looked.
 pub fn bwrap() -> anyhow::Result<&'static str> {
     link_files::bubblewrap().map_err(|missing| {
-        anyhow::anyhow!(
-            "the sandbox needs bubblewrap: sudo apt install bubblewrap (or your \
-                 system's package for it): {missing}"
-        )
+        let install = super::setup::install_command_here().map_or_else(
+            || "install your system's bubblewrap package".into(),
+            |install| install.to_string(),
+        );
+        anyhow::anyhow!("the sandbox needs bubblewrap: {install}: {missing}")
     })
 }
 
@@ -83,8 +97,10 @@ pub fn worked(bwrap: &str) -> Result<(), Blocked> {
 /// Whether bubblewrap at `bwrap` can make a sandbox here: it tries an
 /// empty one.
 pub fn works(bwrap: &str) -> Result<(), Blocked> {
+    // SAFETY: geteuid can't fail.
+    let root = unsafe { libc::geteuid() } == 0;
     let output = link_secretive::process::command(bwrap)
-        .args(["--ro-bind", "/", "/", "--unshare-pid", "--", "/bin/true"])
+        .args(trial(root))
         .output()
         .map_err(|err| Blocked::Other(err.to_string()))?;
     if output.status.success() {
@@ -97,6 +113,19 @@ pub fn works(bwrap: &str) -> Result<(), Blocked> {
         restricted,
         String::from_utf8_lossy(&output.stderr).trim(),
     ))
+}
+
+/// The empty sandbox [`works`] tries, with what a start asks of the
+/// kernel: a `/proc` of its own, which a container can refuse, and, as
+/// root, a user namespace of its own, without which root in a container
+/// is refused what a start would get.
+fn trial(root: bool) -> Vec<&'static str> {
+    let mut args = vec!["--ro-bind", "/", "/", "--unshare-pid", "--proc", "/proc"];
+    if root {
+        args.push("--unshare-user");
+    }
+    args.extend(["--", "/bin/true"]);
+    args
 }
 
 pub(crate) fn blocked(restricted: bool, stderr: &str) -> Blocked {
@@ -126,89 +155,44 @@ pub(crate) fn needs_profile(root: bool, restricted: bool, profiled: bool) -> boo
     root && restricted && !profiled
 }
 
-/// Where Link's AppArmor profile for bubblewrap goes.
-pub const APPARMOR_PROFILE: &str = "/etc/apparmor.d/lnk-bwrap";
-
-/// The AppArmor profile that lets bubblewrap at `bwrap` make user
-/// namespaces, and nothing else: it stays unconfined otherwise, as
-/// without the rule.
-pub fn apparmor_profile(bwrap: &str) -> String {
-    format!(
-        "# Written by lnk: lets bubblewrap make the sandbox Link runs your agent in.\n\
-         abi <abi/4.0>,\n\
-         include <tunables/global>\n\
-         \n\
-         profile lnk-bwrap {bwrap} flags=(unconfined) {{\n\
-         \x20 userns,\n\
-         \x20 include if exists <local/lnk-bwrap>\n\
-         }}\n"
-    )
+/// What a run sees of the machine that its policy doesn't name: a saved
+/// command keeps this of it, and each start looks at what's there.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Machine {
+    /// A file in place of `/etc/hosts`.
+    pub(crate) hosts: Option<PathBuf>,
+    /// A file in place of `/etc/resolv.conf`.
+    pub(crate) resolv: Option<PathBuf>,
+    /// Its network is this machine's as it is.
+    pub(crate) host: bool,
 }
 
-/// The commands that install [`apparmor_profile`], for the user to run
-/// or for [`allow_bwrap`] to run with sudo.
-pub fn apparmor_commands(bwrap: &str) -> String {
-    format!(
-        "printf '%s' '{}' | sudo tee {APPARMOR_PROFILE} >/dev/null\n\
-         sudo apparmor_parser -r {APPARMOR_PROFILE}",
-        apparmor_profile(bwrap).replace('\'', "'\\''")
-    )
-}
-
-/// Installs [`apparmor_profile`] with sudo (which asks for the password).
-pub fn allow_bwrap(bwrap: &str) -> anyhow::Result<()> {
-    allow_bwrap_with(bwrap, &[])
-}
-
-/// [`allow_bwrap`] where sudo needs no password (`sudo -n`, a box's).
-pub fn allow_bwrap_unasked(bwrap: &str) -> anyhow::Result<()> {
-    allow_bwrap_with(bwrap, &["-n"])
-}
-
-fn allow_bwrap_with(bwrap: &str, sudo: &[&str]) -> anyhow::Result<()> {
-    use std::io::Write;
-    let mut tee = link_secretive::process::command("sudo")
-        .args(sudo)
-        .args(["tee", APPARMOR_PROFILE])
-        .stdin(std::process::Stdio::piped())
-        .stdout(std::process::Stdio::null())
-        .spawn()
-        .context("running sudo")?;
-    tee.stdin
-        .take()
-        .context("no input to sudo tee")?
-        .write_all(apparmor_profile(bwrap).as_bytes())?;
-    anyhow::ensure!(tee.wait()?.success(), "writing {APPARMOR_PROFILE} failed");
-    let status = link_secretive::process::command("sudo")
-        .args(sudo)
-        .args(["apparmor_parser", "-r", APPARMOR_PROFILE])
-        .status()
-        .context("running sudo apparmor_parser")?;
-    anyhow::ensure!(status.success(), "loading {APPARMOR_PROFILE} failed");
-    Ok(())
-}
-
-/// bubblewrap arguments running `argv` under the file and program grants
-/// every backend shares (`common`) and the parts only Linux enforces
-/// (`linux`): never anything a Seatbelt profile would.
-pub fn args(bwrap: &str, common: &Common, linux: &Linux, argv: &[String]) -> Vec<String> {
-    let mut args: Vec<String> = [bwrap, "--die-with-parent"].map(String::from).to_vec();
-    if !linux.terminal {
-        // A session of its own: it can't type into the caller's terminal
-        // (TIOCSTI), which the caller's shell reads once it's done.
-        args.push("--new-session".into());
+impl Machine {
+    pub(crate) fn of(linux: &Linux) -> Self {
+        Self {
+            hosts: linux.etc_hosts.clone(),
+            resolv: linux.resolv_conf.clone(),
+            host: linux.host,
+        }
     }
-    args.extend(
-        [
-            // Its own process list (no reading other processes' /proc), IPC
-            // and hostname.
-            "--unshare-pid",
-            "--unshare-ipc",
-            "--unshare-uts",
-            "--unshare-cgroup-try",
-        ]
-        .map(String::from),
-    );
+}
+
+/// [`framed`] with its mounts in their place, by its rules alone: what a
+/// start mounts depends on what's there too ([`super::mounts`]).
+pub fn args(bwrap: &str, common: &Common, linux: &Linux, argv: &[String]) -> Vec<String> {
+    let mut args = framed(bwrap, common, linux, argv);
+    let mounts = shown(common, &linux.own);
+    let all = mounted(&Machine::of(linux), common, &mounts);
+    super::mounts::fill(&mut args, all, &mounts).expect("framed leaves their place");
+    args
+}
+
+/// Every mount of a sandbox, as bubblewrap is given them: the system's
+/// folders and the home, then the policy's `mounts`, then what covers other
+/// programs' sockets.
+pub(crate) fn mounted(machine: &Machine, common: &Common, mounts: &[Shown]) -> Vec<String> {
+    let mut args = Vec::new();
     // The system's programs, libraries and settings, read only; nothing
     // else of the machine (other disks, /srv, /var, other homes).
     for dir in etc::SYSTEM {
@@ -233,7 +217,7 @@ pub fn args(bwrap: &str, common: &Common, linux: &Linux, argv: &[String]) -> Vec
     cover_sockets(&mut args, crate::system::LINUX_SYSTEM_SOCKETS);
     cover_sockets(&mut args, crate::system::LINUX_ROOT_ONLY);
     etc::args(Path::new(crate::system::LINUX_ETC), &mut args);
-    if let Some(hosts) = &linux.etc_hosts {
+    if let Some(hosts) = &machine.hosts {
         args.extend([
             "--ro-bind".into(),
             hosts.display().to_string(),
@@ -246,7 +230,7 @@ pub fn args(bwrap: &str, common: &Common, linux: &Linux, argv: &[String]) -> Vec
     for dir in crate::system::LINUX_EPHEMERAL {
         args.extend([dir.flag.into(), dir.at.into()]);
     }
-    if let Some(resolv) = &linux.resolv_conf {
+    if let Some(resolv) = &machine.resolv {
         // Where /etc/resolv.conf is a link (into /run, systemd-resolved's),
         // over what it links to, after /run is the sandbox's own.
         let at = std::fs::canonicalize("/etc/resolv.conf")
@@ -257,9 +241,8 @@ pub fn args(bwrap: &str, common: &Common, linux: &Linux, argv: &[String]) -> Vec
             at.display().to_string(),
         ]);
     }
-    if !linux.host {
-        args.push("--unshare-net".into());
-    } else if let Ok(resolv) = std::fs::canonicalize("/etc/resolv.conf")
+    if machine.host
+        && let Ok(resolv) = std::fs::canonicalize("/etc/resolv.conf")
         && resolv.starts_with("/run")
     {
         // DNS, when resolv.conf points into /run (systemd-resolved).
@@ -273,102 +256,54 @@ pub fn args(bwrap: &str, common: &Common, linux: &Linux, argv: &[String]) -> Vec
         // An empty home folder, then only the allowed folders in it.
         args.extend(["--tmpfs".into(), home]);
     }
-    // Its folders, then what's hidden over them (Link's own settings,
-    // wherever they are, and what the policy hides that exists), then its
-    // folders inside what's hidden: mounted later, a folder holding a
-    // hidden one would show it again.
-    let hidden: Vec<&PathBuf> = common
-        .hide
-        .iter()
-        .chain(common.programs.iter().filter(|path| path.exists()))
-        .chain(common.closed.iter().filter(|c| c.exists()))
-        .collect();
-    let inside = |p: &PathBuf| hidden.iter().any(|h| p.starts_with(h) && p != *h);
-    // No later bind can reopen a Safe or write installed programs,
-    // including an internal write of their parent.
-    let settings = |p: &PathBuf, flag: &str| {
-        common.hide.iter().any(|h| p.starts_with(h))
-            || (flag == "--bind-try"
-                && common
-                    .hide
-                    .iter()
-                    .chain(&common.programs)
-                    .any(|h| p.starts_with(h) || h.starts_with(p)))
-    };
-    let binds = |args: &mut Vec<String>, later: bool| {
-        for (path, flag) in common
-            .read
-            .iter()
-            .map(|p| (p, "--ro-bind-try"))
-            // -try: a folder the program creates later isn't there yet.
-            .chain(common.write.iter().map(|p| (p, "--bind-try")))
-            .filter(|(p, flag)| !settings(p, flag))
-        {
-            if inside(path) == later {
-                let path = path.display().to_string();
-                args.extend([flag.into(), path.clone(), path]);
-            }
-        }
-    };
-    binds(&mut args, false);
-    for hidden in &hidden {
-        args.extend(["--tmpfs".into(), hidden.display().to_string()]);
-    }
-    binds(&mut args, true);
+    args.extend(mounts.iter().flat_map(Shown::words));
     // Other programs' sockets in the home folder it reads: a read-only
     // mount doesn't stop a connection.
+    // One in a folder that's hidden is hidden with it.
     #[cfg(target_os = "linux")]
-    args.extend(super::home_sockets::args(
-        &common.home,
-        common.read_home,
-        &common.read,
-    ));
-    // What runs outside the sandbox at the top of a folder it writes,
-    // read only over it, but in what's hidden (unless the folder is in
-    // there too), or where the policy writes that very path. A mount
-    // there can't be renamed or removed, so `.git` can't be moved aside
-    // and made again. A folder it writes inside one is bound again after.
-    let mut covered = Vec::new();
-    for entry in &common.outside {
-        let path = entry.path();
-        let in_hidden = hidden
-            .iter()
-            .any(|h| path.starts_with(h) && !entry.folder.starts_with(h));
-        if !entry.folder.is_dir() || !entry.mounted() || in_hidden || common.write.contains(&path) {
-            continue;
-        }
-        let text = path.display().to_string();
-        // In Link's data folders another run's sweep may remove one at
-        // any moment ([`crate::dotfiles::Entry::sweeps`]): one gone by
-        // launch has nothing left to keep.
-        let (bind, ro_bind) = match entry.swept {
-            true => ("--bind-try", "--ro-bind-try"),
-            false => ("--bind", "--ro-bind"),
-        };
-        if entry.pin {
-            // Bound over itself, writable: a mount can't be renamed.
-            args.extend([bind.into(), text.clone(), text]);
-            continue;
-        }
-        args.extend([ro_bind.into(), text.clone(), text]);
-        covered.push(path);
-    }
-    for write in &common.write {
-        if !settings(write, "--bind-try")
-            && covered.iter().any(|c| write.starts_with(c) && write != c)
-        {
-            let write = write.display().to_string();
-            args.extend(["--bind-try".into(), write.clone(), write]);
-        }
-    }
-    for own in linux
-        .own
-        .iter()
-        .filter(|path| !settings(path, "--bind-try"))
     {
-        let own = own.display().to_string();
-        args.extend(["--bind-try".into(), own.clone(), own]);
+        let hidden = |path: &Path| {
+            let over = mounts.iter().filter(|mount| path.starts_with(&mount.at));
+            let nearest = over.max_by_key(|mount| crate::layers::depth(&mount.at));
+            nearest.is_some_and(|mount| mount.gets == Gets::Hidden)
+        };
+        let (home, read) = (&common.home, &common.read);
+        args.extend(super::home_sockets::args(
+            home,
+            common.read_home,
+            read,
+            hidden,
+        ));
     }
+    args
+}
+
+/// bubblewrap arguments running `argv` under the program grants every
+/// backend shares (`common`) and the parts only Linux enforces (`linux`):
+/// never anything a Seatbelt profile would. Where the mounts go is one
+/// word ([`MOUNTS_HERE`]), for each start to put them in.
+pub fn framed(bwrap: &str, common: &Common, linux: &Linux, argv: &[String]) -> Vec<String> {
+    let mut args: Vec<String> = [bwrap, "--die-with-parent"].map(String::from).to_vec();
+    if !linux.terminal {
+        // A session of its own: it can't type into the caller's terminal
+        // (TIOCSTI), which the caller's shell reads once it's done.
+        args.push("--new-session".into());
+    }
+    args.extend(
+        [
+            // Its own process list (no reading other processes' /proc), IPC
+            // and hostname.
+            "--unshare-pid",
+            "--unshare-ipc",
+            "--unshare-uts",
+            "--unshare-cgroup-try",
+        ]
+        .map(String::from),
+    );
+    if !linux.host {
+        args.push("--unshare-net".into());
+    }
+    args.push(MOUNTS_HERE.into());
     // SAFETY: geteuid can't fail.
     let root = unsafe { libc::geteuid() } == 0;
     // Run by root, a program inside is root of a user namespace mapping
@@ -404,7 +339,7 @@ pub fn args(bwrap: &str, common: &Common, linux: &Linux, argv: &[String]) -> Vec
         let at = args.len() - 1;
         args.splice(at..at, ["--ro-bind-try".into(), file.clone(), file]);
         args.extend([exe.display().to_string(), "confine".into()]);
-        // Then the only programs it may run, by Landlock, the loader
+        // The only programs it may run, by Landlock, the loader
         // every program needs among them.
         if let Some(programs) = &common.commands {
             args.push("--only".into());
@@ -449,21 +384,142 @@ pub fn args(bwrap: &str, common: &Common, linux: &Linux, argv: &[String]) -> Vec
     args
 }
 
-/// Makes each of the `closed` folders in one of Link's own `roots` (the
-/// Link folder and the installation folder) that isn't there yet, empty and
-/// the user's alone, as the Safes are made ([`link_files::layout::prepare`]).
-/// [`args`] covers only a closed folder that exists, so one made after a
-/// sandbox reading the home folder started (`~/Link/Archive`) would be
-/// seen. A root that isn't there is left so, as its owner may have moved
-/// it, and nothing outside the roots is made.
-pub fn make_closed(closed: &[PathBuf], roots: &[PathBuf]) -> anyhow::Result<()> {
-    for path in closed {
+/// One mount of the policy's.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Shown {
+    pub(crate) at: PathBuf,
+    pub(crate) gets: Gets,
+    flag: &'static str,
+    /// What's mounted there, where it isn't the machine's own.
+    from: Option<Cow<'static, str>>,
+    /// What a hidden path is on the machine, where it's there.
+    pub(crate) which: Option<Is>,
+    /// Hidden once it's there, and it isn't yet: nothing is mounted
+    /// ([`crate::linux::covers`]).
+    pub(crate) later: bool,
+}
+
+impl Shown {
+    /// `from`, another place's, written at `at`.
+    pub(crate) fn from_elsewhere(from: &Path, at: PathBuf) -> Self {
+        Self {
+            at,
+            gets: Gets::Written,
+            flag: "--bind",
+            from: Some(from.display().to_string().into()),
+            which: None,
+            later: false,
+        }
+    }
+
+    /// `at`, a folder that's `is`, hidden.
+    pub(crate) fn hidden(at: PathBuf, is: Is) -> Self {
+        Self {
+            at,
+            gets: Gets::Hidden,
+            flag: "--tmpfs",
+            from: None,
+            which: Some(is),
+            later: false,
+        }
+    }
+
+    /// Has it hide what isn't a folder: no device opens in a sandbox but
+    /// those of its own `/dev`.
+    pub(crate) fn over_a_file(&mut self) {
+        (self.flag, self.from) = ("--ro-bind", Some(NOTHING.into()));
+    }
+
+    pub(crate) fn hides_a_file(&self) -> bool {
+        self.from.as_deref() == Some(NOTHING)
+    }
+
+    /// The mount, as bubblewrap is given it.
+    pub(crate) fn words(&self) -> Vec<String> {
+        if self.later {
+            return Vec::new();
+        }
+        let at = self.at.display().to_string();
+        let from = match &self.from {
+            Some(from) => Some(from.to_string()),
+            None => (self.gets != Gets::Hidden).then(|| at.clone()),
+        };
+        [Some(self.flag.to_string()), from, Some(at)]
+            .into_iter()
+            .flatten()
+            .collect()
+    }
+
+    /// What the first program inside is told of it.
+    pub(crate) fn told(&self) -> Vec<String> {
+        let at = self.at.display();
+        match (self.gets, self.which) {
+            (Gets::Hidden, Some(is)) => {
+                vec!["--closed".into(), format!("{}:{}:{at}", is.dev, is.ino)]
+            }
+            // No file has that number.
+            (Gets::Hidden, None) if self.later => vec!["--closed".into(), format!("0:0:{at}")],
+            (Gets::Kept, _) => vec!["--kept".into(), at.to_string()],
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// Bound over a file that's hidden.
+pub(super) const NOTHING: &str = "/dev/null";
+
+/// A mount for each of the policy's layers, in their order
+/// ([`crate::layers`]), so none ever covers one inside it. A hidden path has
+/// one though it isn't there: whether it is shows as each run starts
+/// ([`super::mounts`]).
+pub(crate) fn shown(common: &Common, own: &[PathBuf]) -> Vec<Shown> {
+    let mount = |layer: Layer<'_>| {
+        // Another run's sweep may remove one at any moment
+        // ([`Entry::sweeps`]): one gone by launch has nothing left to keep.
+        let swept = layer.entry.is_none_or(|entry| entry.swept);
+        let flag = match layer.gets {
+            Gets::Hidden => "--tmpfs",
+            _ if layer.linked || !layer.entry.is_none_or(Entry::stands) => return None,
+            // -try: a folder the program creates later isn't there yet.
+            Gets::Read => "--ro-bind-try",
+            Gets::Written => "--bind-try",
+            // Bound over itself, writable: a mount can't be renamed.
+            Gets::Pinned if swept => "--bind-try",
+            Gets::Pinned => "--bind",
+            Gets::Kept if swept => "--ro-bind-try",
+            Gets::Kept => "--ro-bind",
+        };
+        Some(Shown {
+            at: layer.at,
+            gets: layer.gets,
+            flag,
+            from: None,
+            which: None,
+            later: false,
+        })
+    };
+    layers(common, own, &[])
+        .into_iter()
+        .filter_map(mount)
+        .collect()
+}
+
+/// Makes each of `closed` in one of Link's own `roots` (the Link folder and the
+/// installation folder) that isn't there yet, empty and the user's alone, as
+/// the Safes are made ([`link_files::layout::prepare`]). Only a closed folder
+/// that exists is covered, so one made after a sandbox reading the home folder
+/// started (`~/Link/Archive`) would be seen. A root that isn't there is left
+/// so, as its owner may have moved it, and nothing outside the roots is made.
+pub(crate) fn make_closed(closed: &mut [Found], roots: &[PathBuf]) -> anyhow::Result<()> {
+    for one in closed.iter_mut().filter(|one| one.seen == Seen::Missing) {
+        let path = &one.at;
         let in_root = roots
             .iter()
             .any(|root| path.starts_with(root) && path != root && root.is_dir());
-        if in_root && std::fs::symlink_metadata(path).is_err() {
-            link_files::create_private_dir(path)
-                .with_context(|| format!("making {}, which every sandbox hides", path.display()))?;
+        if in_root {
+            let making = || format!("making {}, which every sandbox hides", path.display());
+            link_files::create_private_dir(path).with_context(making)?;
+            one.seen = look(path).with_context(making)?;
         }
     }
     Ok(())
@@ -489,6 +545,8 @@ fn cover_sockets(args: &mut Vec<String>, folders: &[&str]) {
 
 #[cfg(test)]
 mod tests {
+    use std::path::{Path, PathBuf};
+
     use super::{cover_sockets, make_closed, version_disables_userns};
 
     /// A closed folder in Link's own roots that isn't there yet is made,
@@ -505,21 +563,22 @@ mod tests {
         let data = machine.join("data/closed");
         let outside = root.join("elsewhere/hidden");
         let moved = root.join("moved/Closed");
-        let closed = vec![
-            archive.clone(),
-            data.clone(),
-            outside.clone(),
-            moved.clone(),
-        ];
+        let closed = vec![archive.clone(), data.clone(), outside, moved];
+        let looked = |at: &PathBuf| crate::links::Found {
+            at: at.clone(),
+            seen: crate::reopened::look(at).unwrap(),
+        };
+        let mut found: Vec<_> = closed.iter().map(looked).collect();
         let roots = [link.clone(), machine.clone(), root.join("moved")];
-        make_closed(&closed, &roots).unwrap();
+        make_closed(&mut found, &roots).unwrap();
+        assert_eq!(found, closed.iter().map(looked).collect::<Vec<_>>());
         for made in [&archive, &data] {
             let mode = std::fs::metadata(made).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o700, "{}", made.display());
         }
         assert!(!root.join("elsewhere").exists() && !root.join("moved").exists());
         // Made again, nothing changes: what's there is left as it is.
-        make_closed(&closed, &roots).unwrap();
+        make_closed(&mut found, &roots).unwrap();
 
         let common = crate::Common {
             home: root.to_path_buf(),
@@ -609,5 +668,83 @@ mod tests {
         assert_eq!(version_disables_userns(Some(b"")), None);
         assert_eq!(version_disables_userns(Some(b"bubblewrap\n")), None);
         assert_eq!(version_disables_userns(None), None);
+    }
+
+    /// Whatever order the grants come in, none is mounted over one inside it,
+    /// or over what's kept or hidden there.
+    #[test]
+    fn mounts_go_from_the_outermost_in() {
+        let root = link_test_kit::TempDir::new("mount-order");
+        let app = crate::resolve(&root).join("app");
+        for folder in [".git", "sub/.git", "sub/hooks", "sub/secret/given/more"] {
+            std::fs::create_dir_all(app.join(folder)).unwrap();
+        }
+        let text = "[core]\n\thooksPath = sub/hooks\n";
+        std::fs::write(app.join(".git/config"), text).unwrap();
+        let (sub, secret) = (app.join("sub"), app.join("sub/secret"));
+        let given = secret.join("given");
+        let mut write = vec![given.clone(), sub.clone(), app.clone()];
+        for _ in 0..2 {
+            write.reverse();
+            let hide = vec![given.join("more"), secret.clone()];
+            let read = vec![app.join("sub/hooks"), given.join("more")];
+            let rules = crate::Rules::of(&crate::tests::confinement(
+                write.clone(),
+                read,
+                hide,
+                Vec::new(),
+            ))
+            .unwrap();
+            let args = super::args("/usr/bin/bwrap", &rules.common, &rules.linux, &[]);
+            let options = &args[..args.iter().position(|a| a == "--").unwrap()];
+            let mounts: Vec<(&str, &Path)> = options
+                .windows(2)
+                .filter(|w| w[0].starts_with("--") && Path::new(&w[1]).starts_with(&app))
+                .map(|w| (w[0].as_str(), Path::new(&w[1])))
+                .collect();
+            for (nth, (_, at)) in mounts.iter().enumerate() {
+                let over = mounts[nth + 1..]
+                    .iter()
+                    .find(|(_, later)| at.starts_with(later));
+                assert_eq!(over, None, "{} is covered: {mounts:?}", at.display());
+            }
+            let flag = |at: &Path| {
+                mounts
+                    .iter()
+                    .find(|(_, to)| *to == at)
+                    .map(|(flag, _)| *flag)
+            };
+            // The first program inside looks at each kept and hidden itself.
+            let mut linux = rules.linux.clone();
+            linux.confine = Some("/usr/bin/true".into());
+            let told = super::args("/usr/bin/bwrap", &rules.common, &linux, &[]);
+            let told = |flag: &str, at: &Path| {
+                let at = at.display().to_string();
+                told.windows(2).any(|pair| pair[0] == flag && pair[1] == at)
+            };
+            for kept in [app.join(".git"), sub.join(".git"), sub.join("hooks")] {
+                assert!(told("--kept", &kept), "{}", kept.display());
+            }
+            // Both read and written is written, and kept; hidden is hidden.
+            assert_eq!(flag(&app.join("sub/hooks")), Some("--ro-bind"));
+            assert_eq!(flag(&sub.join(".git")), Some("--ro-bind"));
+            assert_eq!(flag(&secret), Some("--tmpfs"));
+            assert_eq!(flag(&given), Some("--bind-try"));
+            assert_eq!(flag(&given.join("more")), Some("--tmpfs"));
+        }
+    }
+}
+
+#[cfg(test)]
+mod trial_tests {
+    #[test]
+    fn the_trial_asks_what_a_start_does() {
+        assert!(
+            super::trial(false)
+                .windows(2)
+                .any(|w| w == ["--proc", "/proc"])
+        );
+        assert!(!super::trial(false).contains(&"--unshare-user"));
+        assert!(super::trial(true).contains(&"--unshare-user"));
     }
 }

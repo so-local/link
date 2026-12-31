@@ -23,7 +23,7 @@
 //!         own response where the connection allows it, else taken (whoever
 //!         runs it then sends it with `send`). It holds no token and calls
 //!         nothing: it only reads.
-//! lnk-<connection> take
+//! lnk-<connection> receive
 //!         reads [`Taking`] (the [`Bridge`] and one pushed update) and
 //!         answers it as `bridge` answers each message it polls: the
 //!         update's message to the harness's endpoint, the answer into the
@@ -36,9 +36,13 @@
 //!         process holds many bots. It answers nothing and sends nothing.
 //! ```
 //!
+//! Every line each reads is one line of the protocol, stating its version
+//! ([`super::stated`]), read by [`super::read`]: a line that states none,
+//! or holds a key it doesn't know, is refused.
+//!
 //! Each is optional: a connection that pushes over plain HTTPS gives `hook`,
-//! `unhook`, `sift` and `take` ([`Describe::pushed`]); one that pushes
-//! only on a held connection gives `hold`, `sift` and `take`.
+//! `unhook`, `sift` and `receive` ([`Describe::pushed`]); one that pushes
+//! only on a held connection gives `hold`, `sift` and `receive`.
 
 use link_secretive::Duplicate;
 use std::collections::BTreeMap;
@@ -188,6 +192,29 @@ pub enum Verdict {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<crate::access::ChatMember>,
     },
+    /// A direct message asking to pair with a bot every owner shares
+    /// ([`PAIRS`] in its settings), by the single-use code its owner was
+    /// given: wake nothing, and pair the chat where the code says. Its
+    /// chat as the thread names it after the connection.
+    Pair { chat: String, code: String },
+    /// A direct message ending its pairing with a bot every owner shares:
+    /// asked in the chat, or the bot blocked. Wake nothing.
+    Unpair { chat: String },
+}
+
+/// The setting in [`Sifting::settings`] that says the bot is one every
+/// owner shares, each pairing their direct message by a single-use code:
+/// `sift` takes every direct message, the sender found by its chat, and
+/// reads a pairing's start and end as [`Verdict::Pair`] and
+/// [`Verdict::Unpair`]. A sift may take a direct message whoever sent it,
+/// since it doesn't hold the pairings: the host that does checks a
+/// [`Verdict::Take`]'s `chat` against them, and wakes no agent for a chat
+/// no pairing names.
+pub const PAIRS: &str = "pairs";
+
+/// Whether `settings` say the bot is one every owner shares ([`PAIRS`]).
+pub fn pairs(settings: &serde_json::Value) -> bool {
+    settings[PAIRS] == true
 }
 
 impl Verdict {
@@ -206,7 +233,7 @@ impl Verdict {
     }
 }
 
-/// What `take` reads on stdin, one JSON line.
+/// What `receive` reads on stdin, one JSON line.
 #[derive(Duplicate, Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Taking {
@@ -241,7 +268,7 @@ pub enum HoldLine {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Held {
     pub key: String,
-    /// A message, for `sift` and then `take`.
+    /// A message, for `sift` and then `receive`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<serde_json::Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -293,7 +320,7 @@ pub struct Pushed {
     pub unhook: Option<fn(Unhooking) -> Boxed<()>>,
     /// `sift`, for one line: it reads, and calls nothing.
     pub sift: fn(&Sifting) -> Verdict,
-    /// `take`.
+    /// `receive`.
     pub take: fn(Taking) -> Boxed<()>,
     /// `hold`, given the lines read and where to write: none for a connection
     /// that pushes over HTTPS.
@@ -328,7 +355,9 @@ pub fn sift_lines(
         if read == 0 {
             return Ok(());
         }
-        let verdict = match serde_json::from_slice::<Sifting>(&line) {
+        // One line of the protocol, stating its version, as every line a
+        // connection module reads.
+        let verdict = match super::read::<Sifting>(CALLER, &line) {
             Ok(sifting) if sifting.body.len() <= UPDATE_MAX => sift(&sifting),
             _ => {
                 if line.last() != Some(&b'\n') {
@@ -343,6 +372,9 @@ pub fn sift_lines(
         output.flush()?;
     }
 }
+
+/// Who writes the lines `sift` reads, as a refusal names it.
+const CALLER: &str = "the program that ran it";
 
 /// Skips `input` to the end of the line, keeping none of it, and no
 /// further than [`SKIP_MAX`]: an error past that.
@@ -397,25 +429,35 @@ mod tests {
         }
     }
 
-    /// One verdict a line, in order, and a line that isn't one dropped
-    /// with 400 without stopping the rest.
+    /// `sifting` as its caller writes it: one line of the protocol,
+    /// without its newline.
+    fn line(sifting: &Sifting) -> String {
+        super::super::stated(sifting).unwrap().trim_end().into()
+    }
+
+    /// One verdict a line, in order, and a line that isn't one of the
+    /// protocol's dropped with 400 without stopping the rest.
     #[test]
     fn sift_answers_each_line_in_order() {
         let input = [
-            serde_json::to_string(&Sifting {
+            line(&Sifting {
                 body: "a".into(),
+                ..Default::default()
+            }),
+            "not json".into(),
+            // Unstated, it's not a line of the protocol.
+            serde_json::to_string(&Sifting {
+                body: "c".into(),
                 ..Default::default()
             })
             .unwrap(),
-            "not json".into(),
-            serde_json::to_string(&Sifting {
+            line(&Sifting {
                 say: Some(Say {
                     chat: "1".into(),
                     text: "hi".into(),
                 }),
                 ..Default::default()
-            })
-            .unwrap(),
+            }),
         ]
         .join("\n")
             + "\n";
@@ -426,10 +468,11 @@ mod tests {
             .lines()
             .map(|l| serde_json::from_str(l).unwrap())
             .collect();
-        assert_eq!(verdicts.len(), 3);
+        assert_eq!(verdicts.len(), 4);
         assert!(matches!(&verdicts[0], Verdict::Take { dedupe, .. } if dedupe == "a"));
         assert_eq!(verdicts[1], Verdict::drop(400));
-        assert!(matches!(&verdicts[2], Verdict::Answer { status: 200, .. }));
+        assert_eq!(verdicts[2], Verdict::drop(400));
+        assert!(matches!(&verdicts[3], Verdict::Answer { status: 200, .. }));
     }
 
     /// What `sift` and `hold` write is their declarations' shape: each
@@ -462,6 +505,11 @@ mod tests {
                 dedupe: "7".into(),
                 from: None,
             },
+            Verdict::Pair {
+                chat: "42".into(),
+                code: "abc".into(),
+            },
+            Verdict::Unpair { chat: "42".into() },
         ] {
             declared::<crate::declared::Verdict>(&verdict);
         }
@@ -484,16 +532,14 @@ mod tests {
     /// A body past its most is dropped, and the line after it still read.
     #[test]
     fn a_body_too_long_is_dropped() {
-        let long = serde_json::to_string(&Sifting {
+        let long = line(&Sifting {
             body: "x".repeat(UPDATE_MAX + 1),
             ..Default::default()
-        })
-        .unwrap();
-        let next = serde_json::to_string(&Sifting {
+        });
+        let next = line(&Sifting {
             body: "b".into(),
             ..Default::default()
-        })
-        .unwrap();
+        });
         let mut out = Vec::new();
         sift_lines(
             always_take,
@@ -548,11 +594,10 @@ mod tests {
         let long = format!(
             "{}\n{}\n",
             "x".repeat(LINE_MAX + 3 * UPDATE_MAX),
-            serde_json::to_string(&Sifting {
+            line(&Sifting {
                 body: "b".into(),
                 ..Default::default()
             })
-            .unwrap()
         );
         let mut out = Vec::new();
         sift_lines(always_take, long.as_bytes(), &mut out).unwrap();
@@ -634,6 +679,25 @@ mod tests {
         .unwrap();
         let read: Sifting = serde_json::from_str(&line).unwrap();
         assert_eq!(read.shared, ["C0TEAM"]);
+    }
+
+    /// A hold line reads back as its caller writes it, one line of the
+    /// protocol, and unstated it's refused.
+    #[test]
+    fn hold_lines_are_protocol_lines() {
+        for held in [
+            HoldLine::Drop("k1".into()),
+            HoldLine::Hold {
+                key: "k2".into(),
+                settings: serde_json::json!({"bot_token": "t"}).into(),
+            },
+        ] {
+            let line = super::super::stated(&held).unwrap();
+            let read: HoldLine = super::super::read(CALLER, line.as_bytes()).unwrap();
+            assert_eq!(read, held);
+            let bare = serde_json::to_string(&held).unwrap();
+            assert!(super::super::read::<HoldLine>(CALLER, bare.as_bytes()).is_err());
+        }
     }
 
     #[test]

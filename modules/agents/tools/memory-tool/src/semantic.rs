@@ -20,11 +20,14 @@ use serde::Serialize;
 
 /// The longest passage, in characters: about 400 tokens.
 pub const CHUNK: usize = 1500;
+/// The longest passage, in bytes: a character is at most four, and bytes
+/// that are no text are cut here.
+pub const CHUNK_BYTES: usize = 4 * CHUNK;
 
 /// The embedding model `lnk agent memory start link` asks for.
 pub const DEFAULT_MODEL: &str = "qwen3-embedding";
 
-use link_memory_tool_contract::NO_SUCH_MODEL;
+use link_memory_tool_contract::{MODEL_GONE, NO_SUCH_MODEL};
 
 /// A model that turns text into vectors.
 pub trait Embedder: Send + Sync {
@@ -41,11 +44,48 @@ pub trait Embedder: Send + Sync {
     }
 }
 
+/// `src/models.toml`: what memory knows of particular embedding models.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Models {
+    /// Models trained to be cut to their first dimensions.
+    pub cut: Vec<String>,
+    /// What each model puts before a query, by its name.
+    pub queries: std::collections::BTreeMap<String, String>,
+}
+
+/// The models `src/models.toml` describes.
+pub(crate) fn models() -> &'static Models {
+    static MODELS: std::sync::LazyLock<Models> = std::sync::LazyLock::new(|| {
+        toml::from_str(include_str!("models.toml")).expect("models.toml describes models")
+    });
+    &MODELS
+}
+
+/// A model's name without its size or tag: `qwen3-embedding` of
+/// `qwen3-embedding:0.6b`.
+pub(crate) fn base(model: &str) -> &str {
+    model.split(':').next().unwrap_or(model)
+}
+
+/// `query` as `model` is asked to embed it: after the instruction the
+/// model was trained with, if it was trained with one.
+pub fn query_text(model: &str, query: &str) -> String {
+    match models().queries.get(base(model)) {
+        Some(instruction) => format!("{instruction}{query}"),
+        None => query.to_string(),
+    }
+}
+
 /// What's embedded to learn a model served for it answers.
 const PROBE: &str = "ready";
 
-/// How long after a model didn't answer it's asked again.
+/// How long after a model didn't answer it's asked again: twice as long
+/// each time, up to [`PROBE_MOST`].
 const PROBE_AGAIN: Duration = Duration::from_millis(500);
+
+/// The longest between two asks of a model that isn't answering.
+const PROBE_MOST: Duration = Duration::from_secs(5);
 
 /// How long a search waits for its words' vector.
 const QUERY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -58,7 +98,24 @@ pub struct Http {
     model: String,
     authentication: Option<link_memory_tool_contract::embedding::Authentication>,
     client: reqwest::blocking::Client,
+    /// The server this process started for it, asked only while it runs:
+    /// another program may listen where it did. Its stdin held open, it
+    /// ends with this.
+    server: Option<Mutex<Child>>,
 }
+
+/// The embedding model's address says no runtime here has the model
+/// ([`MODEL_GONE`]).
+#[derive(Debug)]
+struct Gone;
+
+impl std::fmt::Display for Gone {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("no model runtime here has the embedding model")
+    }
+}
+
+impl std::error::Error for Gone {}
 
 impl Http {
     pub fn new(url: &str, model: &str) -> Result<Self> {
@@ -67,6 +124,7 @@ impl Http {
             url: url.trim_end_matches('/').to_string(),
             model: model.to_string(),
             authentication: None,
+            server: None,
             client: reqwest::blocking::Client::builder()
                 .timeout(Duration::from_secs(300))
                 .no_proxy()
@@ -121,7 +179,7 @@ impl Embedder for Http {
     }
 
     fn embed_query(&self, query: &str) -> Result<Vec<f32>> {
-        self.request(&[query.to_string()], Some(QUERY_TIMEOUT))?
+        self.request(&[query_text(&self.model, query)], Some(QUERY_TIMEOUT))?
             .pop()
             .context("the embedding model gave no vector")
     }
@@ -139,6 +197,14 @@ impl Http {
             #[serde(default)]
             index: usize,
             embedding: Vec<f32>,
+        }
+        if let Some(server) = &self.server {
+            let ended = server
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .try_wait()
+                .context("asking whether the embedding model's server runs")?;
+            anyhow::ensure!(ended.is_none(), "the embedding model's server ended");
         }
         let body = serde_json::json!({"model": self.model, "input": texts});
         let (status, bytes) = match self.url.strip_prefix("unix:") {
@@ -168,6 +234,9 @@ impl Http {
                 )
             }
         };
+        if status == MODEL_GONE {
+            return Err(Gone.into());
+        }
         if !(200..300).contains(&status) {
             let body = String::from_utf8_lossy(&bytes[..bytes.len().min(4096)]);
             bail!(
@@ -318,7 +387,8 @@ pub struct Status {
     /// every passage is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub embedded: Option<Embedded>,
-    /// Why search is by words alone, and how to turn meaning on.
+    /// Why search is by words alone, and how to turn meaning on; or how
+    /// much of it is so far, and that a miss proves nothing.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub semantic: Option<String>,
     /// What memory has to say of what it indexes: once, that it indexes
@@ -364,6 +434,9 @@ pub struct Shared {
     queued: std::sync::atomic::AtomicBool,
     /// The documents read lately, whose passages move up the queue.
     read: Mutex<Vec<i64>>,
+    /// The passages the last search's words matched, best first, which
+    /// move up the queue.
+    matched: Mutex<Vec<i64>>,
 }
 
 impl Shared {
@@ -374,6 +447,7 @@ impl Shared {
             stopped: std::sync::atomic::AtomicBool::new(false),
             queued: std::sync::atomic::AtomicBool::new(false),
             read: Mutex::new(Vec::new()),
+            matched: Mutex::new(Vec::new()),
         })
     }
 
@@ -409,12 +483,34 @@ impl Shared {
         std::mem::take(&mut *self.read.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
+    /// A search's words matched `passages`, best first: they move up the
+    /// queue, so the next search has them by meaning too.
+    pub(crate) fn has_matched(&self, passages: Vec<i64>) {
+        *self.matched.lock().unwrap_or_else(|e| e.into_inner()) = passages;
+    }
+
+    /// The passages the last search matched, once.
+    pub(crate) fn take_matched(&self) -> Vec<i64> {
+        std::mem::take(&mut *self.matched.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     pub fn state(&self) -> State {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub(crate) fn set(&self, state: State) {
         *self.state.lock().unwrap_or_else(|e| e.into_inner()) = state;
+    }
+
+    /// Turns meaning off when `err` says no runtime here has `model` any
+    /// more, and nothing asks for it again. Whether it does.
+    pub(crate) fn gone(&self, err: &anyhow::Error, model: &str) -> bool {
+        if !err.is::<Gone>() {
+            return false;
+        }
+        self.set(State::Off(no_such_model(model)));
+        self.fail(None);
+        true
     }
 
     pub(crate) fn fail(&self, why: Option<String>) {
@@ -442,8 +538,7 @@ pub fn start(
     dimensions: u32,
 ) {
     std::thread::spawn(move || {
-        // Held for as long as it's embedded with: closing its stdin stops it.
-        let (served, embedder) = match find(&source) {
+        let embedder = match find(&source) {
             Ok(found) => found,
             Err(why) => {
                 shared.set(State::Off(why));
@@ -454,11 +549,13 @@ pub fn start(
         // A model served for it may still be starting (its service listens
         // before its models answer): on once it answers, by words till then.
         if let Source::Url(..) = source {
-            while embedder.embed_query(PROBE).is_err() {
-                if shared.stopped() {
+            let mut wait = PROBE_AGAIN;
+            while let Err(err) = embedder.embed_query(PROBE) {
+                if shared.gone(&err, source.model()) || shared.stopped() {
                     return;
                 }
-                std::thread::sleep(PROBE_AGAIN);
+                std::thread::sleep(wait);
+                wait = (wait * 2).min(PROBE_MOST);
             }
         }
         shared.set(State::On(embedder.clone()));
@@ -469,7 +566,10 @@ pub fn start(
                 return;
             }
         };
-        let _ = db.busy_timeout(Duration::from_secs(10));
+        if let Err(err) = db.busy_timeout(Duration::from_secs(10)) {
+            shared.set(State::Off(format!("waiting on the index: {err:#}")));
+            return;
+        }
         let kept = crate::vectors::Kept::new(&file, embedder.model(), dimensions);
         if let Err(err) = kept.take_over(&db) {
             shared.fail(Some(format!("{err:#}")));
@@ -483,37 +583,36 @@ pub fn start(
             embedder,
             kept,
             shared,
-            _served: served,
         });
     });
 }
 
 /// The model `source` names, and the server kept running for it.
-fn find(source: &Source) -> Result<(Option<Child>, Http), String> {
+fn find(source: &Source) -> Result<Http, String> {
     match source {
-        Source::Url(url, model) => Http::new(url, model)
-            .map(|http| (None, http))
-            .map_err(|err| format!("{err:#}")),
+        Source::Url(url, model) => Http::new(url, model).map_err(|err| format!("{err:#}")),
         Source::Bound {
             url,
             model,
             binding,
             team,
-        } => Http::for_binding(url, model, binding, team.clone())
-            .map(|http| (None, http))
-            .map_err(|err| format!("{err:#}")),
+        } => Http::for_binding(url, model, binding, team.clone()).map_err(|err| format!("{err:#}")),
         Source::Missing(model) => Err(no_such_model(model)),
         Source::Serve(model) => {
             let mut child = link_core::lnk()
                 .args(["model", "serve", "--model", model, "--json"])
                 .stdin(Stdio::piped())
                 .stdout(Stdio::piped())
-                .stderr(Stdio::null())
+                .stderr(Stdio::piped())
                 .spawn()
                 .map_err(|err| format!("running 'lnk model serve': {err}"))?;
+            let said = crate::extract::keep_stderr(&mut child);
             let stdout = child.stdout.take().ok_or("no output")?;
             let mut line = String::new();
-            let _ = std::io::BufReader::new(stdout).read_line(&mut line);
+            let read = std::io::BufReader::new(stdout).read_line(&mut line);
+            if let Err(err) = read {
+                link_format::aside_failed("read what lnk model serve printed", &err);
+            }
             let url = serde_json::from_str::<serde_json::Value>(&line)
                 .ok()
                 .and_then(|v| v.get("url")?.as_str().map(String::from));
@@ -521,22 +620,44 @@ fn find(source: &Source) -> Result<(Option<Child>, Http), String> {
                 let status = child.wait().ok().and_then(|s| s.code());
                 return Err(match status {
                     Some(NO_SUCH_MODEL) => no_such_model(model),
-                    _ => format!("'lnk model serve {model}' didn't start"),
+                    _ => format!(
+                        "'lnk model serve {model}' didn't start: {}",
+                        crate::extract::said_so_far(&said)
+                    ),
                 });
             };
-            let http = Http::new(&url, model).map_err(|err| format!("{err:#}"))?;
-            Ok((Some(child), http))
+            let mut http = Http::new(&url, model).map_err(|err| format!("{err:#}"))?;
+            http.server = Some(Mutex::new(child));
+            Ok(http)
         }
     }
 }
 
-/// What a search says while `model` isn't answering: words only, and,
-/// for a model that never comes up, what turns meaning on.
-pub(crate) fn starting(model: &str) -> String {
+/// What a search says while its model starts, `embedded` of its passages
+/// ready: the plain fact, for an agent to pass on. A model no runtime here
+/// has is said as that ([`no_such_model`]), never as one starting.
+pub(crate) fn starting(embedded: &Embedded) -> String {
+    let Embedded { done, total } = embedded;
     format!(
-        "Search is by words only while the embedding model starts. If it never does, no model \
-         runtime on this machine has {model}: your owner runs 'lnk model install {model}' in a \
-         terminal, and meaning turns on by itself once it runs."
+        "Search is by words only while the embedding model starts. {done} of {total} passages \
+         are ready to search by meaning, so what this search doesn't find may still be here."
+    )
+}
+
+/// What a search says while passages are still to embed: how many can be
+/// searched by meaning, how long the rest takes when that's known, and
+/// that a miss proves nothing.
+pub(crate) fn so_far(embedded: &Embedded, left: Option<Duration>) -> String {
+    let Embedded { done, total } = embedded;
+    let left = left
+        .map(|left| {
+            let about = link_memory_tool_contract::about(left);
+            format!(" The rest will be ready in {about}.")
+        })
+        .unwrap_or_default();
+    format!(
+        "{done} of {total} passages can be searched by meaning so far, the rest by words only, \
+         so what this search doesn't find may still be here.{left}"
     )
 }
 
@@ -590,7 +711,7 @@ pub fn passages(body: &[u8]) -> Vec<Passage> {
             let Some(p) = paragraph.take() else { return };
             for piece in cut(body, p) {
                 match current {
-                    Some(c) if characters(&body[c.start..piece.end]) <= CHUNK => c.end = piece.end,
+                    Some(c) if fits(&body[c.start..piece.end]) => c.end = piece.end,
                     _ => {
                         out.extend(current.take());
                         *current = Some(piece);
@@ -636,10 +757,15 @@ pub fn passages(body: &[u8]) -> Vec<Passage> {
     out
 }
 
+/// Whether `bytes` are one passage's at most.
+fn fits(bytes: &[u8]) -> bool {
+    bytes.len() <= CHUNK_BYTES && characters(bytes) <= CHUNK
+}
+
 /// A paragraph cut into pieces of at most [`CHUNK`] characters, each
 /// starting at the line it starts in, never inside a character.
 fn cut(body: &[u8], paragraph: Passage) -> Vec<Passage> {
-    if characters(&body[paragraph.start..paragraph.end]) <= CHUNK {
+    if fits(&body[paragraph.start..paragraph.end]) {
         return vec![paragraph];
     }
     let mut pieces = Vec::new();
@@ -652,8 +778,8 @@ fn cut(body: &[u8], paragraph: Passage) -> Vec<Passage> {
         .skip(paragraph.start)
     {
         // A character starts here.
-        if (byte as i8) >= -0x40 {
-            if count == CHUNK {
+        if (byte as i8) >= -0x40 || at - start == CHUNK_BYTES {
+            if count == CHUNK || at - start == CHUNK_BYTES {
                 pieces.push(Passage {
                     start,
                     end: at,

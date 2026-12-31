@@ -1,0 +1,10 @@
+# The number an agent's work is made under, which each stop raises.
+schema = 1
+kind = "stops number"
+current = 1
+command = "lnk agent"
+
+[[files]]
+location = "lnk.approvals"
+path = "*/stops/number.json"
+encoding = "json"

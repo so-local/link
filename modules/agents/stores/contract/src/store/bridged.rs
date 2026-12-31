@@ -42,16 +42,54 @@ impl Store for Bridged {
     }
 
     fn call(&self, request: &Request) -> anyhow::Result<Reply> {
-        crate::bridge::retrying(|| self.call_once(request))
-            .map_err(|err| anyhow::anyhow!("the store bridge: {err:#}"))
+        self.call_at(None, request)
     }
 }
 
+/// The storage bridge, asked for one place the agent's machine keeps or
+/// kept its conversations at, whatever its settings name now.
+#[derive(Duplicate, Debug)]
+pub struct BridgedAt {
+    #[duplicate]
+    pub bridge: Bridged,
+    pub place: String,
+}
+
+impl Store for BridgedAt {
+    fn name(&self) -> &str {
+        &self.place
+    }
+
+    fn call(&self, request: &Request) -> anyhow::Result<Reply> {
+        self.bridge.call_at(Some(&self.place), request)
+    }
+}
+
+/// A call to the storage bridge: the request, and the place to answer it
+/// from where that isn't its collection's own. A request's own fields are
+/// beside it, so its name is none of theirs (a job has a `place`).
+#[derive(Debug, Serialize, Deserialize)]
+struct Asked<R> {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    kept_at: Option<String>,
+    #[serde(flatten)]
+    request: R,
+}
+
 impl Bridged {
+    fn call_at(&self, place: Option<&str>, request: &Request) -> anyhow::Result<Reply> {
+        let asked = Asked {
+            kept_at: place.map(str::to_string),
+            request,
+        };
+        crate::bridge::retrying(|| self.call_once(&asked))
+            .map_err(|err| anyhow::anyhow!("the store bridge: {err:#}"))
+    }
+
     /// One call, on a connection of its own: a refusal, busy included, an
     /// error that is that failure.
     #[expect(clippy::disallowed_methods, reason = "retries while the bridge starts")]
-    fn call_once(&self, request: &Request) -> anyhow::Result<Reply> {
+    fn call_once(&self, request: &Asked<&Request>) -> anyhow::Result<Reply> {
         let started = std::time::Instant::now();
         let stream = loop {
             match std::os::unix::net::UnixStream::connect(&self.socket) {
@@ -79,9 +117,15 @@ pub type DriverOf = dyn Fn(&crate::bridge::Identity) -> anyhow::Result<Driver> +
 
 /// Which driver answers a call to the storage bridge, for the agent that
 /// proved it's calling, the collection the call is of (where the agent's
-/// machine keeps it) and the call itself (whether it changes a file of
-/// it, [`Request::changed_file`]): an error to refuse it.
-pub type PlacedDriver = dyn Fn(&crate::bridge::Identity, crate::storage::Collection, &Request) -> anyhow::Result<Driver>
+/// machine keeps it), the place it names when it names one, and the call
+/// itself (whether it changes a file of it, [`Request::changed_file`]): an
+/// error to refuse it.
+pub type PlacedDriver = dyn Fn(
+        &crate::bridge::Identity,
+        crate::storage::Collection,
+        Option<&str>,
+        &Request,
+    ) -> anyhow::Result<Driver>
     + Send
     + Sync;
 
@@ -134,9 +178,17 @@ pub fn serve_bridge(
     serve_storage(
         listener,
         keys,
-        std::sync::Arc::new(move |identity: &crate::bridge::Identity, _, _: &Request| {
-            driver_of(identity)
-        }),
+        std::sync::Arc::new(
+            move |identity: &crate::bridge::Identity, _, place: Option<&str>, _: &Request| {
+                let driver = driver_of(identity)?;
+                anyhow::ensure!(
+                    place.is_none_or(|place| place == driver.name),
+                    "this store bridge reaches {} alone",
+                    driver.name
+                );
+                Ok(driver)
+            },
+        ),
         stop,
     )
 }
@@ -161,8 +213,8 @@ pub fn serve_storage(
         keys,
         &BRIDGE_LIMITS,
         &stop,
-        move |identity, request: Request| {
-            answer_bridged(identity, &request, driver_for.as_ref(), &drivers, &running)
+        move |identity, asked: Asked<Request>| {
+            answer_bridged(identity, &asked, driver_for.as_ref(), &drivers, &running)
         },
     );
     if let Err(err) = served {
@@ -209,7 +261,7 @@ impl Drop for Slot {
 /// failed.
 fn answer_bridged(
     identity: &crate::bridge::Identity,
-    request: &Request,
+    Asked { kept_at, request }: &Asked<Request>,
     driver_for: &PlacedDriver,
     drivers: &std::sync::Arc<Slots>,
     running: &Running,
@@ -233,7 +285,10 @@ fn answer_bridged(
         Request::FileRead { path, .. } | Request::FileRemove { path, .. } => {
             check_file_path(path, false)?
         }
-        Request::FileList { folder, .. } => check_file_path(folder, true)?,
+        Request::FileList { folder, .. } | Request::FilesRead { folder, .. } => {
+            check_file_path(folder, true)?
+        }
+        Request::FilesWrite { files, .. } => super::check_puts(files)?,
         Request::FileWrite { path, data, .. } | Request::FileAppend { path, data, .. } => {
             check_file_path(path, false)?;
             file_data(path, data)?;
@@ -244,7 +299,8 @@ fn answer_bridged(
     let collection = request
         .collection()
         .context("a path in none of the agent's collections")?;
-    let driver = driver_for(identity, collection, request)?;
+    let driver = driver_for(identity, collection, kept_at.as_deref(), request)?;
+    let _working = super::working::working(&driver.dir)?;
     let _running = drivers.take();
     match running.call(&driver, request)? {
         Reply::Error { error } => bail!("{}", link_format::clean(&error)),

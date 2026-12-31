@@ -191,14 +191,14 @@
           "description": "The system, `ubuntu-24.04` by default."
         },
         "region": {
-          "description": "Where the box is made: a cloud's region, or on Google Cloud a zone\nin it, in a cloud's own table only. `--zone` with `--cloud` sets\nthe named cloud's. Left out, the account's.",
+          "description": "Where the box is made: a cloud's region, or on Google Cloud a zone\nin it, in a cloud's own table only, or as a flag where the command\nnames the cloud. `--zone` with `--cloud` sets the named cloud's.\nLeft out, the account's.",
           "examples": [
             "eu-west-2"
           ],
           "type": "string"
         },
         "size": {
-          "description": "A machine type, such as `t3.large`, in a cloud's own table only, in\nplace of `cpus`, `memory` and `gpus`, which it has built in. Left\nout, the smallest that fits is picked.",
+          "description": "A machine type, such as `t3.large`, in a cloud's own table only, or\nas a flag where the command names the cloud, in place of `cpus`,\n`memory` and `gpus`, which it has built in. Left out, the smallest\nthat fits is picked.",
           "examples": [
             "t3.large"
           ],
@@ -336,7 +336,7 @@
     },
     "deadline": {
       "$ref": "#/$defs/core.duration",
-      "description": "How long the box lives, from one second through seven days, such\nas `30m`, `4h` or `7d`. Left out, it lives until it's deleted.",
+      "description": "How long the box lives, any length from one second, such as `30m`,\n`4h` or `30d`. Left out, it lives until it's deleted.",
       "examples": [
         "4h"
       ]

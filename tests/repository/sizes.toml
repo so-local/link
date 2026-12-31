@@ -1,0 +1,9 @@
+# The most bytes a tracked file may have, and the files over it when the
+# limit came in, with their bytes then (`src/sizes.rs`). A held file may
+# shrink, never grow, and no file joins: keep a recording, a log or a
+# dataset smaller, or make it at run time and leave it out of git. A
+# generated file listed in `generated` follows its generator.
+limit = 262144
+generated = ["scripts/completion/lnk.zsh", "web/package-lock.json"]
+
+[held]

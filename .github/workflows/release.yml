@@ -7,11 +7,12 @@
 # (lnk-core-<target>.tar.gz, and lnk-<module>-<target>.tar.zst for each
 # module), the latest release of the public
 # so-local/link-releases repo. Signed public releases run only in the
-# canonical source repository: QA mirrors and forks never enter the
+# canonical source repository: mirrors and forks never enter the
 # signing flow. Link's agents, each folder of agents/readymade/ packed into
 # link-<agent>.tar.gz by the bundle before its seal, with each agent's
 # picture (link-<agent>.svg) and their index (agents.json), go on their
-# own release of so-local/link-agents, with the signed SHA256SUMS.
+# own release of so-local/link-agents, with the signed SHA256SUMS, both
+# its signatures and VERSION, as every release has.
 # Users install with
 #   curl -fsSL https://local.link/install.sh | sh
 # and update with `lnk upgrade`, which installs only signed releases.
@@ -54,6 +55,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
       - id: v
         env:
           # The releases repo is public: reading it needs no secret.
@@ -69,6 +71,24 @@ jobs:
           else
             echo "needed=true" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Require the published staging candidate
+        if: steps.v.outputs.needed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          VERSION: ${{ steps.v.outputs.version }}
+        run: |
+          set -euo pipefail
+          candidate=$(git rev-parse refs/remotes/origin/staging)
+          if [ "$(git rev-parse 'HEAD^{tree}')" != "$(git rev-parse "$candidate^{tree}")" ]; then
+            echo "main must contain exactly the reviewed staging candidate's files" >&2
+            exit 1
+          fi
+          stamp=$(TZ=UTC git show -s --format=%cd --date=format-local:%Y%m%d%H%M "$candidate")
+          tag="v$VERSION-staging.$stamp.g${candidate:0:12}"
+          gh release view "$tag" -R "$REPOSITORY" --json targetCommitish,isPrerelease > "$RUNNER_TEMP/staging.json"
+          jq -e --arg commit "$candidate" '.targetCommitish == $commit and .isPrerelease == true' "$RUNNER_TEMP/staging.json"
 
   checks:
     needs: check
@@ -120,7 +140,8 @@ jobs:
           ls -l "$dist"
           # Readymade agents (link-<agent>.tar.gz), their pictures
           # (link-<agent>.svg or .png) and their index (agents.json) go on their own
-          # repository with the signed sums that prove them; Link's
+          # repository with the signed sums that prove them and the
+          # version they are; Link's
           # programs (lnk-*) and the rest go on Link's releases.
           agents=() programs=()
           for file in "$dist"/*; do
@@ -130,11 +151,37 @@ jobs:
             esac
           done
           [ "${#agents[@]}" -gt 0 ] || { echo "the bundle holds no readymade agent" >&2; exit 1; }
-          gh release create "v$VERSION" -R "$RELEASES_REPO" --latest \
+          # Whether the repository `$1` has published this very bundle, by
+          # its signed sums: one that has stays, so running this job again
+          # finishes one that failed. A draft is a release cut off before
+          # all its files were up, so it's taken away to be made again.
+          # Another build's stops the job.
+          published() {
+            local drafts draft
+            drafts=$(gh release list -R "$1" --limit 1000 --json tagName,isDraft \
+              --jq ".[] | select(.tagName == \"v$VERSION\") | .isDraft") || exit 1
+            if [[ $drafts == *false* ]]; then
+              gh release download "v$VERSION" -R "$1" -p SHA256SUMS -O "$RUNNER_TEMP/published" --clobber || exit 1
+              cmp -s "$RUNNER_TEMP/published" "$dist/SHA256SUMS" && return
+              echo "::error::$1 has a v$VERSION another build made, so nothing was published. To finish that build, run its own publish job again. To publish this one instead, run gh release delete v$VERSION -R $1 --cleanup-tag --yes, then this job again."
+              exit 1
+            fi
+            for draft in $drafts; do
+              echo "Taking away a draft of v$VERSION on $1 ($draft), cut off before it was published."
+              gh release delete "v$VERSION" -R "$1" --yes || exit 1
+            done
+            return 1
+          }
+          # Both are looked at before either is published. Link's release
+          # comes last: once it's out, the version is released (`check`).
+          agents_out='' link_out=''
+          if published "$AGENTS_REPO"; then agents_out=yes; fi
+          if published "$RELEASES_REPO"; then link_out=yes; fi
+          [ -n "$agents_out" ] || gh release create "v$VERSION" -R "$AGENTS_REPO" --latest \
+            --title "Readymade agents v$VERSION" \
+            --notes "Import one: \`lnk archive import link-<agent>.tar.gz\`. Signed by Link's signer in SHA256SUMS. Built from $GITHUB_REPOSITORY@$GITHUB_SHA." \
+            "${agents[@]}" "$dist/SHA256SUMS" "$dist/SHA256SUMS.sig" "$dist/SHA256SUMS.ml-dsa.sig" "$dist/VERSION"
+          [ -n "$link_out" ] || gh release create "v$VERSION" -R "$RELEASES_REPO" --latest \
             --title "lnk v$VERSION" \
             --notes "Install or update: \`curl -fsSL https://local.link/install.sh | sh\` (or \`lnk upgrade\`). Signed by Link's signer. Built from $GITHUB_REPOSITORY@$GITHUB_SHA." \
             "${programs[@]}"
-          gh release create "v$VERSION" -R "$AGENTS_REPO" --latest \
-            --title "Readymade agents v$VERSION" \
-            --notes "Import one: \`lnk archive import link-<agent>.tar.gz\`. Signed by Link's signer in SHA256SUMS. Built from $GITHUB_REPOSITORY@$GITHUB_SHA." \
-            "${agents[@]}" "$dist/SHA256SUMS" "$dist/SHA256SUMS.sig"

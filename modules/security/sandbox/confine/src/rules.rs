@@ -9,8 +9,10 @@ use std::{
 
 use link_sandbox_client::{Confinement, Net};
 use link_secretive::Duplicate;
+use serde::{Deserialize, Serialize};
 
-use crate::homebrew::Homebrew;
+use crate::git_settings::Named;
+use crate::links::{Found, Given, GrantRefused, hidden, resolve_grant};
 
 pub use crate::linux::Capabilities;
 
@@ -31,11 +33,18 @@ pub struct Rules {
     pub macos: Macos,
 }
 
-/// The file and program grants every backend enforces alike.
-#[derive(Clone, Debug, Default, PartialEq)]
+/// The file and program grants every backend enforces alike. Its paths are
+/// what a saved command keeps of it: what's in them is looked at as each run
+/// starts ([`crate::linux::mounts`]).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Common {
     /// Read and write.
     pub write: Vec<PathBuf>,
+    /// Of those, the folders whose dot files it writes too.
+    pub open: Vec<PathBuf>,
+    /// In those, the folders it only reads ([`crate::keeping`]).
+    pub keep: Vec<PathBuf>,
     /// Read only.
     pub read: Vec<PathBuf>,
     /// The user's home folder, for `read_home`.
@@ -49,12 +58,25 @@ pub struct Common {
     /// Folders the policy hides, whatever else is allowed but for what it
     /// names in them (`write`, `read`): other agents' folders.
     pub closed: Vec<PathBuf>,
+    /// Those as they were named, which is what's saved: a link among them is
+    /// followed again as each run starts.
+    #[serde(skip)]
+    pub named: Vec<PathBuf>,
+    /// `closed`, as it was found.
+    #[serde(skip)]
+    pub(crate) found: Vec<Found>,
     /// What runs outside the sandbox at the top of the folders it writes
     /// but for its policy's `write_dot_files` ([`crate::dotfiles`]): read
     /// only.
+    #[serde(skip)]
     pub outside: Vec<crate::dotfiles::Entry>,
+    /// Each folder it writes that git finds its hooks or settings in for
+    /// one of its folders: said as it starts.
+    #[serde(skip)]
+    pub given: Vec<PathBuf>,
     /// The only programs it may run (files, or folders of them), this
     /// program among them; None: any.
+    #[serde(skip)]
     pub commands: Option<Vec<PathBuf>>,
 }
 
@@ -110,6 +132,11 @@ pub struct Macos {
     /// With any program open: each one run is reported in the system log,
     /// for `lnk sandbox learn` ([`crate::macos::reports`]).
     pub report_execs: bool,
+    /// The regular files it inherits as its stdin, stdout and stderr, by
+    /// their real paths ([`inherited`]): their metadata only, which Node
+    /// reads of each at its start (`fstat`), never what's in them or any
+    /// other file's.
+    pub inherited: Vec<PathBuf>,
 }
 
 impl Rules {
@@ -126,17 +153,27 @@ impl Rules {
     /// never named. This is the one place a raw grant is resolved for a
     /// backend, so no wall follows a planted link.
     pub fn of(policy: &Confinement) -> anyhow::Result<Self> {
-        Self::with_files(policy, false)
+        Self::with_files(policy, false, None)
     }
 
     /// A policy whose file grants have already been resolved and checked
     /// ([`resolve_files`]). Never follow their names again after that
-    /// authorization point, so no refusal can arise here.
-    pub fn from_resolved(policy: &Confinement) -> Self {
-        Self::with_files(policy, true).expect("already-resolved grants are not resolved again")
+    /// authorization point: what's refused here is what can't be kept.
+    pub fn from_resolved(policy: &Confinement) -> anyhow::Result<Self> {
+        Self::with_files(policy, true, None)
     }
 
-    fn with_files(policy: &Confinement, resolved: bool) -> anyhow::Result<Self> {
+    /// [`Rules::of`], or with `resolved` [`Rules::from_resolved`], once
+    /// [`crate::reopen`] read what git's settings name (`named`).
+    pub fn opened(policy: &Confinement, resolved: bool, named: Named) -> anyhow::Result<Self> {
+        Self::with_files(policy, resolved, Some(named))
+    }
+
+    fn with_files(
+        policy: &Confinement,
+        resolved: bool,
+        named: Option<Named>,
+    ) -> anyhow::Result<Self> {
         let real = |paths: &[PathBuf]| -> anyhow::Result<Vec<PathBuf>> {
             if resolved {
                 Ok(paths.to_vec())
@@ -150,7 +187,7 @@ impl Rules {
             Some(programs) => {
                 // This program, which sets the sandbox up from inside and
                 // is its $BROWSER and git's SSH.
-                let me = std::env::current_exe().and_then(|e| e.canonicalize());
+                let me = link_secretive::process::program().and_then(|e| e.canonicalize());
                 let mut listed = Vec::new();
                 for program in &programs {
                     listed.push(if resolved {
@@ -164,17 +201,52 @@ impl Rules {
             }
         };
         let host = matches!(policy.net, Net::Host { .. });
+        let open: Vec<PathBuf> = policy
+            .write_dot_files
+            .iter()
+            .map(|p| if resolved { p.clone() } else { resolve(p) })
+            .collect();
+        let home = resolve(&link_files::home_dir());
+        let (mut outside, given) = outside(&write, &open, &home, named)?;
+        let keep = match resolved {
+            true => policy.keep.clone(),
+            false => crate::keeping::resolved(&policy.keep, &write)?,
+        };
+        crate::keeping::add(&mut outside, &write, &keep, &link_folders())?;
+        let read = real(&policy.read)?;
+        let mut named = policy.hide.clone();
+        named.extend([
+            // All Link keeps, an archive being unpacked among it; then what
+            // stays closed in a grant of that.
+            resolve(
+                &link_files::try_installation_dir()?
+                    .join(&link_files::layout::LAYOUT.boundaries.data),
+            ),
+            resolve(&link_files::layout::Root::Runtime.path()),
+            resolve(&link_files::layout::Hidden::AgentData.path()),
+            resolve(&link_files::layout::Hidden::SharedMemory.path()),
+            resolve(&link_files::layout::Hidden::SharedHarnesses.path()),
+            resolve(&link_files::layout::Hidden::TeamMemory.path()),
+        ]);
+        let given_it = Given {
+            write: &write,
+            seen: &[&read, own_home(policy, &home)],
+        };
+        let found = hidden(&named, &given_it)?;
         Ok(Self {
             common: Common {
-                outside: outside(policy, &write, resolved),
-                read: real(&policy.read)?
+                outside,
+                given,
+                read: read
                     .into_iter()
                     .chain(ca_file(
                         std::env::var_os(crate::constants::CA_FILE).as_deref(),
                     ))
                     .collect(),
                 write,
-                home: resolve(&link_files::home_dir()),
+                open,
+                keep,
+                home,
                 read_home: policy.read_home,
                 hide: settings(),
                 programs: vec![
@@ -184,21 +256,9 @@ impl Rules {
                     ),
                     resolve(&link_files::layout::SystemRoot::Exec.path()),
                 ],
-                // Never left out: a link only hides more.
-                closed: if resolved {
-                    policy.hide.clone()
-                } else {
-                    policy.hide.iter().map(|p| resolve(p)).collect()
-                }
-                .into_iter()
-                .chain([
-                    resolve(&link_files::layout::Root::Runtime.path()),
-                    resolve(&link_files::layout::Hidden::AgentData.path()),
-                    resolve(&link_files::layout::Hidden::SharedMemory.path()),
-                    resolve(&link_files::layout::Hidden::SharedHarnesses.path()),
-                    resolve(&link_files::layout::Hidden::TeamMemory.path()),
-                ])
-                .collect(),
+                closed: found.iter().map(|one| one.at.clone()).collect(),
+                named,
+                found,
                 commands,
             },
             linux: Linux {
@@ -226,9 +286,63 @@ impl Rules {
                 certificates: false,
                 developer_tools: policy.developer_tools,
                 report_execs: false,
+                inherited: inherited(&STDIO),
             },
         })
     }
+}
+
+/// The standard streams a program inherits from the one that sandboxes it:
+/// stdin, stdout and stderr.
+const STDIO: [i32; 3] = [0, 1, 2];
+
+/// Of this process's open files `fds`, the regular files, each by its
+/// real path: what a program it runs inherits as them. A pipe, a terminal
+/// or a socket has no path of its own to allow, and none is given.
+pub(crate) fn inherited(fds: &[i32]) -> Vec<PathBuf> {
+    let mut files = Vec::new();
+    for fd in fds.iter().copied().filter(|fd| regular(*fd)) {
+        match path_of(fd) {
+            Ok(path) => files.push(path),
+            // Its program goes on: Node's fstat of it is refused, and
+            // this says why.
+            Err(err) => link_format::aside(link_format::Note(link_format::sentence!(
+                "The file open as stream {} has no path to give the sandbox, so its program can't read what it is ({}).",
+                link_format::Foreign::new(&fd.to_string()),
+                link_format::Foreign::new(&err.to_string())
+            ))),
+        }
+    }
+    files
+}
+
+/// Whether open file `fd` is a regular file.
+fn regular(fd: i32) -> bool {
+    // SAFETY: stat is plain numbers, for which zero is a value.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: fstat writes one stat; a closed fd answers an error, which
+    // means there's nothing it inherits there.
+    let read = unsafe { libc::fstat(fd, &raw mut stat) } == 0;
+    read && stat.st_mode & libc::S_IFMT == libc::S_IFREG
+}
+
+/// Open file `fd`'s real path, as the kernel names it.
+#[cfg(target_os = "macos")]
+fn path_of(fd: i32) -> std::io::Result<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = [0u8; libc::PATH_MAX as usize];
+    // SAFETY: F_GETPATH writes at most PATH_MAX bytes, ending in a NUL.
+    if unsafe { libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr()) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    let len = buf.iter().position(|b| *b == 0).unwrap_or(buf.len());
+    Ok(PathBuf::from(std::ffi::OsStr::from_bytes(&buf[..len])))
+}
+
+/// Open file `fd`'s real path, as the kernel names it.
+#[cfg(not(target_os = "macos"))]
+fn path_of(fd: i32) -> std::io::Result<PathBuf> {
+    std::fs::read_link(format!("/proc/self/fd/{fd}"))
 }
 
 /// The file of certificate authorities the program inside trusts, as the
@@ -255,14 +369,47 @@ fn ca_file(named: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
 /// Freeze the filesystem part of a policy before checking or showing
 /// its permissions, refusing a grant reached through a non-root link
 /// ([`resolve_grant`]). Wrapping that result uses
-/// [`Rules::from_resolved`], which never resolves the names again.
+/// [`Rules::from_resolved`], which never resolves the names again. What's
+/// hidden keeps its name, since each run hides it where it leads by then, but
+/// is refused here where it can't be.
 pub fn resolve_files(policy: &Confinement) -> anyhow::Result<Confinement> {
     let mut frozen = policy.duplicate();
     frozen.write = grants(&policy.write)?;
     frozen.read = grants(&policy.read)?;
+    frozen.keep = crate::keeping::resolved(&policy.keep, &frozen.write)?;
     frozen.write_dot_files = grants(&policy.write_dot_files)?;
-    frozen.hide = policy.hide.iter().map(|p| resolve(p)).collect();
+    // What it runs of what it writes, where the folder written really is.
+    let moved = |path: &PathBuf| {
+        let mut written = policy.write.iter().zip(&frozen.write);
+        written
+            .find_map(|(named, real)| Some(real.join(path.strip_prefix(named).ok()?))) // in another
+            .unwrap_or_else(|| path.clone())
+    };
+    frozen.builds = policy.builds.iter().map(moved).collect();
+    for folder in frozen.variables.values_mut() {
+        *folder = moved(folder);
+    }
+    if let link_sandbox_client::Programs::Only(programs) = &mut frozen.commands {
+        for program in programs.iter_mut().filter(|p| policy.builds.contains(p)) {
+            *program = moved(program);
+        }
+    }
+    let home = resolve(&link_files::home_dir());
+    let seen = [frozen.read.as_slice(), own_home(policy, &home)];
+    let given = Given {
+        write: &frozen.write,
+        seen: &seen,
+    };
+    hidden(&policy.hide, &given)?;
     Ok(frozen)
+}
+
+/// `home`, where `policy` shows the whole of it.
+fn own_home<'a>(policy: &Confinement, home: &'a PathBuf) -> &'a [PathBuf] {
+    match policy.read_home {
+        true => std::slice::from_ref(home),
+        false => &[],
+    }
 }
 
 fn grants(paths: &[PathBuf]) -> Result<Vec<PathBuf>, GrantRefused> {
@@ -296,151 +443,32 @@ pub fn serves(net: &Net) -> BTreeSet<u16> {
     }
 }
 
-/// A grant refused because a symbolic link a non-root user controls lies
-/// on the way to it ([`resolve_grant`]). The real path is named, since
-/// the user can grant it directly.
-#[derive(Debug)]
-pub struct GrantRefused {
-    /// The grant as it was named.
-    pub grant: PathBuf,
-    /// The component on the way that a non-root user controls.
-    pub at: PathBuf,
-    /// Where that link leads, when it reads as one.
-    pub target: Option<PathBuf>,
-    /// The grant with every link on the way followed: the path a person
-    /// can grant instead, when it resolves.
-    pub real: Option<PathBuf>,
-}
-
-impl std::fmt::Display for GrantRefused {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "not granting {}: ", self.grant.display())?;
-        match &self.target {
-            Some(target) => write!(
-                f,
-                "{} is a symbolic link to {}, which a non-root user controls; ",
-                self.at.display(),
-                target.display()
-            )?,
-            None => write!(
-                f,
-                "{} can't be resolved without trusting what a non-root user controls; ",
-                self.at.display()
-            )?,
-        }
-        match &self.real {
-            Some(real) => write!(f, "grant its real path, {}, instead", real.display()),
-            None => write!(f, "grant the real path instead"),
-        }
-    }
-}
-
-impl std::error::Error for GrantRefused {}
-
-/// `path` resolved to where it really is, following a symbolic link only
-/// where root owns it (`/tmp` to `/private/tmp`, a distro's `/home`
-/// link): the system's own layout, which no other user can have planted
-/// or can swap. A link any other user owns is refused ([`GrantRefused`]),
-/// at the grant's own root as much as below it, since a sandboxed
-/// program, another agent with a writable shared folder, or another local
-/// user could point it at `~/.ssh`, Link's settings, or anything else the
-/// grant never named. The one other link followed is Homebrew's own
-/// ([`Homebrew::followed`]): inside its prefix, owned by whoever installed
-/// it, and leading into that prefix's Cellar or `opt`, as
-/// `/opt/homebrew/bin/python3` does. A component that isn't there yet is
-/// taken literally under the real parent: the program makes it, so no
-/// link can lie on the way. Every raw grant reaching a backend passes
-/// here, and so does one added to a resolved snapshot (a run's given
-/// folders, a session's).
-pub fn resolve_grant(path: &Path) -> Result<PathBuf, GrantRefused> {
-    resolve_grant_with(path, Homebrew::here())
-}
-
-/// [`resolve_grant`], following `homebrew`'s links.
-fn resolve_grant_with(path: &Path, homebrew: &Homebrew) -> Result<PathBuf, GrantRefused> {
-    use std::os::unix::fs::MetadataExt;
-    use std::path::Component;
-    let refuse = |at: PathBuf, target: Option<PathBuf>| GrantRefused {
-        grant: path.to_path_buf(),
-        at,
-        target,
-        real: Some(resolve(path)).filter(|real| real != path),
+/// What runs outside the sandbox from the folders in `write`, but at the top
+/// of those in `open`, whose dot files it writes too. Then the folders it's
+/// given that git finds its hooks or settings in. `named`: what git's
+/// settings name, where it's read.
+fn outside(
+    write: &[PathBuf],
+    open: &[PathBuf],
+    home: &Path,
+    named: Option<Named>,
+) -> anyhow::Result<(Vec<crate::dotfiles::Entry>, Vec<PathBuf>)> {
+    let named = match named {
+        Some(named) => named,
+        None => crate::git_settings::named(&crate::dotfiles::kept(write, open), home)?,
     };
-    let mut real = PathBuf::from("/");
-    // Once a component isn't there, nothing below it is either: the rest
-    // is the program's to make, under the real parent, with no link to
-    // follow.
-    let mut missing = false;
-    for part in path.components() {
-        let part = match part {
-            Component::Normal(part) => part,
-            Component::ParentDir => {
-                real.pop();
-                continue;
-            }
-            Component::RootDir | Component::Prefix(_) | Component::CurDir => continue,
-        };
-        let next = real.join(part);
-        if missing {
-            real = next;
-            continue;
-        }
-        match std::fs::symlink_metadata(&next) {
-            Ok(meta) if meta.file_type().is_symlink() => {
-                if meta.uid() != 0 {
-                    // Homebrew's own link, into its own prefix: followed
-                    // whole, as root's are.
-                    if let Some(followed) = homebrew.followed(&next, meta.uid()) {
-                        real = followed;
-                        continue;
-                    }
-                    return Err(refuse(next.clone(), std::fs::read_link(&next).ok()));
-                }
-                // Root owns it, so no other user planted it or can swap
-                // it, and only root chose where it leads: the system's own
-                // link, followed whole.
-                real = next
-                    .canonicalize()
-                    .map_err(|_| refuse(next.clone(), std::fs::read_link(&next).ok()))?;
-            }
-            Ok(_) => real = next,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                real = next;
-                missing = true;
-            }
-            Err(_) => return Err(refuse(next, None)),
-        }
-    }
-    Ok(real)
+    Ok((
+        crate::dotfiles::of(write, open, &named, &link_folders()),
+        crate::dotfiles::given(write, &named),
+    ))
 }
 
-/// What runs outside the sandbox at the top of each folder `policy`
-/// writes, but those it names in `write_dot_files`: of `write`, those
-/// folders resolved.
-fn outside(policy: &Confinement, write: &[PathBuf], resolved: bool) -> Vec<crate::dotfiles::Entry> {
-    let open: Vec<PathBuf> = policy
-        .write_dot_files
-        .iter()
-        .map(|p| if resolved { p.clone() } else { resolve(p) })
-        .collect();
-    let home = resolve(&link_files::home_dir());
-    let mut folders: Vec<PathBuf> = Vec::new();
-    for folder in write {
-        if !open.contains(folder) && !folders.contains(folder) {
-            folders.push(folder.clone());
-        }
-    }
-    // Link's data folders, resolved as the folders are.
-    let swept: Vec<PathBuf> = link_sandbox_contract::dot_files::swept_folders()
+/// Link's data folders, where no person's project lives, resolved as what a
+/// sandbox is given is.
+pub(crate) fn link_folders() -> Vec<PathBuf> {
+    link_sandbox_contract::dot_files::swept_folders()
         .iter()
         .map(|p| resolve(p))
-        .collect();
-    folders
-        .iter()
-        .flat_map(|folder| {
-            let data = link_sandbox_contract::dot_files::in_swept(folder, &swept);
-            crate::dotfiles::of(folder, &home, data)
-        })
         .collect()
 }
 
@@ -464,7 +492,7 @@ pub fn resolve(path: &Path) -> PathBuf {
 
 /// Personal and system control stay closed to every run. Personal Safes
 /// exist before launch so a later child cannot create either first.
-fn settings() -> Vec<PathBuf> {
+pub(crate) fn settings() -> Vec<PathBuf> {
     let machine = link_files::installation_dir();
     let mut safes = vec![
         resolve(&machine.join(&link_files::layout::LAYOUT.boundaries.hidden_safe)),
@@ -485,7 +513,7 @@ fn settings() -> Vec<PathBuf> {
 fn confiner() -> Option<PathBuf> {
     cfg!(target_os = "linux")
         .then(|| {
-            std::env::current_exe()
+            link_secretive::process::program()
                 .and_then(|exe| exe.canonicalize())
                 .ok()
         })
@@ -512,22 +540,7 @@ pub fn lexical(path: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
-    /// A symbolic link `at` a non-root user owns: made as this user, and
-    /// where that user is root, given to `nobody` so it reads as another
-    /// user's. None where neither can make such a link (a non-root user
-    /// can't give a link away). Its own ownership (`lchown`), not its
-    /// target's.
-    fn non_root_link(at: &Path, target: &Path) -> bool {
-        use std::os::unix::fs::MetadataExt;
-        std::os::unix::fs::symlink(target, at).unwrap();
-        if std::fs::symlink_metadata(at).unwrap().uid() == 0 {
-            // Running as root: hand the link itself to another user.
-            if std::os::unix::fs::lchown(at, Some(65534), None).is_err() {
-                return false;
-            }
-        }
-        std::fs::symlink_metadata(at).unwrap().uid() != 0
-    }
+    use crate::links::tests::non_root_link;
 
     /// The CA file the environment names is read where it's a regular
     /// file at an absolute path, and never a folder, a missing file, a
@@ -614,146 +627,5 @@ mod tests {
         let explicit = confine(&spec);
         assert_eq!(explicit.commands, Programs::Only(vec![alias]));
         assert!(Rules::of(&explicit).is_err());
-    }
-
-    #[test]
-    fn a_grant_through_a_non_root_link_is_refused_and_names_the_real_path() {
-        let temp = link_test_kit::TempDir::new("grant-non-root-link");
-        let root = temp.canonicalize().unwrap();
-        let secret = root.join("secret");
-        std::fs::create_dir_all(secret.join("key")).unwrap();
-
-        // A grant that is itself a non-root link: refused, the target
-        // named, rather than followed to the secret it never named.
-        let grant = root.join("shared");
-        if !non_root_link(&grant, &secret) {
-            link_test_kit::gate::lacks(
-                "a link another user owns",
-                "root here can't hand a link to nobody (`lchown` is refused)",
-                None,
-            );
-            return;
-        }
-        let refused = resolve_grant(&grant.join("key")).unwrap_err();
-        assert_eq!(refused.grant, grant.join("key"));
-        assert_eq!(refused.at, grant);
-        assert_eq!(refused.target.as_deref(), Some(secret.as_path()));
-
-        // A non-root link below the grant's own root, where a program
-        // swapped a folder for one: refused too.
-        let project = root.join("project");
-        std::fs::create_dir_all(&project).unwrap();
-        let planted = project.join("sub");
-        assert!(non_root_link(&planted, &secret));
-        assert!(resolve_grant(&project.join("sub/key")).is_err());
-    }
-
-    /// A Homebrew prefix in `root`, its library owned as its links are:
-    /// by whoever runs the test, or by nobody when that's root.
-    fn homebrew_in(root: &Path) -> (Homebrew, PathBuf) {
-        let prefix = root.join("homebrew");
-        let library = prefix.join("Library/Homebrew");
-        std::fs::create_dir_all(&library).unwrap();
-        let version = prefix.join("Cellar/python@3.13/3.13.1/bin");
-        std::fs::create_dir_all(&version).unwrap();
-        std::fs::create_dir_all(prefix.join("bin")).unwrap();
-        let program = version.join("python3.13");
-        std::fs::write(&program, "").unwrap();
-        let homebrew = toml::from_str(&format!(
-            "targets = [\"Cellar\", \"opt\"]\n[[prefixes]]\npath = {:?}\nlibrary = {:?}\n",
-            prefix.display().to_string(),
-            library.display().to_string(),
-        ))
-        .unwrap();
-        (homebrew, prefix)
-    }
-
-    /// Hands `library` to whoever owns `link`.
-    fn owned_alike(library: &Path, link: &Path) {
-        use std::os::unix::fs::MetadataExt;
-        let owner = std::fs::symlink_metadata(link).unwrap().uid();
-        std::os::unix::fs::lchown(library, Some(owner), None).unwrap();
-    }
-
-    /// Homebrew's `python3`, a link its installer owns into its Cellar, is
-    /// followed to its real program; a link in its prefix leading out of
-    /// it is refused. QA: Finance's imports on a Mac, refused Homebrew's
-    /// `/opt/homebrew/bin/python3`.
-    #[test]
-    fn homebrew_s_own_links_are_followed_into_its_prefix_alone() {
-        let temp = link_test_kit::TempDir::new("grant-homebrew");
-        let root = temp.canonicalize().unwrap();
-        let (homebrew, prefix) = homebrew_in(&root);
-        let program = prefix.join("Cellar/python@3.13/3.13.1/bin/python3.13");
-        let python = prefix.join("bin/python3");
-        if !non_root_link(&python, &program) {
-            link_test_kit::gate::lacks(
-                "a link another user owns",
-                "root here can't hand a link to nobody (`lchown` is refused)",
-                None,
-            );
-            return;
-        }
-        owned_alike(&prefix.join("Library/Homebrew"), &python);
-        assert_eq!(resolve_grant_with(&python, &homebrew).unwrap(), program);
-
-        // In its prefix, but leading out of it: refused.
-        let secret = root.join("secret");
-        std::fs::create_dir_all(&secret).unwrap();
-        let out = prefix.join("bin/out");
-        assert!(non_root_link(&out, &secret));
-        let refused = resolve_grant_with(&out, &homebrew).unwrap_err();
-        assert_eq!(refused.at, out);
-
-        // Owned by someone but Homebrew's installer: refused. The link is
-        // never root's, and `/` always is, so a library there is another
-        // user's with no `lchown`, which a user but root can't make.
-        let elsewhere: Homebrew = toml::from_str(&format!(
-            "targets = [\"Cellar\", \"opt\"]\n[[prefixes]]\npath = {:?}\nlibrary = \"/\"\n",
-            prefix.display().to_string(),
-        ))
-        .unwrap();
-        assert!(resolve_grant_with(&python, &elsewhere).is_err());
-    }
-
-    /// A non-root link outside Homebrew's prefix stays refused, though it
-    /// leads into the Cellar, and the refusal names the real path to grant.
-    #[test]
-    fn a_non_root_link_elsewhere_is_refused_naming_its_real_path() {
-        let temp = link_test_kit::TempDir::new("grant-elsewhere");
-        let root = temp.canonicalize().unwrap();
-        let (homebrew, prefix) = homebrew_in(&root);
-        let program = prefix.join("Cellar/python@3.13/3.13.1/bin/python3.13");
-        std::fs::create_dir_all(root.join("bin")).unwrap();
-        let python = root.join("bin/python3");
-        if !non_root_link(&python, &program) {
-            link_test_kit::gate::lacks(
-                "a link another user owns",
-                "root here can't hand a link to nobody (`lchown` is refused)",
-                None,
-            );
-            return;
-        }
-        owned_alike(&prefix.join("Library/Homebrew"), &python);
-        let refused = resolve_grant_with(&python, &homebrew).unwrap_err();
-        assert_eq!(refused.at, python);
-        assert_eq!(refused.real.as_deref(), Some(program.as_path()));
-        let said = refused.to_string();
-        assert!(said.contains(&program.display().to_string()), "{said}");
-        assert!(said.contains("a non-root user controls"), "{said}");
-    }
-
-    #[test]
-    fn a_grant_resolves_where_no_non_root_link_lies_on_the_way() {
-        let temp = link_test_kit::TempDir::new("grant-plain");
-        let root = temp.canonicalize().unwrap();
-        let app = root.join("code/app");
-        std::fs::create_dir_all(&app).unwrap();
-        // A folder that's there, and one it will make under it.
-        assert_eq!(resolve_grant(&app).unwrap(), app);
-        assert_eq!(
-            resolve_grant(&app.join("build/out")).unwrap(),
-            app.join("build/out")
-        );
     }
 }

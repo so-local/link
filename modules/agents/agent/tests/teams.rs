@@ -12,6 +12,8 @@ use link_test_kit::TempDir;
 
 use crate::common;
 
+mod leaving;
+
 /// Keeps what `configure` is handed in its home, and serves nothing.
 const TOLD: &str = r#"#!/bin/sh
 case "$1" in
@@ -84,6 +86,8 @@ impl World {
             .env("LNK_SERVICES", "off")
             .envs(link_test_kit::keychain::isolated(&self.home))
             .env("ANTHROPIC_API_KEY", "sk-ant-test-key")
+            .env("HTTPS_PROXY", crate::common::UNREACHED)
+            .env("NO_PROXY", "")
             .stdin(Stdio::null());
         command
     }
@@ -118,7 +122,13 @@ impl World {
         let files = self.home.join("Link/Agents").join(name).join("home");
         let files = files.display().to_string();
         let mut args = args.to_vec();
-        args.extend(["--foreground", "--run.files", &files]);
+        args.extend([
+            "--model.service",
+            "anthropic",
+            "--foreground",
+            "--run.files",
+            &files,
+        ]);
         if !self.sandboxed {
             args.push("--no-sandbox");
         }
@@ -269,7 +279,7 @@ fn a_team_is_made_changed_and_reached_as_granted() {
         &["team", "show", "research", "--member", "scout", "--json"],
         &["show", "scout", "--json"],
     ] {
-        let said: serde_json::Value = serde_json::from_str(&ok(&world.lnk(args))).unwrap();
+        let said: serde_json::Value = serde_json::from_slice(&world.lnk(args).stdout).unwrap();
         assert!(said["blocks"].is_array(), "{args:?}: {said}");
     }
     let member = ok(&world.lnk(&["team", "show", "research", "--member", "scout"]));
@@ -331,11 +341,9 @@ fn a_team_is_made_changed_and_reached_as_granted() {
     let grants = read(&world.home.join("Link/Safe/Agents/outsider/sandbox.toml"));
     assert!(!grants.contains("press"), "{grants}");
     let list = ok(&world.lnk(&["team", "list", "--json"]));
-    let teams: Vec<serde_json::Value> = list
-        .lines()
-        .filter(|l| l.starts_with('{'))
-        .map(|l| serde_json::from_str(l).unwrap())
-        .collect();
+    let list: serde_json::Value =
+        serde_json::from_str(list.lines().find(|l| l.starts_with('{')).unwrap()).unwrap();
+    let teams = list["teams"].as_array().unwrap().clone();
     teams.iter().for_each(link_test_kit::ids::assert_named);
     assert_eq!(teams.len(), 2);
     assert_eq!(teams[1]["name"], "research");
@@ -549,10 +557,11 @@ fn a_member_in_a_terminal_is_listed_running() {
         .unwrap();
     lock.try_lock().unwrap();
 
+    let out = ok(&world.lnk(&["team", "list", "--json"]));
     let listed: serde_json::Value =
-        serde_json::from_str(ok(&world.lnk(&["team", "list", "--json"])).trim()).unwrap();
+        serde_json::from_str(out.lines().find(|l| l.starts_with('{')).unwrap()).unwrap();
     let running = |name: &str| {
-        listed["members"]
+        listed["teams"][0]["members"]
             .as_array()
             .unwrap()
             .iter()

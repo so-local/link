@@ -75,7 +75,13 @@ fn a_connections_program_is_installed_and_linked_in_the_harnesss_sandbox() {
     std::os::unix::fs::symlink(common::sandbox_module(), bin.join("lnk-sandbox")).unwrap();
     let files = home.join("Link/Agents/main/home");
     let output = Command::new(&harness)
-        .args(["start", "--foreground", "--run.files"])
+        .args([
+            "start",
+            "--model.service",
+            "anthropic",
+            "--foreground",
+            "--run.files",
+        ])
         .arg(&files)
         .env_clear()
         .env("HOME", &home)
@@ -83,6 +89,8 @@ fn a_connections_program_is_installed_and_linked_in_the_harnesss_sandbox() {
         .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
         .env("LNK_EXE", &core)
         .env("ANTHROPIC_API_KEY", "sk-ant-test-key")
+        .env("HTTPS_PROXY", crate::common::UNREACHED)
+        .env("NO_PROXY", "")
         .output()
         .unwrap();
     let stdout = String::from_utf8_lossy(&output.stdout);

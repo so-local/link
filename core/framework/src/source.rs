@@ -122,20 +122,22 @@ pub const ASKER: &str = "LNK_ASKER_BUILT_FROM";
 /// known and differ, as [`check`] would refuse it.
 pub fn answering() -> Result<(), Skew> {
     let asker = std::env::var(ASKER).ok();
-    let path = std::env::current_exe().unwrap_or_default();
+    let path = link_secretive::process::program().unwrap_or_default();
     answered(asker.as_deref(), &path, this())
 }
 
 /// [`answering`] for the program at `path`, built from `ours`, asked by
 /// one built from `asker`: the [`Skew`] names this program as the module.
 fn answered(asker: Option<&str>, path: &Path, ours: Option<&str>) -> Result<(), Skew> {
-    let module = path
-        .file_stem()
-        .and_then(|name| name.to_str())
-        .map(|name| name.strip_prefix("lnk-").unwrap_or(name))
-        .unwrap_or_default();
     let ours = ours.filter(|s| !s.is_empty()).map(String::from);
-    compare(asker.filter(|s| !s.is_empty()), module, path, |_| ours)
+    let asker = asker.filter(|s| !s.is_empty());
+    compare(asker, &module_at(path), path, |_| ours)
+}
+
+/// The module whose program is at `path`, by its file's name.
+pub(crate) fn module_at(path: &Path) -> String {
+    let name = path.file_stem().unwrap_or_default().to_string_lossy();
+    name.strip_prefix("lnk-").unwrap_or(&name).to_string()
 }
 
 /// The sources the program at `path` says it was built from, asked once
@@ -215,20 +217,25 @@ pub(crate) fn described(path: &Path) -> Result<Vec<u8>, Unanswered> {
             let out = match whole {
                 true => {
                     let mut out = Vec::new();
-                    let _ = pipe.read_to_end(&mut out);
+                    if let Err(why) = pipe.read_to_end(&mut out) {
+                        link_format::aside_failed("read what a program described", &why);
+                    }
                     out
                 }
                 false => crate::answers::Said::shipped().read(pipe),
             };
-            let _ = sent.send(out);
+            if sent.send(out).is_err() {
+                link_format::daemon::debug!(
+                    "a program's description arrived after it was given up on"
+                );
+            }
         });
         read
     };
     let stdout = child.stdout.take().map(|p| reader(Box::new(p), true));
     let stderr = child.stderr.take().map(|p| reader(Box::new(p), false));
     let (Some(stdout), Some(stderr)) = (stdout, stderr) else {
-        let _ = child.kill();
-        let _ = child.wait();
+        stop(&mut child);
         return Err(Unanswered::NotLink);
     };
     // Its answer ends as it exits; one that doesn't answer in time is stopped.
@@ -242,11 +249,19 @@ pub(crate) fn described(path: &Path) -> Result<Vec<u8>, Unanswered> {
             }
         },
         Err(_) => {
-            let _ = child.kill();
-            let _ = child.wait();
+            stop(&mut child);
             Err(Unanswered::Late)
         }
     }
+}
+
+/// Ends `child` and reaps it, what keeps it from ending said.
+fn stop(child: &mut std::process::Child) {
+    link_format::Reported::reported(child.kill(), "stop a program that wouldn't describe itself");
+    link_format::Reported::reported(
+        child.wait(),
+        "wait for a program that wouldn't describe itself",
+    );
 }
 
 /// The sources a descriptor says, read for that field alone, so an older

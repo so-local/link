@@ -67,7 +67,7 @@ fn the_list_asks_each_box() {
     // command line, so there's no flag for one.
     let keyed = world.lnk_agent(&["create", "side", "--on", "b1", "--key", "sk-ant-x"]);
     assert!(!keyed.status.success());
-    assert!(String::from_utf8_lossy(&keyed.stderr).contains("unexpected argument '--key'"));
+    assert!(String::from_utf8_lossy(&keyed.stderr).contains("has no flag --key."));
     // --here: only this computer's agents, which has none now.
     let here_only = world.lnk_agent(&["list", "--json", "--here"]);
     let here_only: serde_json::Value = serde_json::from_slice(&here_only.stdout).unwrap();
@@ -114,12 +114,16 @@ fn an_agent_made_on_a_box_takes_the_key_from_here_and_is_reached_by_name() {
             "b1",
             "--harness",
             "plain",
+            "--model.service",
+            "anthropic",
             "--no-sandbox",
             "--run.files",
             &files,
             "--yes",
         ])
         .env("ANTHROPIC_API_KEY", "sk-ant-handed")
+        .env("HTTPS_PROXY", crate::common::UNREACHED)
+        .env("NO_PROXY", "")
         .stdin(Stdio::null())
         .output()
         .unwrap();
@@ -146,16 +150,26 @@ fn an_agent_made_on_a_box_takes_the_key_from_here_and_is_reached_by_name() {
     assert_eq!(side.len(), 1, "{listed}");
     // Reached by its name from here: the command runs on its box.
     let _ = world.lnk_agent(&["-a", "side", "chat", "send", "--message", "Hello"]);
+    let ran = asked_there(&world);
+    assert_eq!(
+        ran.last().unwrap(),
+        "box run b1 -- agent -a side chat send",
+        "{ran:?}"
+    );
+    // An app's ACP too: it runs on the box, its input and output passed
+    // through, never refused here for an agent that isn't.
+    let _ = world.lnk_agent(&["-a", "side", "acp"]);
     let ran = std::fs::read_to_string(world.root.join("ran-there")).unwrap();
     assert_eq!(
         ran.lines().last().unwrap(),
-        "box run b1 -- agent -a side chat send",
+        "box run b1 -- agent -a side acp",
         "{ran}"
     );
 }
 
 /// One agent of two moves: the other stays; the one that moved is found
-/// on its box by name; a box with another agent of that name refuses it.
+/// on its box by name; a box with another agent of that name refuses it,
+/// by its name here as by its ID.
 #[test]
 fn one_agent_of_two_moves_alone() {
     let world = World::new("two");
@@ -243,7 +257,17 @@ fn one_agent_of_two_moves_alone() {
         "side",
         "id = \"agent:o1t2h3e4r5x6\"\nservice = \"service:o2t3h4e5r6s7\"\nharness = \"fake\"\n",
     );
-    let refused = world.lnk_agent(&["move", "--on", "b1", "--agent", "side", "--no-start"]);
+    // Its name means the one here, whatever else has that name, and the
+    // move refuses to put it in the other's place.
+    let by_name = world.lnk_agent(&["move", "--on", "b1", "--agent", "side", "--no-start"]);
+    assert!(!by_name.status.success());
+    let text = String::from_utf8_lossy(&by_name.stdout).to_string()
+        + &String::from_utf8_lossy(&by_name.stderr);
+    assert!(text.contains("another agent named side"), "{text}");
+    // Chosen by its ID, the same.
+    let ours = crate::common::record(here, "side", "identity.toml");
+    let ours = format!("agent:{}", ours["id"].as_str().unwrap());
+    let refused = world.lnk_agent(&["move", "--on", "b1", "--agent", &ours, "--no-start"]);
     assert!(!refused.status.success());
     let text = String::from_utf8_lossy(&refused.stdout).to_string()
         + &String::from_utf8_lossy(&refused.stderr);

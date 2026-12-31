@@ -1,0 +1,34 @@
+# Link's reading of each license a shipped model names: whether it allows
+# commercial use with no further grant (`permissive`) or limits it
+# (`restricted`). A name not here is unclassified, and an unclassified
+# model is still recommended. Only a model's own terms on commercial use
+# are read here: a serving provider's data-use terms and acceptable-use
+# policies are not licenses. A person approves each reading.
+
+[license."mit"]
+class = "permissive"
+reading = "Allows use, copying, modification and sale with the notice kept."
+
+[license."apache-2.0"]
+class = "permissive"
+reading = "Allows commercial use, modification and distribution with notice and a patent grant."
+
+[license."cc-by-nc-4.0"]
+class = "restricted"
+reading = "Forbids commercial use."
+
+[license."anthropic-commercial-terms"]
+class = "permissive"
+reading = "Service terms for direct API customers, not an open weights license. Commercial Terms A.1 gives the customer permission to use the Services, including to power products and services offered to its own users."
+
+[license."openai-services-agreement"]
+class = "permissive"
+reading = "Service terms for direct API customers, not an open weights license. Services Agreement 4.1 says the customer retains its input and owns the output, and OpenAI assigns its rights in the output to the customer."
+
+[license."kimi-k3.1-pro"]
+class = "permissive"
+reading = "Modified MIT: commercial use is allowed. A Model as a Service business whose group revenue passes 20 million US dollars over any 12 months needs a separate agreement first, and a product with over 100 million monthly users or over 20 million US dollars of monthly revenue must display the model's name. Section 4 exempts internal use, and use through Moonshot AI's own products or certified inference partners."
+
+[license."minimax-community"]
+class = "restricted"
+reading = "Grants use for non-commercial purposes; any commercial use needs attribution and a notice to MiniMax, or written authorization above 20 million US dollars of yearly revenue."

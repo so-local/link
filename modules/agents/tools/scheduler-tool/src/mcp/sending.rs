@@ -37,17 +37,47 @@ pub(super) fn send(
         .context("'to' is a teammate's name, or your team's")?;
     let text = message(arguments, "message")?;
     let targets = recipients(&tool.teams, &me, to)?;
+    // A turn answering a teammate's message answers it by its reply, which
+    // goes back to them by itself: a send to them as well would land in
+    // another conversation of theirs than the one waiting on the answer,
+    // and their answer to it would start the two talking back and forth.
+    if made.hops > 0
+        && let Some((name, ..)) = targets
+            .iter()
+            .find(|(_, agent, _)| back == crate::teammates_thread(agent))
+    {
+        bail!(
+            "Not sent: you're answering {name}'s message, and your reply in this turn goes \
+             back to {name} by itself. Put your answer in your reply."
+        );
+    }
     ensure!(
         tool.store.waiting() + targets.len() <= limits().jobs_max,
         "Not sent: {} jobs waiting.",
         limits().jobs_max
     );
+    // Each member of a team is sent a message of its own, and counts.
+    let today = tool.store.sent_on(now());
+    ensure!(
+        today as usize + targets.len() <= tool.caps.per_day as usize,
+        "Not sent: {today} messages today and {} to send, past the cap of {} ([tool.scheduler] \
+         per_day). Send to one teammate by name, or tomorrow.",
+        targets.len(),
+        tool.caps.per_day
+    );
     let mut sent = Vec::new();
+    // Held until each is answered, or this process ends.
+    let mut marks = Vec::new();
     for (name, agent, thread) in targets {
+        let id = link_id::candidate()?;
         let job = Job {
+            number: made.number,
+            owners: made.owners(),
+            made: made.call(&id),
+            firing: None,
             occurrence: None,
             portable: None,
-            id: link_id::candidate()?,
+            id,
             kind: Kind::Send,
             thread,
             text: text.clone(),
@@ -55,6 +85,8 @@ pub(super) fn send(
             due: now(),
             cron: None,
             zone: None,
+            untimed: false,
+            origin: super::making::origin(&tool.store, made),
             hops,
             created: now(),
             tries: 0,
@@ -65,35 +97,68 @@ pub(super) fn send(
                 from: me.clone(),
                 to: agent,
             }),
-            parent: super::making::coordinator(made),
+            parent: super::making::coordinator(&tool.store, made),
             after: Vec::new(),
             description: None,
             outcome: None,
+            failed: None,
+            delayed: None,
         };
-        let disposition = crate::interactions::prepare(&tool.store, &job, &made.meta)?;
+        crate::holding::ensure_not_over(&tool.store, &job)?;
         // Marked before it's kept, so no runner fires it unawaited.
         if !tool.wait.is_zero() {
-            tool.store.await_answer(&job.id)?;
+            marks.push(tool.store.await_answer(&job.id)?);
         }
         tool.store.put(&job)?;
         sent.push(link_agent_contract::namespace::Recipient {
             to: name,
             id: job.id,
-            delegation: disposition,
             held: false,
             reply: None,
         });
     }
     if !tool.wait.is_zero() {
+        // On the address driver the machine runs the runner only when
+        // told a job is due: told now, before the wait, or nothing fires
+        // the message while its call waits for its answer.
+        if let Some(address) = &tool.address
+            && let Err(err) = address.post(&tool.store)
+        {
+            crate::warn_why(
+                link_format::sentence!("The machine wasn't told a message to a teammate is due."),
+                &err,
+            );
+        }
         awaited(&tool.store, &mut sent, tool.wait);
+        drop(marks);
     }
     Ok(serde_json::to_value(
         link_agent_contract::namespace::Sent { sent },
     )?)
 }
 
-/// Waits `wait` at most for each of `sent` to end, and says what came of
-/// each. One that hasn't ended by then is given up here, its mark taken
+/// Sends back each answer that `reply`, a `send`'s, carried to a harness
+/// that's gone: it comes as a message from the teammate instead.
+pub(super) fn unheard(tool: &Tool, reply: &Value) {
+    let sent = &reply["result"]["structuredContent"]["sent"];
+    for each in sent.as_array().into_iter().flatten() {
+        let given = matches!(each["reply"]["kind"].as_str(), Some("answered" | "failed"));
+        if let (true, Some(id)) = (given, each["id"].as_str()) {
+            crate::firing::unheard_by_call(&tool.store, id, tool.caps.hops);
+        }
+    }
+    if let Some(address) = &tool.address
+        && let Err(err) = address.post(&tool.store)
+    {
+        crate::warn_why(
+            link_format::sentence!("The machine wasn't told a teammate's answer is due."),
+            &err,
+        );
+    }
+}
+
+/// Waits `wait` at most for each of `sent` to end, or to be put off
+/// ([`Job::delayed`]), and says what came of each. One that hasn't ended by then is given up here, its mark taken
 /// back, so its answer comes back as a message of its own; one whose
 /// answer the runner already took is waited for a moment more, while
 /// it's kept.
@@ -104,6 +169,15 @@ fn awaited(store: &Store, sent: &mut [link_agent_contract::namespace::Recipient]
         for each in sent.iter_mut().filter(|each| each.reply.is_none()) {
             if let Some(ended) = store.ended(&each.id) {
                 each.reply = Some(reply_of(store, &ended));
+            } else if let Some(delayed) = store.get(&each.id).and_then(|job| job.delayed)
+                && store.take_awaited(&each.id)
+            {
+                // Not answered at its first try, and it may be long until it
+                // is: the asker is told why now, never left in silence.
+                each.reply = Some(Reply::Later {
+                    why: format!("{} {delayed}", each.to),
+                    put_off: true,
+                });
             }
         }
         sent.iter().all(|each| each.reply.is_some())
@@ -119,6 +193,7 @@ fn awaited(store: &Store, sent: &mut [link_agent_contract::namespace::Recipient]
                     each.to,
                     wait.as_secs()
                 ),
+                put_off: false,
             });
             continue;
         }
@@ -134,6 +209,7 @@ fn awaited(store: &Store, sent: &mut [link_agent_contract::namespace::Recipient]
                         "{}'s answer comes back here as a message from them",
                         each.to
                     ),
+                    put_off: false,
                 });
             }
             std::thread::sleep(limits().send_look());
@@ -159,8 +235,11 @@ fn reply_of(store: &Store, ended: &Job) -> Reply {
         },
         Some(How::Done { .. }) => Reply::Later {
             why: "the teammate answers with a message of its own, which comes back here".into(),
+            put_off: false,
         },
-        Some(How::Failed { why } | How::Cancelled { why }) => Reply::Failed { why: why.clone() },
+        Some(How::Failed { why } | How::Cancelled { why } | How::Stopped { why }) => {
+            Reply::Failed { why: why.clone() }
+        }
         None => Reply::Failed {
             why: "it ended with no outcome kept".into(),
         },

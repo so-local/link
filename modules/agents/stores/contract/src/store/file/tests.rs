@@ -140,7 +140,8 @@ fn nothing_outside_the_agents_folder_is_reached_through_a_link() {
     std::fs::remove_file(dir.join("data/chats/telegram-42")).unwrap();
     std::fs::create_dir_all(dir.join("agent/chats")).unwrap();
     std::os::unix::fs::symlink(&outside, dir.join("agent/chats/telegram-42")).unwrap();
-    assert!(here.append(&a, "telegram:42", &event).is_err());
+    // Kept in its data, with no copy written through the link.
+    here.append(&a, "telegram:42", &event).unwrap();
     assert!(here.tools_narrow(&a, "telegram:42", &[]).is_err());
     std::fs::create_dir_all(dir.join("agent/skills/s")).unwrap();
     std::os::unix::fs::symlink(
@@ -348,4 +349,54 @@ fn newer_revision_metadata_is_refused_without_mutating_data_or_history() {
     }
     assert!(!dir.join("agent").join(path).exists());
     assert_eq!(std::fs::read(record).unwrap(), future);
+}
+
+/// A conversation removed goes with what was sent in it, whether its
+/// narrowing stays or nothing does.
+#[test]
+fn a_removed_conversation_takes_what_was_sent_in_it() {
+    use super::super::Store;
+    let (dir, here) = here("file-parts");
+    let a = agent();
+    let event = serde_json::json!({"seq": 1, "role": "user", "text": "Look"});
+    for (thread, folder) in [("telegram:1", "telegram-1"), ("task:2", "task-2")] {
+        here.append(&a, thread, &event).unwrap();
+        let parts = dir.join("data/chats").join(folder).join("parts");
+        std::fs::create_dir_all(&parts).unwrap();
+        std::fs::write(parts.join("a.png"), "a picture").unwrap();
+    }
+    here.tools_narrow(&a, "task:2", &[]).unwrap();
+    here.remove(&a, "telegram:1").unwrap();
+    here.remove(&a, "task:2").unwrap();
+    assert!(!dir.join("data/chats/telegram-1").exists());
+    assert!(!dir.join("data/chats/task-2/parts").exists());
+    assert!(dir.join("data/chats/task-2").is_dir());
+}
+
+/// An event that's written is answered as written, though its copy for
+/// people can't be: the copy catches up once it can.
+#[test]
+fn an_event_is_kept_whatever_becomes_of_its_copy() {
+    use super::super::{Appended, Store as _};
+    let (dir, here) = here("file-copy-fails");
+    let said = |seq: u64, role: &str| serde_json::json!({"seq": seq, "role": role, "text": format!("said {seq}"), "at": ""});
+    let append = |seq, role| here.append(&agent(), "web:1", &said(seq, role)).unwrap();
+    assert_eq!(append(1, "user"), Appended::Written);
+    let copies = dir.join("agent/chats");
+    let copy = copies.join("web-1/conversation.md");
+    // A folder in its file's place, then a link in its folder's.
+    std::fs::remove_file(&copy).unwrap();
+    std::fs::create_dir(&copy).unwrap();
+    assert_eq!(append(2, "assistant"), Appended::Written);
+    std::fs::rename(&copies, dir.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(dir.join("elsewhere"), &copies).unwrap();
+    assert_eq!(append(3, "user"), Appended::Written);
+    assert_eq!(here.read(&agent(), "web:1", 1).unwrap().len(), 3);
+    std::fs::remove_file(&copies).unwrap();
+    assert_eq!(append(4, "assistant"), Appended::Written);
+    let copied = std::fs::read_to_string(&copy).unwrap();
+    assert!(
+        (1..=4).all(|seq| copied.contains(&format!("said {seq}"))),
+        "{copied}"
+    );
 }

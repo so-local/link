@@ -55,6 +55,9 @@ const UNREACHABLE: &str = "could not reach the model runtime\n";
 pub struct LlmService {
     /// The runtime's base URL, without a trailing slash.
     upstream: String,
+    /// Whether it was found rather than named: asked only while what
+    /// listens there may be ([`discover::still`]).
+    found: bool,
     model: Option<String>,
     client: reqwest::Client,
     /// Room for [`PINNED_BYTES`] of pinned request bodies, a permit a byte.
@@ -94,6 +97,7 @@ impl LlmService {
         }
         Ok(Self {
             upstream: url.as_str().trim_end_matches('/').to_string(),
+            found: false,
             model,
             client: client.build().expect("static reqwest config is valid"),
             parses: std::sync::Arc::new(tokio::sync::Semaphore::new(PINNED_BYTES)),
@@ -174,6 +178,14 @@ impl LlmService {
             return reply(
                 http::StatusCode::FORBIDDEN,
                 "forbidden: only this machine's own address\n",
+            );
+        }
+        // Nor another site's page, which can send a request here by this
+        // machine's own name, whatever it may read of the answer.
+        if !own_page(&parts.headers) {
+            return reply(
+                http::StatusCode::FORBIDDEN,
+                "forbidden: only an app or a page of this machine\n",
             );
         }
         if parts.uri.path() == "/" && parts.method == http::Method::GET {
@@ -272,6 +284,7 @@ impl LlmService {
         headers: http::HeaderMap,
         body: Option<reqwest::Body>,
     ) -> Result<Response, BoxError> {
+        self.trusted()?;
         let request = self
             .client
             .request(method, format!("{}{target}", self.upstream))
@@ -298,6 +311,7 @@ impl LlmService {
         mut headers: http::HeaderMap,
         model: &str,
     ) -> Result<Response, BoxError> {
+        self.trusted()?;
         // The list is rewritten, so it has to arrive uncompressed.
         headers.remove(http::header::ACCEPT_ENCODING);
         headers.remove(http::header::CONTENT_LENGTH);
@@ -320,8 +334,12 @@ impl LlmService {
         }
         let mut list: serde_json::Value = serde_json::from_slice(&bytes)
             .map_err(|err| format!("{} sent an invalid model list: {err}", self.upstream))?;
-        if let Some(data) = list.get_mut("data").and_then(|d| d.as_array_mut()) {
-            data.retain(|entry| entry.get("id").and_then(|id| id.as_str()) == Some(model));
+        let kept = link_model_contract::show::entries(&list).map(|entries| {
+            let pinned = |entry: &&serde_json::Value| entry["id"].as_str() == Some(model);
+            entries.iter().filter(pinned).cloned().collect()
+        });
+        if let Some(kept) = kept {
+            list["data"] = serde_json::Value::Array(kept);
         }
         Ok(http::Response::builder()
             .header(http::header::CONTENT_TYPE, "application/json")
@@ -360,6 +378,15 @@ impl LlmService {
              \x20   -H 'content-type: application/json' \\\n\
              \x20   -d '{{\"model\":\"{model}\",\"messages\":[{{\"role\":\"user\",\"content\":\"hi\"}}]}}'\n"
         )
+    }
+
+    /// An error once another user's program listens where a runtime was
+    /// found: nothing is sent to it.
+    fn trusted(&self) -> Result<(), BoxError> {
+        if self.found && !discover::still(&self.upstream) {
+            return Err(format!("nothing of yours listens at {} any more", self.upstream).into());
+        }
+        Ok(())
     }
 
     fn unreachable(&self, err: reqwest::Error) -> BoxError {
@@ -417,8 +444,10 @@ pub fn choose(runtimes: &[discover::Runtime], model: Option<&str>) -> Result<Tar
             }
         },
     };
+    let mut service = LlmService::new(&runtime.base_url, model.clone())?;
+    service.found = true;
     Ok(Target {
-        service: LlmService::new(&runtime.base_url, model.clone())?,
+        service,
         runtime: Some(runtime.name.clone()),
         upstream: runtime.base_url.clone(),
         model,
@@ -440,7 +469,7 @@ pub async fn serve(
     });
     // Each streamed token goes out at once, not after the peer's delayed ACK.
     let listener = axum::serve::ListenerExt::tap_io(listener, |tcp| {
-        let _ = tcp.set_nodelay(true);
+        link_format::Reported::reported(tcp.set_nodelay(true), "set a connection's delay");
     });
     axum::serve(listener, app)
         .with_graceful_shutdown(until)
@@ -464,15 +493,33 @@ fn this_machine(headers: &http::HeaderMap) -> bool {
     let Some(host) = headers.get(http::header::HOST) else {
         return true;
     };
-    let host = host.to_str().unwrap_or_default().to_ascii_lowercase();
+    names_this_machine(host.to_str().unwrap_or_default())
+}
+
+/// Whether `host`, a name and perhaps a port, is this machine's own.
+fn names_this_machine(host: &str) -> bool {
+    let host = host.to_ascii_lowercase();
     let name = match host.strip_prefix('[') {
-        Some(rest) => rest.split(']').next().unwrap_or_default().to_string(),
-        None => host
-            .rsplit_once(':')
-            .map_or(host.as_str(), |(n, _)| n)
-            .to_string(),
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => host.rsplit_once(':').map_or(host.as_str(), |(n, _)| n),
     };
-    matches!(name.as_str(), "127.0.0.1" | "localhost" | "::1")
+    matches!(name, "127.0.0.1" | "localhost" | "::1")
+}
+
+/// Whether the request is no other site's page's: a browser names the site
+/// a page is from (`Origin`), a program names none, and an app's own page
+/// names the app (`app://...`), which no site can. A page a browser won't
+/// name (`null`) could be any site's.
+fn own_page(headers: &http::HeaderMap) -> bool {
+    let Some(origin) = headers.get(http::header::ORIGIN) else {
+        return true;
+    };
+    let origin = origin.to_str().unwrap_or_default().to_ascii_lowercase();
+    match origin.split_once("://") {
+        Some(("http" | "https", host)) => names_this_machine(host),
+        Some(_) => true,
+        None => false,
+    }
 }
 
 /// The request target (`/v1/...?query`) if it is one of the inference
@@ -608,6 +655,47 @@ mod tests {
             "localhost.evil.example",
         ] {
             assert!(!with(rebound), "{rebound}");
+        }
+    }
+
+    /// A page of another site, open in a browser here, can send requests to
+    /// this port under this machine's own name: its browser says whose page
+    /// it is. An app, or a page this machine serves, is answered.
+    #[tokio::test]
+    async fn another_sites_page_isnt_answered() {
+        let service = LlmService::new(DEFAULT_UPSTREAM, None).unwrap();
+        let asked = async |origin: Option<&str>| {
+            let mut request = http::Request::builder()
+                .uri("/")
+                .header(http::header::HOST, "localhost:4000");
+            if let Some(origin) = origin {
+                request = request.header(http::header::ORIGIN, origin);
+            }
+            let request = request.body(Body::empty()).unwrap();
+            service.handle(request).await.status()
+        };
+        for fine in [
+            None,
+            Some("http://localhost:3000"),
+            Some("https://127.0.0.1"),
+            Some("http://[::1]:8080"),
+            Some("app://obsidian.md"),
+        ] {
+            assert_eq!(asked(fine).await, http::StatusCode::OK, "{fine:?}");
+        }
+        for other in [
+            "https://site.example",
+            "http://localhost.site.example",
+            "HTTPS://SITE.EXAMPLE",
+            "http://192.0.2.7:4000",
+            "null",
+            "",
+        ] {
+            assert_eq!(
+                asked(Some(other)).await,
+                http::StatusCode::FORBIDDEN,
+                "{other}"
+            );
         }
     }
 
@@ -775,6 +863,36 @@ mod tests {
             .unwrap();
         let res = service.handle(req).await;
         assert_eq!(res.status(), http::StatusCode::PAYLOAD_TOO_LARGE);
+    }
+
+    /// A pinned model's list is one, also where Ollama has no models and
+    /// answers `null` for them.
+    #[tokio::test]
+    async fn a_pinned_list_keeps_that_model_alone() {
+        for (data, kept) in [
+            (
+                serde_json::json!([{"id": "a"}, {"id": "b"}]),
+                serde_json::json!([{"id": "a"}]),
+            ),
+            (serde_json::Value::Null, serde_json::json!([])),
+        ] {
+            let app = axum::Router::new().route(
+                "/v1/models",
+                axum::routing::get(move || async move {
+                    axum::Json(serde_json::json!({"object": "list", "data": data}))
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let upstream = format!("http://{}", listener.local_addr().unwrap());
+            let serving = tokio::spawn(async move { axum::serve(listener, app).await });
+            let service = LlmService::new(&upstream, Some("a".into())).unwrap();
+            let asked = http::Request::get("/v1/models").body(Body::empty());
+            let answer = service.handle(asked.unwrap()).await;
+            let body = axum::body::to_bytes(answer.into_body(), 1024).await;
+            let list: serde_json::Value = serde_json::from_slice(&body.unwrap()).unwrap();
+            assert_eq!(list["data"], kept);
+            serving.abort();
+        }
     }
 
     #[tokio::test]

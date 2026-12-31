@@ -201,6 +201,7 @@ locations!(
     GuestService,
     BoxEnd,
     BoxUsers,
+    BoxWires,
     CoreProgram,
     SecretProgram,
     SandboxProgram,

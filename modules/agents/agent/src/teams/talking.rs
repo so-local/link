@@ -10,19 +10,17 @@ pub(super) async fn run(out: &mut Out, args: cli::ChatSendArgs) -> Result<Done, 
         return once(out, &args, &chat).await.and_then(|found| match found {
             Found::Done(done) => Ok(done),
             Found::Moving(why) => Err(Report::error(sentence!("{}.", why))),
+            Found::Later(later) => Err(Report::error(sentence!("{}.", later.why))),
         });
     }
     if chat.chat.is_none() {
-        // The team's thread, from its ID: the same wherever it runs.
+        // The team's thread, from its ID.
         let named = cli::hosted_name(team, args.cloud.as_deref());
-        let team = if remote::is_remote(&named) {
-            let (account, hosted) = remote::find(&named)?;
-            let (kept, _) = remote::read(&account, &hosted.id)?;
-            link_agent_spec::parse_team(&kept.file)?
-        } else {
-            team_now(&named)?
+        let id = match remote::is_remote(&named) {
+            true => remote::find(&named)?.1.id,
+            false => team_now(&named)?.id,
         };
-        chat.chat = Some(format!("team-{}", team.id));
+        chat = chat.with_resolved_chat(format!("{}:{id}", link_connection_contract::CHAT))?;
     }
     let args = &args;
     crate::following::team(out, team, &chat, async |out, chat| {
@@ -35,28 +33,23 @@ pub(super) async fn run(out: &mut Out, args: cli::ChatSendArgs) -> Result<Done, 
 /// is now, or why it's not taken yet.
 async fn once(out: &mut Out, args: &cli::ChatSendArgs, chat: &cli::Chat) -> Result<Found, Report> {
     let named = cli::hosted_name(team_of(args), args.cloud.as_deref());
-    let (team, hosted) = if remote::is_remote(&named) {
+    if remote::is_remote(&named) {
+        // The cloud resolves the member from the team's file at the
+        // message: its lead, or the member named.
         let (account, hosted) = remote::find(&named)?;
-        let (kept, _) = remote::read(&account, &hosted.id)?;
-        (link_agent_spec::parse_team(&kept.file)?, Some(account))
-    } else {
-        (team_now(&named)?, None)
-    };
-    let (member, entry) = team.target(args.member.as_deref())?;
-    if let Some(account) = hosted {
+        let to = args.member.clone().unwrap_or_else(|| hosted.name.clone());
         let talked = link_agent::chat::Chat::hosted_team(
             account,
-            team.id.clone(),
+            hosted.id,
             args.member.clone(),
-            chat.thread()?,
+            chat.named_or_new()?,
         );
-        return Ok(
-            match crate::conversations::talk_or_later(out, talked, member, chat).await? {
-                Ok(done) => Found::Done(done),
-                Err(later) => Found::Moving(later.why),
-            },
-        );
+        return Ok(Found::of(
+            crate::conversations::talk_or_later(out, talked, &to, chat).await?,
+        ));
     }
+    let team = team_now(&named)?;
+    let (_, entry) = team.target(args.member.as_deref())?;
     entry
         .owner
         .is_none()

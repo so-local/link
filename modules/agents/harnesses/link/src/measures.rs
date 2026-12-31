@@ -86,6 +86,7 @@ pub fn of_turn(events: &[Event], clock: &Clock, ended: Instant, failed: bool) ->
         crate::fallback::Why::Off,
         crate::fallback::Why::Window,
         crate::fallback::Why::Overloaded,
+        crate::fallback::Why::NoHost,
     ] {
         if answers
             .iter()
@@ -94,16 +95,22 @@ pub fn of_turn(events: &[Event], clock: &Clock, ended: Instant, failed: bool) ->
             points.push(delta(&format!("link.fallbacks.{}.sum", why.name()), 1.0));
         }
     }
-    let tokens = answers.iter().filter_map(|e| e.tokens.as_ref());
-    let (mut input, mut output, mut cached) = (0, 0, 0);
-    for t in tokens {
-        input += t.input;
-        output += t.output;
-        cached += t.cached;
+    let mut sum = link_model_contract::chat::Tokens::default();
+    for t in answers.iter().filter_map(|e| e.tokens.as_ref()) {
+        sum.add(t);
     }
-    points.push(delta("link.tokens.input.sum", input as f64));
-    points.push(delta("link.tokens.output.sum", output as f64));
-    points.push(delta("link.tokens.cached.sum", cached as f64));
+    // The whole prompt, the cache's reads, and the answer and its thinking
+    // apart; the uncached part and writes are its proxy's to count.
+    // not an error: a bucket no answer reported counts none
+    let measured = [
+        ("link.tokens.input.sum", sum.prompt().unwrap_or(0)),
+        ("link.tokens.output.sum", sum.output.unwrap_or(0)),
+        ("link.tokens.thinking.sum", sum.thinking.unwrap_or(0)),
+        ("link.tokens.cached.sum", sum.cache_read.unwrap_or(0)),
+    ];
+    for (name, count) in measured {
+        points.push(delta(name, count as f64));
+    }
     // What the provider said it cost, or its count at the model's price.
     let costs: Vec<f64> = answers.iter().filter_map(|e| e.cost).collect();
     if !costs.is_empty() {
@@ -251,9 +258,9 @@ mod tests {
             role: event::ASSISTANT.into(),
             text: "Done.".into(),
             tokens: Some(Tokens {
-                input: 1,
-                output,
-                cached: 0,
+                uncached: Some(1),
+                output: Some(output),
+                ..Tokens::default()
             }),
             ..Event::default()
         }

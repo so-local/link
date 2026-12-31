@@ -354,3 +354,11 @@ fn required_components_precede_their_owner() {
     }
     assert!(with_needs(&["__unknown_component__"]).is_err());
 }
+
+/// With Homebrew's `lnk`, the Next changes something: it upgrades it.
+#[test]
+fn a_homebrew_installs_next_is_one_that_changes_it() {
+    let report = homebrews();
+    let commands: Vec<String> = report.next.0.iter().map(|n| n.command.text()).collect();
+    assert_eq!(commands, ["brew upgrade lnk"]);
+}

@@ -49,6 +49,10 @@ pub const KNOWN: &[(&str, &str, &str)] = &[
     ("codex", "codex", "Codex, OpenAI's coding agent"),
 ];
 
+/// The known harness from outside Link that reaches a model of any runtime
+/// on this machine, offered where another can't.
+pub const REACHES_ANY_RUNTIME: &str = "hermes";
+
 /// What Link's harnesses that download a runtime of their own download,
 /// the first time each agent's runs: asked first.
 pub const RUNTIMES: &[(&str, &str)] = &[

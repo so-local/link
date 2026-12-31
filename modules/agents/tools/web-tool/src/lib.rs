@@ -29,11 +29,13 @@ mod converting;
 mod fetching;
 mod inflating;
 mod page;
+mod said;
 mod searching;
+mod tunnel;
 mod writing;
 pub use clients::Clients;
-use converting::{CONVERTING, title};
-pub use converting::{Slot, Slots, markdown, part, plain};
+use converting::{CONVERTING, Within, markdown, title};
+pub use converting::{Slot, Slots, part, plain};
 use fetching::without_url;
 pub use searching::{Freshness, Hit, Provider, Search};
 
@@ -49,8 +51,8 @@ const USER_AGENT: &str = concat!(
 /// The variable naming the search API when both keys are set.
 pub const SEARCH_ENV: &str = "LNK_WEB_SEARCH";
 
-/// The variable giving the search API's address, for a server that
-/// answers as one does (or a test's).
+/// The variable giving the address of a search service of your own, which
+/// answers as the search API does: read from the tool's environment alone.
 pub const SEARCH_URL_ENV: &str = "LNK_WEB_SEARCH_URL";
 
 /// The tool: what it searches with, and which private hosts you let it
@@ -82,9 +84,20 @@ pub struct Page {
     pub title: Option<String>,
     /// Its text: markdown for HTML, as it is for any other text.
     pub text: String,
-    /// Whether it was longer than the most it reads of a page
-    /// (`page-max-bytes`), and read only that far.
-    pub cut: bool,
+    /// Why its text is only its start, where it is.
+    pub cut: Option<Cut>,
+}
+
+/// Why a page's text is only its start.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cut {
+    /// The page passed the most read of one (`page-max-bytes`).
+    Read,
+    /// Its markdown passed a limit as it was made: its size
+    /// (`markdown-max-bytes`) or its page's tree (`tree-max`).
+    Made,
+    /// The fetch's time ran out as it was made.
+    Time,
 }
 
 #[cfg(test)]

@@ -3,7 +3,7 @@
 //!
 //! ```sh
 //! lnk-scheduler-tool serve --state <dir> [caps] [teams] [--driver address --socket <socket> --as <agent id>] [--store-bridge <socket>]  # the tool, MCP over stdio
-//! lnk-scheduler-tool run --state <dir> --way-in <socket> --as <agent id> [--keyring <dir>] [caps] [teams] [--way-in-of <id>=<socket>]... [--team-relay <url> --team-owner <team>=<account>...] [--driver service|cron|address] [--socket <socket>] [--store-bridge <socket>]
+//! lnk-scheduler-tool run --state <dir> --way-in <socket> --as <agent id> [--keyring <dir>] [caps] [teams] [--way-in-of <id>=<socket>]... [--driver service|cron|address] [--socket <socket>] [--store-bridge <socket>]
 //! lnk-scheduler-tool run --agents <file> --time-zone <zone>      # one runner for many agents
 //! lnk-scheduler-tool cron install --label <name> <run's flags>   # the calendar wakes `run --driver cron`
 //! lnk-scheduler-tool cron uninstall --label <name>
@@ -35,11 +35,8 @@
 //! (`--team-id <name>=<id>`) and their other members
 //! (`--teammate <team>/<name>=<agent id>`), and the runner each
 //! teammate's way in (`--way-in-of`): whom it may send to is Link's to
-//! say, never this program's. A teammate that isn't on this machine, on
-//! a machine that carries no message itself, is reached through the team
-//! relay (`--team-relay <url>`) of each team whose owner it's given
-//! (`--team-owner <team>=<account>`), signed in as the agent with its own
-//! token; what the relay kept for the agent comes in at each look.
+//! say, never this program's. A teammate with no way in here isn't
+//! reached.
 //!
 //! The caps are the agent's spec's (`[tool.scheduler]`): `--per-day`,
 //! `--subagents`, `--hops`, `--late run|skip` and `--time-zone local|<zone>`
@@ -47,15 +44,20 @@
 //! (how long it waits on a firing), so the numbers are never this
 //! program's.
 
+mod owing;
+
+use link_scheduler_tool_contract::health::{self, AgentHealth, Health, Spell};
+use owing::{Owing, Retry};
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::Context;
 use link_format::{Done, Out, Product, Prose, Report, Sentence, Usage, cmd, phrase, sentence};
+use link_interactions::{STORE_VAR, WORK_URL_VAR, reached::Approvals};
 use link_scheduler_tool::cli::{self, Command, Flags, FlagsDriver, FlagsLate};
 use link_scheduler_tool::{
-    Address, Addressed, Caller, Caps, Cron, Driver, Relayed, Store, TeamRelay, Teams, WayIn, Ways,
-    calendar::Calendar, mcp, run, run_while, set_zone, store::Bridge,
+    Address, Addressed, Caller, Caps, Cron, Driver, Store, Teams, WayIn, Ways, calendar::Calendar,
+    mcp, run, run_while, set_zone, store::Bridge,
 };
 
 fn main() -> std::process::ExitCode {
@@ -91,10 +93,6 @@ struct Args {
     driver: Wakes,
     /// The machine's socket (`--socket`), on the address driver.
     address: Option<PathBuf>,
-    /// The team relay's address (`--team-relay`), for teammates off this
-    /// machine, and each team's owner by its name (`--team-owner`).
-    relay: Option<String>,
-    owners: std::collections::BTreeMap<String, String>,
     /// Its times' time zone (`--time-zone`), set for the process by the
     /// command ([`set_zone`]).
     zone: String,
@@ -105,10 +103,26 @@ struct Args {
     /// The store bridge its jobs are kept through (`--store-bridge`), in
     /// place of the folder.
     store_bridge: Option<PathBuf>,
+    /// Where what the agent's owner stopped is read (`--work`).
+    work: Work,
+}
+
+/// Where what the agent's owner stopped is read (`--work`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Work {
+    /// In this machine's approvals (`store`).
+    Store,
+    /// Through the agent's proxy (`bridge`): `serve`'s, confined, never
+    /// the runner's.
+    Bridge,
 }
 
 fn args(given: &Flags) -> anyhow::Result<Args> {
     let driver = given.driver();
+    let work = match given.work() {
+        cli::FlagsWork::Store => Work::Store,
+        cli::FlagsWork::Bridge => Work::Bridge,
+    };
     let given = given.clone();
     let mut teams = Teams {
         agent: given.agent_id,
@@ -128,14 +142,6 @@ fn args(given: &Flags) -> anyhow::Result<Args> {
         link_machine::machine::check_id(agent)?;
         ways.insert(agent.to_string(), PathBuf::from(socket));
     }
-    let mut owners = std::collections::BTreeMap::new();
-    for arg in &given.team_owner {
-        let (team, owner) = arg
-            .split_once('=')
-            .context("--team-owner is <team name>=<its owner's account>")?;
-        link_agent_place::relay::check_account(owner)?;
-        owners.insert(team.to_string(), owner.to_string());
-    }
     let driver = match driver {
         FlagsDriver::Service => Wakes::Service,
         FlagsDriver::Cron => Wakes::Cron,
@@ -149,7 +155,7 @@ fn args(given: &Flags) -> anyhow::Result<Args> {
     let (state, definitions, way_in) = (given.state, given.definitions, given.way_in);
     let (per_day, subagents, hops, zone) =
         (given.per_day, given.subagents, given.hops, given.time_zone);
-    let (address, relay, store_bridge) = (given.socket, given.team_relay, given.store_bridge);
+    let (address, store_bridge) = (given.socket, given.store_bridge);
     let (caller, keyring) = (given.r#as, given.keyring);
     let zone = zone.context(Usage)?;
     teams.check()?;
@@ -157,18 +163,6 @@ fn args(given: &Flags) -> anyhow::Result<Args> {
         (driver == Wakes::Address) == address.is_some(),
         "--driver address and --socket <socket>, the machine's, go together"
     );
-    anyhow::ensure!(
-        relay.is_none() || (driver != Wakes::Address && teams.agent.is_some()),
-        "--team-relay is for an agent with --agent-id whose machine carries no message itself \
-         (no --driver address)"
-    );
-    for team in owners.keys() {
-        anyhow::ensure!(
-            teams.teams.contains_key(team),
-            "--team-owner names team {}, which no --team-id names",
-            link_format::clean(team)
-        );
-    }
     anyhow::ensure!(
         store_bridge.is_none() || caller.is_some(),
         "--store-bridge is called as the agent --as names"
@@ -190,39 +184,98 @@ fn args(given: &Flags) -> anyhow::Result<Args> {
         ways,
         driver,
         address,
-        relay,
-        owners,
         zone,
         caller,
         keyring,
         store_bridge,
+        work,
     })
+}
+
+/// Projects the agent's schedule definitions (`--definitions`) into its
+/// jobs, at a runner's start, under the runner's mark
+/// ([`Store::runner`]): what a runner killed before it was firing waits
+/// again first, since a job being fired can't be changed. While it runs, too,
+/// as they change: false when one being fired is left for later.
+fn project(args: &Args, store: &Store) -> anyhow::Result<bool> {
+    if let Some(path) = &args.definitions {
+        let definitions: link_scheduler_tool_contract::definitions::Definitions =
+            link_files::saved::parse_json(&std::fs::read(path)?)?;
+        return link_scheduler_tool::portable::install(
+            store,
+            &definitions.schedules,
+            link_scheduler_tool::now(),
+        );
+    }
+    Ok(true)
 }
 
 /// The store: its jobs through the store bridge with `--store-bridge`,
 /// proved as agent `--as` with its key from `--keyring`'s; else in
 /// `--state`, which holds the rest either way.
-fn project(args: &Args, store: &Store) -> anyhow::Result<()> {
-    if let Some(path) = &args.definitions {
-        let definitions: link_scheduler_tool_contract::definitions::Definitions =
-            link_files::saved::parse_json(&std::fs::read(path)?)?;
-        link_scheduler_tool::portable::install(
-            store,
-            &definitions.schedules,
-            link_scheduler_tool::now(),
-        )?;
-    }
-    Ok(())
-}
-
+///
+/// Its agent's stops are read as [`approvals`] says.
 fn store(args: &Args) -> anyhow::Result<Store> {
     let store = match &args.store_bridge {
         Some(socket) => Store::with(&args.state, Arc::new(Bridge::new(socket, caller(args)?))),
         None => Store::new(&args.state),
     }?;
-    Ok(store
-        .with_interactions(link_interactions::Store::machine()?)
-        .with_interaction_agent(args.teams.agent.clone().or_else(|| args.caller.clone())))
+    let store = match (&args.store_bridge, &args.definitions) {
+        (Some(_), None) => store.taken_up_elsewhere(),
+        _ => store,
+    };
+    Ok(store.with_approvals(approvals(args)?))
+}
+
+/// The agent's approvals, which say what its owner stopped: this
+/// machine's, or, confined where those aren't (`--work bridge`), what its
+/// proxy's route answers. None without that route, or for a `serve` told
+/// no agent: the runner, which always is, looks at each job as it starts.
+fn approvals(args: &Args) -> anyhow::Result<Option<Approvals>> {
+    let Some(agent) = args.teams.agent.as_ref().or(args.caller.as_ref()) else {
+        return Ok(None);
+    };
+    let read = |name: &str| match std::env::var(name) {
+        Ok(value) => Ok(Some(value)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(err) => Err(err).with_context(|| format!("reading {name}")),
+    };
+    let (folder, route) = match (read(STORE_VAR)?, args.work) {
+        (None, Work::Store) => (Some(machines()?), None),
+        (folder, Work::Store) => (folder, None),
+        (folder, Work::Bridge) => (folder, read(WORK_URL_VAR)?),
+    };
+    let approvals = Approvals::of(
+        |name| match name {
+            STORE_VAR => folder.clone(),
+            _ => route.clone(),
+        },
+        agent,
+    )?;
+    anyhow::ensure!(
+        approvals.is_some() || args.work == Work::Bridge,
+        "{STORE_VAR} isn't an absolute folder"
+    );
+    Ok(approvals)
+}
+
+/// This machine's approvals folder.
+fn machines() -> anyhow::Result<String> {
+    let folder = link_files::layout::Hidden::Approvals.try_path()?;
+    folder
+        .into_os_string()
+        .into_string()
+        .map_err(|path| anyhow::anyhow!("the approvals folder {path:?} isn't text"))
+}
+
+/// The runner reads this machine's own approvals: `--work bridge` is
+/// `serve`'s alone.
+fn runs_with_store(args: &Args) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        args.work == Work::Store,
+        "--work bridge is serve's: the runner reads this machine's own approvals"
+    );
+    Ok(())
 }
 
 /// Who it acts as: the agent `--as` names, its key in `--keyring`'s.
@@ -266,24 +319,6 @@ fn driver(args: &Args) -> anyhow::Result<Arc<dyn Driver>> {
             .map(|(agent, socket)| (agent.clone(), way(socket)))
             .collect(),
     });
-    let ways = match &args.relay {
-        Some(url) => {
-            let agent = args.teams.agent.clone().context(Usage)?;
-            let tokens = Arc::new(link_scheduler_tool::InstallationTokens::new(
-                &agent,
-                &TeamRelay::host(url)?,
-            ));
-            let teams =
-                args.owners
-                    .iter()
-                    .map(|(name, owner)| link_agent_place::relay::TeamIndex {
-                        owner: owner.clone(),
-                        team: args.teams.teams[name].clone(),
-                    });
-            Arc::new(Relayed(ways, TeamRelay::new(url, &agent, teams, tokens)?))
-        }
-        None => ways,
-    };
     Ok(match (args.driver, address(args)?) {
         (Wakes::Cron, _) => Arc::new(Cron(ways)),
         (Wakes::Address, Some(address)) => Arc::new(Addressed(ways, address)),
@@ -298,6 +333,7 @@ fn cron_install(label: String, flags: Flags) -> anyhow::Result<()> {
     let calendar = Calendar::of_machine();
     let args = args(&flags)?;
     set_zone(&args.zone)?;
+    runs_with_store(&args)?;
     driver(&args)?;
     anyhow::ensure!(
         args.driver == Wakes::Service,
@@ -317,7 +353,7 @@ fn cron_install(label: String, flags: Flags) -> anyhow::Result<()> {
         );
     }
     store(&args)?;
-    let program = std::env::current_exe().context("finding lnk-scheduler-tool")?;
+    let program = link_secretive::process::program().context("finding lnk-scheduler-tool")?;
     let mut argv = vec![program.display().to_string()];
     argv.extend(
         cli::SchedulerToolRunArgs {
@@ -364,119 +400,311 @@ fn wanted() -> impl Fn() -> bool {
 struct Running {
     keep: Arc<std::sync::atomic::AtomicBool>,
     thread: std::thread::JoinHandle<()>,
+    args: Arc<Args>,
+    store: Store,
+    /// Its schedules as it took them up ([`definitions_mark`]).
+    definitions: Option<String>,
+    /// Why some aren't taken up yet, where they aren't.
+    owing: Option<Owing>,
+}
+
+impl Running {
+    /// Takes up its schedules as `flags` name them, where they changed: the
+    /// ones that changed alone, while the rest, and any firing, go on. Those
+    /// that can't be taken up are owed, and tried again as a runner that
+    /// didn't start is, `spell` saying it's down until they are.
+    fn take_up(&mut self, flags: &Flags, spell: &mut Spell) {
+        let definitions = definitions_mark(flags);
+        // Before they're taken up, so a firing that ends meanwhile counts.
+        let ended = self.store.firings_ended();
+        let now = std::time::Instant::now();
+        let due = match &self.owing {
+            // Another runner's firing may be the one that ended.
+            Some(Owing::Firing { .. }) => true,
+            Some(owing) => owing.due(ended, now),
+            None => false,
+        };
+        if definitions == self.definitions && !due {
+            return;
+        }
+        self.definitions = definitions;
+        let failed = match self.owing.take() {
+            Some(Owing::Failed(retry)) => Some(retry),
+            _ => None,
+        };
+        self.owing = match project(&self.args, &self.store) {
+            Ok(whole) => {
+                if failed.is_some() {
+                    spell.started(link_scheduler_tool::now());
+                }
+                (!whole).then_some(Owing::Firing { ended })
+            }
+            Err(err) => {
+                link_scheduler_tool::warn_why(
+                    sentence!(
+                        "The changed schedules in {} aren't taken up, so those before them run.",
+                        link_format::Path::new(&self.args.state)
+                    ),
+                    &err,
+                );
+                spell.failed(link_scheduler_tool::now());
+                Some(Owing::Failed(Retry::after(failed.as_ref(), now)))
+            }
+        };
+    }
+
+    /// Whether what it's still owed may be taken up now.
+    fn owed(&self) -> bool {
+        let ended = self.store.firings_ended();
+        let now = std::time::Instant::now();
+        self.owing
+            .as_ref()
+            .is_some_and(|owing| owing.due(ended, now))
+    }
+}
+
+/// What tells whether the schedules `flags` names (`--definitions`)
+/// changed: the file's digest, or why it can't be read; none without one.
+fn definitions_mark(flags: &Flags) -> Option<String> {
+    let path = flags.definitions.as_ref()?;
+    Some(match std::fs::read(path) {
+        Ok(bytes) => link_digest::sha256(&bytes),
+        Err(err) => err.to_string(),
+    })
+}
+
+/// Starts the runner of the agent `flags` say, in time zone `zone`.
+fn start(flags: &Flags, zone: &str) -> anyhow::Result<Running> {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    // Read before they're taken up, so a change meanwhile is seen after.
+    let definitions = definitions_mark(flags);
+    let args = args(flags)?;
+    anyhow::ensure!(
+        args.zone == zone,
+        "its zone, {}, isn't this runner's, {}",
+        link_format::clean(&args.zone),
+        link_format::clean(zone)
+    );
+    anyhow::ensure!(
+        args.driver == Wakes::Service,
+        "a runner with --driver {} is woken, never run for good",
+        match args.driver {
+            Wakes::Cron => "cron",
+            _ => "address",
+        }
+    );
+    runs_with_store(&args)?;
+    let driver = driver(&args)?;
+    let store = store(&args)?;
+    let mark = store.runner()?;
+    let ended = store.firings_ended();
+    let owing = (!project(&args, &store)?).then_some(Owing::Firing { ended });
+    let keep = Arc::new(AtomicBool::new(true));
+    let args = Arc::new(args);
+    let (kept, its, jobs) = (keep.clone(), args.clone(), store.clone());
+    let thread = std::thread::spawn(move || {
+        let _mark = mark;
+        let keep = || kept.load(Ordering::Relaxed);
+        if let Err(err) = run_while(&jobs, driver, &its.caps, &keep) {
+            link_scheduler_tool::warn_why(
+                sentence!(
+                    "The scheduler of {} stopped.",
+                    link_format::Path::new(&its.state)
+                ),
+                &err,
+            );
+        }
+    });
+    Ok(Running {
+        keep,
+        thread,
+        args,
+        store,
+        definitions,
+        owing,
+    })
 }
 
 /// `run --agents <file> --time-zone <zone>`: one runner for many agents, all
 /// in time zone `zone`, each listed in `file` ([`link_scheduler_tool_contract::listed::Listed`]) by the flags
-/// `run` takes for it alone. The file is read again whenever it changes:
+/// `run` takes for it alone. The file, and each agent's schedules, are read
+/// again whenever they change ([`Changes`]), and once in a while in case a
+/// change went unseen:
 /// an agent added starts, and one gone, or listed with other flags,
 /// stops once its firings have ended ([`run_while`]), so none is fired
-/// twice. It ends once the file lists none and every agent's ended, or,
-/// the same way, once the process that started it is gone.
+/// twice. One whose schedules changed takes them up as it runs, and one that didn't start, or stopped by itself, is tried again, a second
+/// later and then ever less often. It ends once the file lists none and
+/// every agent's ended, or, the same way, once the process that started
+/// it is gone.
 #[expect(clippy::disallowed_methods, reason = "the scheduler's own period")]
 fn run_many(file: &std::path::Path, zone: &str) -> anyhow::Result<()> {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    // Each agent running, by its flags as the line spells them: a key,
-    // never read back.
-    let mut running: std::collections::BTreeMap<Vec<String>, Running> = Default::default();
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use link_scheduler_tool::changes::Changes;
+    use std::sync::atomic::Ordering;
+    // Each agent by its flags as the line spells them: a key, never read
+    // back.
+    let mut running: BTreeMap<Vec<String>, Running> = Default::default();
+    let mut retries: BTreeMap<Vec<String>, Retry> = Default::default();
     let mut stopping: Vec<std::thread::JoinHandle<()>> = Vec::new();
-    let mut read: Option<Vec<Flags>> = None;
+    let mut spells: BTreeMap<Vec<String>, Spell> = Default::default();
+    let mut said = None;
+    let mut read: Option<BTreeMap<Vec<String>, Flags>> = None;
+    let mut last: Option<Vec<Flags>> = None;
     // Asked to end, or its bridge gone (killed, and this left behind):
     // none listed, so the runner the next bridge starts is the only one.
     let wanted = wanted();
+    // The folders the list and the agents' schedules are in, and what
+    // changed in them since they were last read.
+    let mut watched: BTreeSet<PathBuf> = Default::default();
+    let mut changes = Changes::of([]);
+    let mut looked: Option<std::time::Instant> = None;
     loop {
-        let listed: Option<Vec<Flags>> = match std::fs::read(file) {
+        let folders: BTreeSet<PathBuf> = std::iter::once(file)
+            .chain(
+                read.iter()
+                    .flat_map(BTreeMap::values)
+                    .filter_map(|flags| flags.definitions.as_deref()),
+            )
+            .filter_map(|path| path.parent().map(PathBuf::from))
+            .collect();
+        // Watched before they're read, so no change falls between.
+        if folders != watched {
+            changes = Changes::of(folders.iter().map(PathBuf::as_path));
+            watched = folders;
+            looked = None;
+        }
+        let at_most =
+            std::time::Duration::from_secs(link_scheduler_tool::limits().look_at_most_secs);
+        let look = changes.seen()
+            || !changes.watched()
+            || looked.is_none_or(|looked| looked.elapsed() >= at_most);
+        if look {
+            looked = Some(std::time::Instant::now());
+        }
+        let listed: Option<Vec<Flags>> = match look.then(|| std::fs::read(file)) {
             _ if !wanted() => Some(Vec::new()),
+            None => None,
             // One being written is read at the next look.
-            Ok(bytes) => link_files::saved::parse_json::<
+            Some(Ok(bytes)) => link_files::saved::parse_json::<
                 link_scheduler_tool_contract::listed::Listed,
             >(&bytes)
             .ok()
             .map(|listed| listed.agents),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
-            Err(err) => return Err(err).with_context(|| format!("reading {}", file.display())),
+            Some(Err(err)) if err.kind() == std::io::ErrorKind::NotFound => Some(Vec::new()),
+            Some(Err(err)) => {
+                return Err(err).with_context(|| format!("reading {}", file.display()));
+            }
         };
-        if let Some(listed) = listed.filter(|listed| read.as_ref() != Some(listed)) {
-            read = Some(listed.clone());
+        if let Some(listed) = listed.filter(|listed| last.as_ref() != Some(listed)) {
             // Each runner by its run line, as the contract writes it.
-            let keys: Vec<Vec<String>> = listed
+            let agents: BTreeMap<Vec<String>, Flags> = listed
                 .iter()
                 .map(|flags| {
-                    cli::SchedulerToolRunArgs {
+                    let run = cli::SchedulerToolRunArgs {
                         agents: None,
                         flags: flags.clone(),
-                    }
-                    .argv()
+                    };
+                    (run.argv(), flags.clone())
                 })
                 .collect();
-            let gone: Vec<Vec<String>> = running
-                .keys()
-                .filter(|key| !keys.contains(key))
-                .cloned()
-                .collect();
-            for flags in gone {
-                if let Some(agent) = running.remove(&flags) {
-                    agent.keep.store(false, Ordering::Relaxed);
-                    stopping.push(agent.thread);
-                }
-            }
-            for (flags, key) in listed.iter().zip(keys) {
-                if running.contains_key(&key) {
-                    continue;
-                }
-                // One that can't run is said, and the rest run.
-                let started = args(flags).and_then(|args| {
-                    anyhow::ensure!(
-                        args.zone == zone,
-                        "its zone, {}, isn't this runner's, {}",
-                        link_format::clean(&args.zone),
-                        link_format::clean(zone)
-                    );
-                    anyhow::ensure!(
-                        args.driver == Wakes::Service,
-                        "a runner with --driver {} is woken, never run for good",
-                        match args.driver {
-                            Wakes::Cron => "cron",
-                            _ => "address",
-                        }
-                    );
-                    let driver = driver(&args)?;
-                    let store = store(&args)?;
-                    project(&args, &store)?;
-                    let keep = Arc::new(AtomicBool::new(true));
-                    let kept = keep.clone();
-                    let thread = std::thread::spawn(move || {
-                        let keep = || kept.load(Ordering::Relaxed);
-                        if let Err(err) = run_while(&store, driver, &args.caps, &keep) {
-                            link_scheduler_tool::warn_why(
-                                sentence!(
-                                    "The scheduler of {} stopped.",
-                                    link_format::Path::new(&args.state)
-                                ),
-                                &err,
-                            );
-                        }
-                    });
-                    Ok(Running { keep, thread })
-                });
-                match started {
-                    Ok(agent) => {
-                        running.insert(key, agent);
-                    }
-                    Err(err) => link_scheduler_tool::warn_why(
-                        sentence!("An agent's scheduler isn't run."),
-                        &err,
-                    ),
-                }
+            retries.retain(|key, _| agents.contains_key(key));
+            spells.retain(|key, _| agents.contains_key(key));
+            read = Some(agents);
+            last = Some(listed);
+        }
+        let agents = read.iter().flatten();
+        let gone: Vec<Vec<String>> = running
+            .iter()
+            .filter(|(key, _)| {
+                read.as_ref()
+                    .is_none_or(|agents| !agents.contains_key(*key))
+            })
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in gone {
+            if let Some(agent) = running.remove(&key) {
+                agent.keep.store(false, Ordering::Relaxed);
+                stopping.push(agent.thread);
             }
         }
+        let now = std::time::Instant::now();
+        for (key, flags) in agents {
+            let spell = spells.entry(key.clone()).or_default();
+            if let Some(agent) = running.get_mut(key) {
+                if !agent.thread.is_finished() {
+                    if look || agent.owed() {
+                        agent.take_up(flags, spell);
+                    }
+                    continue;
+                }
+                running.remove(key);
+                spell.failed(link_scheduler_tool::now());
+            }
+            if retries.get(key).is_some_and(|retry| now < retry.at) {
+                continue;
+            }
+            // Counted from its start, so one that stops at once
+            // waits as one that didn't start does.
+            let retry = Retry::after(retries.get(key), now);
+            // One that can't run is said, and the rest run.
+            match start(flags, zone) {
+                Ok(agent) => {
+                    spell.started(link_scheduler_tool::now());
+                    running.insert(key.clone(), agent);
+                }
+                Err(err) => {
+                    spell.failed(link_scheduler_tool::now());
+                    link_scheduler_tool::warn_why(
+                        sentence!("An agent's scheduler isn't run."),
+                        &err,
+                    );
+                }
+            }
+            retries.insert(key.clone(), retry);
+        }
         stopping.retain(|thread| !thread.is_finished());
-        running.retain(|_, agent| !agent.thread.is_finished());
-        let none = read.as_ref().is_some_and(Vec::is_empty);
+        say(file, read.iter().flatten(), &spells, &mut said);
+        let none = read.as_ref().is_some_and(BTreeMap::is_empty);
         if none && running.is_empty() && stopping.is_empty() {
             return Ok(());
         }
         std::thread::sleep(link_scheduler_tool::limits().look_every());
+    }
+}
+
+/// Says beside the list `file` how each of `agents` runs, as `spells` has
+/// it, where that isn't what was `said` last: whoever listed them tells
+/// their owners. One it can't say is tried at the next look.
+fn say<'a>(
+    file: &std::path::Path,
+    agents: impl Iterator<Item = (&'a Vec<String>, &'a Flags)>,
+    spells: &std::collections::BTreeMap<Vec<String>, Spell>,
+    said: &mut Option<Health>,
+) {
+    let now = link_scheduler_tool::now();
+    let health = Health {
+        agents: agents
+            .filter_map(|(key, flags)| {
+                Some(AgentHealth {
+                    state: flags.state.clone()?,
+                    runs: spells.get(key)?.runs(now)?,
+                })
+            })
+            .collect(),
+    };
+    // The list's folder gone (its home deleted): nothing made again.
+    if said.as_ref() == Some(&health) || !file.parent().is_some_and(std::path::Path::is_dir) {
+        return;
+    }
+    let wrote = link_files::saved::print_json(&health)
+        .and_then(|bytes| Ok(link_files::write_private(&health::beside(file), &bytes)?));
+    match wrote {
+        Ok(()) => *said = Some(health),
+        Err(err) => link_scheduler_tool::warn_why(
+            sentence!("How its agents' schedules run isn't said."),
+            &err,
+        ),
     }
 }
 
@@ -548,8 +776,10 @@ fn try_main(_out: &mut Out) -> anyhow::Result<Done> {
         }) => {
             let args = args(&flags)?;
             set_zone(&args.zone)?;
+            runs_with_store(&args)?;
             let driver = driver(&args)?;
             let store = store(&args)?;
+            let _runner = store.runner()?;
             project(&args, &store)?;
             match driver.resident() {
                 // For good, while what started it is there.
@@ -560,6 +790,18 @@ fn try_main(_out: &mut Out) -> anyhow::Result<Done> {
         Command::CronInstall(cli::CronInstallArgs { label, flags }) => cron_install(label, flags),
         Command::CronUninstall(cli::CronUninstallArgs { label }) => {
             Calendar::of_machine().remove(&label)
+        }
+        Command::SchedulerToolDelete(cli::SchedulerToolDeleteArgs { r#as, chat, state }) => {
+            let folder = machines()?;
+            let approvals =
+                Approvals::of(|name| (name == STORE_VAR).then(|| folder.clone()), &r#as)?;
+            let store = Store::new(&state)?.with_approvals(approvals);
+            use std::io::Write;
+            let mut out = link_format::streams::protocol();
+            for id in link_scheduler_tool::chats::unshare(&store, &chat)? {
+                writeln!(out, "{id}")?;
+            }
+            Ok(())
         }
         // Nothing to install: this program is the scheduler.
         Command::SchedulerToolInstall(_) => Ok(()),

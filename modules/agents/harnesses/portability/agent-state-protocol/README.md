@@ -15,4 +15,5 @@
 - [`forms.rs`](src/forms.rs): each kind of state in its portable form
 - [`lib.rs`](src/lib.rs): the agent-state capability, under `_meta`
 - [`methods.rs`](src/methods.rs): `_asp/state/describe`, `export` and `import`
+- [`parts.rs`](src/parts.rs): an export in pages and an import in parts
 - [`steering.rs`](src/steering.rs): what a prompt sent while a turn runs does

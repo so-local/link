@@ -10,12 +10,14 @@ repository = "so-local/link-releases"
 tag = "v<version>"
 # A release's folder: one asked for by version, or the latest.
 folders = ["download/v<version>", "latest/download"]
-# The release's own files: the sums of every file, their signature, the
-# version it says it is and its advisories.
-files = ["SHA256SUMS", "SHA256SUMS.sig", "VERSION", "ADVISORIES.toml"]
+# The release's own files: the sums of every file, their two signatures,
+# the version it says it is and its advisories.
+files = ["SHA256SUMS", "SHA256SUMS.sig", "SHA256SUMS.ml-dsa.sig", "VERSION", "ADVISORIES.toml"]
 # The signature over SHA256SUMS: OpenSSH's, by an Ed25519 key, in this
 # namespace.
 namespace = "link-release"
+# What the second signature covers, ML-DSA-65 and base64 on one line.
+post_quantum = "link-release\u0000<SHA256SUMS>"
 # Each line of SHA256SUMS: a lowercase SHA-256, two spaces, a name.
 sums = "<sha256>  <name>"
 # Each program's archive, for each target.

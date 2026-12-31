@@ -127,7 +127,7 @@ printf '\"}}'",
     assert_eq!(read("environ"), "", "the child's environment");
     assert_eq!(read("args"), "text show pdf\n");
     assert_eq!(read("document"), "%PDF-1.4 the document");
-    // Its descriptors: stdin and stdout pipes, stderr nothing, and the
+    // Its descriptors: stdin and stdout pipes, stderr a pipe Link reads, and the
     // shell's own of its script; none of this process's.
     let fds: Vec<&str> = fds.split('|').filter(|l| l.contains(" -> ")).collect();
     assert!(fds.len() >= 3, "{fds:?}");
@@ -136,7 +136,7 @@ printf '\"}}'",
         let fd: u32 = fd.rsplit(' ').next().unwrap().parse().unwrap();
         match fd {
             0 | 1 => assert!(to.starts_with("pipe:"), "{line}"),
-            2 => assert_eq!(to, "/dev/null", "{line}"),
+            2 => assert!(to.starts_with("pipe:"), "{line}"),
             _ => assert_eq!(Path::new(to), probe, "{fds:?}"),
         }
     }

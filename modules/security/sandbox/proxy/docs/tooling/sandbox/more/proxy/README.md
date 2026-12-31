@@ -5,7 +5,8 @@
 The package `link-sandbox-proxy` is the sandbox's one way out, a
 filtering proxy that Local Link runs outside the sandbox, with a table of
 routes that names none of them. Every sandboxed agent with `[internet]`
-runs behind the proxy unless it has `[network] mode = "host"`. Any
+runs behind the proxy unless it has `[network] mode = "host"`, which
+has its proxy [beside it](#on-the-network-as-it-is) instead. Any
 sandbox can have the proxy instead of the network with
 `lnk sandbox run --internet.hosts` (or a specification's `[internet]`), and
 everything below applies to it except a SOCKS upstream.
@@ -21,19 +22,37 @@ through the SOCKS proxy its route names.
 
 ### SOCKS Upstream on a Unix Socket
 
-A SOCKS upstream on a Unix socket must be a socket owned and served by this user or root. Symlinks and
-other file types are refused. Linux pins its opened inode across the
-connection; every supported OS checks the connected peer's UID, so a
-path swapped to another user's server is refused before the SOCKS
-greeting is sent.
+An upstream on a Unix socket, SOCKS or HTTP, must be a socket owned by
+this user or root. Symlinks and other file types are refused. Linux pins
+its opened inode across the connection; every supported OS checks the
+connected peer's UID, so a path swapped to another user's server is
+refused before the first byte is sent.
+
+### Who May Serve the Socket
+
+A socket this user owns, not
+root, may be served by anyone: only this user, or root giving it the
+socket, could have made it this user's, so its server is the one they
+chose, as a packed box's unit service serves each slot's way out. A
+root-owned socket must be served by this user or root.
 
 ### HTTP Proxy Upstream
 
 An upstream that's an HTTP proxy on this machine's loopback
-(`http://127.0.0.1:<port>`) is handed each internet host's name,
+(`http://127.0.0.1:<port>`), or on a Unix socket of this machine
+(`http://<a socket's absolute path>`, owned and served by this user or
+root, as a SOCKS one's must be), is handed each internet host's name,
 unresolved, as `CONNECT <name>:<port>`: it resolves the name, and must
 refuse what this proxy would (this machine, its network, a metadata
 service), since nothing here checks the address it reaches.
+
+#### What a Socket's Upstream Is For
+
+The
+socket's is for an exit of one sandbox's own, such as one that meters
+what it sends before it goes on to a filtering proxy. The bridges' own
+calls for a route (a secret's service, a model's provider) leave the
+same way.
 
 #### What's still checked here
 
@@ -117,7 +136,7 @@ can't pause an agent or use up its calls.
 
 An agent's sockets are in `<runtime>/lnk/agent/network/<agent id>/<harness>`
 (700), in Link's settings folder, which the sandbox opens alone to the
-harness. A run's, from [`lnk sandbox run`](../../../../../../docs/tooling/sandbox/guide.md#sandbox-guide), are in a temporary folder with a
+harness. A run's, from [`lnk sandbox run`](../../../../../../docs/tooling/sandbox/README.md#sandbox), are in a temporary folder with a
 random name, made by the run (700): no other user can make it first.
 
 ### Reverse Relay
@@ -125,6 +144,15 @@ random name, made by the run (700): no other user can make it first.
 Link reaches the harness for its health checks through it: Link listens
 on the harness's ports on the box's loopback and passes connections in
 through a second socket, as does a login's callback.
+
+### When a Relayed Connection Ends
+
+Each relay carries a connection's bytes both ways until both sides are
+done. A side that hangs up ends the connection too, even while the
+other still writes to it, such as a harness answering a client's close
+after the client let its socket go. The relay reports that end as the
+connection's end, never as a failure, and reports every other error
+with what failed.
 
 ### Never through a link
 
@@ -206,7 +234,8 @@ by a group only they're in.
 (blank or not) starts only when `<folder>` is of group `<gid>`, mode
 `2770`: theirs, closed to everyone else, and set-group-ID, so what's
 made in it takes its group. It makes `out.sock` and `local.sock` there
-`0660`, of that group.
+`0660`, of that group. Whatever a program left at either name, a folder
+included, is removed first.
 
 ### `in.sock`
 
@@ -236,13 +265,13 @@ but the socket folder.
 An agent with no sandbox, started with [`lnk agent start --no-sandbox`](../../../../../../../../agents/agent/docs/agents/README.md#start-your-agent), keeps its
 proxy. Its tools other than `run` and `file`, [which need a sandbox](../../../../../../../../agents/agent/docs/agents/tools/use/security.md#run-and-file),
 its memory, its scheduler, its model's key and its sealed secrets added
-outside, the wire's log, its counted usage, [`lnk sandbox stop`](../../../../../../docs/tooling/sandbox/guide.md#stop-a-sandbox) and
+outside, the wire's log, its counted usage, [`lnk sandbox stop`](../../../../../../docs/tooling/sandbox/README.md#stop-a-sandbox) and
 pausing don't depend on the wall, so they stay; only the wall goes.
 
 ### Unwalled
 
 `lnk sandbox wrap` given `unwalled` (no wall, its proxy beside it) runs
-the harness as it is under `lnk sandbox proxy --listen <port>`, on this
+the harness under `lnk sandbox proxy --listen <port>`, on this
 machine's loopback at the agent's own port (the last of its block, as on
 a Mac), its routes behind its URL secret. The harness is pointed at it
 (`HTTPS_PROXY`), and the proxy filters and logs what it's sent as the
@@ -264,6 +293,23 @@ its proxy, so with none, a route would hold nothing back. `lnk agent
 start` says so. `lnk agent harness run` with no sandbox runs its command
 beside a proxy of its own on a free port it holds and hands it open, as
 on a Mac.
+
+## On the Network as It Is
+
+A sandboxed agent with `[network] mode = "host"` keeps its proxy too,
+beside its sandbox rather than behind it. Link wraps the harness in its
+sandbox on the network as it is, then runs that sandbox under an
+[unwalled](#unwalled) proxy at the agent's own port of this machine's
+loopback, which the sandbox may reach (on macOS, a port its rules name).
+The harness is pointed at no proxy, so its own traffic goes out
+unfiltered and unlogged, while its tools, its memory, its model's key,
+its sealed secrets, the wire's log and `lnk sandbox stop` stay on the
+proxy beside it.
+
+### Route Keeps the Agent Behind Its Proxy
+
+A route keeps a sandboxed agent with `[network] mode = "host"` behind
+its proxy instead of beside it.
 
 ## Through a SOCKS proxy on a socket
 
@@ -315,7 +361,7 @@ choices are in [Decisions](decisions.md).
 
 ### Pages
 
-- [Where a Sandbox May Connect](connect.md): What the filtering proxy refuses, and how it reaches the hosts, endpoints and ports a sandbox may
+- [Allowed Connections](connect.md): What the filtering proxy refuses, and how it reaches the hosts, endpoints and ports a sandbox may
 - [Proxy Protocol](wire.md): What the filtering proxy logs of every call, and how its wire is stopped or paused
 
 ### More

@@ -10,6 +10,7 @@ use link_sandbox_client::Programs;
 use link_sandbox_client::Wrapped;
 use link_secretive::Duplicate;
 
+use super::scratch::Scratch;
 use super::*;
 
 pub(crate) fn learn_command(
@@ -24,7 +25,7 @@ pub(crate) fn learn_command(
 ) -> Result<Done, Report> {
     let opening = link_sandbox::opening::Opening::of(spec, fields, upstream, yes);
     flagless(&command)?;
-    let name = format!("learn-{}", std::process::id());
+    let name = started(&format!("learn-{}", std::process::id()))?;
     let opened = opening.opened(&name)?;
     home_itself(
         &opened,
@@ -45,16 +46,25 @@ pub(crate) fn learn(out: &mut Out, opened: &Opened, command: &[String]) -> Resul
     let mut policy = opened.sandbox.duplicate();
     let listed = policy.commands.clone().listed();
     policy.set_programs(Programs::Any);
+    let scratch = Scratch::of(&policy).within("making its folder for temporary files")?;
+    let (policy, scratch) = match scratch {
+        Some((policy, scratch)) => (policy, Some(scratch)),
+        None => (policy, None),
+    };
     let Wrapped { argv, env } = link_sandbox::wrap_learning(&policy, command)?;
     // Only what it keeps: none of this process's secrets.
-    let env: Vec<(String, String)> = link_secretive::process::variables(|key| KEPT.contains(&key))
+    let env: Vec<(String, String)> = kept(&policy)
         .chain(env)
+        .chain(scratch.iter().flat_map(Scratch::env))
+        .chain(run::told(&argv[0]))
         .collect();
+    let from = run::elsewhere(&policy, &opened.named, command)?;
     // The program writes to this terminal itself.
     let _hand = out.hand_over();
-    let ran = backend.learn(&argv, &env);
+    let ran = backend.learn(&argv, &env, from);
     clean_up(&policy);
     let (status, text) = ran?;
+    run::part_failed(status, command)?;
     print_learned(out, opened, listed.as_deref(), &text)?;
     Ok(exit_code(status))
 }
@@ -70,7 +80,7 @@ pub(crate) fn print_learned(
 ) -> Result<(), Report> {
     let path = link_files::absolute_path(&std::env::var_os("PATH").unwrap_or_default());
     let mut not_listed: Vec<PathBuf> = vec![
-        std::env::current_exe()
+        link_secretive::process::program()
             .and_then(|exe| exe.canonicalize())
             .within("finding this program")?,
     ];
@@ -115,7 +125,7 @@ pub(crate) fn print_learned(
             )
         )));
         out.block(Text(prose!(
-            "A script there runs through its interpreter instead: node ./x, not ./x."
+            "A script there runs where its interpreter may: node ./x, or on Linux ./x too."
         )));
     }
     Ok(())

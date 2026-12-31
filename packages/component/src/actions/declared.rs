@@ -28,6 +28,8 @@ pub(crate) struct Said {
     /// name (`policy.policy`): a package owns no command, so a module
     /// binding its kind shows it, as the generated parser does.
     pub package_kinds: BTreeMap<String, String>,
+    /// Every kind this module declares, including kinds no action binds.
+    pub own_kinds: Vec<String>,
 }
 
 impl Said {
@@ -66,6 +68,7 @@ impl Said {
             id,
             contracts: Some(contracts),
             package_kinds,
+            own_kinds: kinds_in(directory, &namespace)?.into_values().collect(),
         })
     }
 }
@@ -91,6 +94,10 @@ fn package_kinds_in(directory: &std::path::Path) -> anyhow::Result<BTreeMap<Stri
             return Ok(BTreeMap::new());
         }
     }
+    kinds_in(directory, &id)
+}
+
+fn kinds_in(directory: &std::path::Path, id: &str) -> anyhow::Result<BTreeMap<String, String>> {
     let types = directory.join("types.toml");
     if !types.is_file() {
         return Ok(BTreeMap::new());
@@ -221,7 +228,7 @@ pub(crate) fn view(text: &str, said: &Said) -> anyhow::Result<super::Actions> {
         }
         out.insert(namespace.clone(), group.into());
     }
-    let mut kinds = Vec::new();
+    let mut kinds = said.own_kinds.clone();
     // A group is of the commands a person types: an action off the command
     // line makes none.
     let typed = |action: &Written| {
@@ -370,13 +377,15 @@ pub(crate) fn view(text: &str, said: &Said) -> anyhow::Result<super::Actions> {
     shown.dedup();
     for kind in &shown {
         let words = link_actions::spec_show(&namespace, kind);
+        let docs = link_actions::core().spec_docs.replace("{kind}", kind);
         // A second kind's word is a group of its own where no resource
-        // of the module is (`iam policy`), as the parser has it.
+        // of the module is (`example policy`), as the parser has it.
         if words.len() > 2 {
             let above = format!("{namespace} {}", words[0]);
             if !out.contains_key(&above) {
                 let mut group = Table::new();
                 group.insert("help".into(), format!("The {kind} spec").into());
+                group.insert("docs".into(), docs.clone().into());
                 group.insert("role".into(), "secondary".into());
                 out.insert(above, group.into());
             }
@@ -388,7 +397,6 @@ pub(crate) fn view(text: &str, said: &Said) -> anyhow::Result<super::Actions> {
             "help".into(),
             format!("The {kind} spec's own commands").into(),
         );
-        let docs = link_actions::core().spec_docs.replace("{kind}", kind);
         spec.insert("docs".into(), docs.clone().into());
         spec.insert("role".into(), "secondary".into());
         out.insert(group, spec.into());
@@ -649,6 +657,31 @@ fn runtime_spec(kind: &str) -> Table {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_unbound_declared_kind_still_has_its_spec_commands() {
+        let folder = link_test_kit::TempDir::new("unbound-kind");
+        std::fs::write(
+            folder.join("module.toml"),
+            "schema=1\n[module]\nid='demo'\nkind='module'\nowner='demo'\n",
+        )
+        .unwrap();
+        std::fs::write(folder.join("types.toml"), "schema=1\n[aliases]\ntype='object'\nx-link-spec={kind='aliases'}\nadditionalProperties=false\n").unwrap();
+        let text = "schema=1\n[actions.'demo.demo.show']\ndescription='Show the module'\n";
+        std::fs::write(folder.join("actions.toml"), text).unwrap();
+        let file = link_actions::read_actions(text).unwrap();
+        let said = super::Said::read(&folder, &file, None).unwrap();
+        let commands = super::view(text, &said).unwrap();
+        assert!(commands.contains_key("demo aliases"));
+        assert_eq!(
+            commands["demo aliases"].docs,
+            commands["demo aliases spec show"].docs
+        );
+        assert_eq!(
+            commands["demo aliases spec show"].spec.as_deref(),
+            Some("aliases")
+        );
+    }
+
     /// A package's spec kind is found by its shape's name, and a module
     /// declaring actions owns its kinds' commands itself.
     #[test]
@@ -665,12 +698,12 @@ mod tests {
         let kind = "schema = 1\n[policy]\ntype = \"object\"\nx-link-spec = { kind = \"policy\" }\n";
         write("policy", "module.toml", &module("policy"));
         write("policy", "types.toml", kind);
-        write("iam", "module.toml", &module("iam"));
-        write("iam", "types.toml", kind);
+        write("example", "module.toml", &module("example"));
+        write("example", "types.toml", kind);
         write(
-            "iam",
+            "example",
             "actions.toml",
-            "schema = 1\n[actions.\"iam.role.show\"]\ndescription = \"Show\"\n",
+            "schema = 1\n[actions.\"example.role.show\"]\ndescription = \"Show\"\n",
         );
         let found = super::package_kinds_in(&dir.path().join("policy")).unwrap();
         assert_eq!(
@@ -678,7 +711,7 @@ mod tests {
             Some("policy")
         );
         assert!(
-            super::package_kinds_in(&dir.path().join("iam"))
+            super::package_kinds_in(&dir.path().join("example"))
                 .unwrap()
                 .is_empty()
         );

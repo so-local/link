@@ -27,6 +27,13 @@ a version it had before.
 The agent's scheduled jobs, each in `jobs` by its place and ID, and the
 day's count and the waiting jobs' mark in `job_days`, a row an agent.
 
+### Agents
+
+Each row names its agent by ID alone, so what an agent kept before its
+person signed in stays its own after. The file says the shape of its
+tables as its `user_version`, and one of another shape is refused, neither
+read nor changed.
+
 ## One writer at a time
 
 SQLite serializes writers across processes. Compound changes use
@@ -38,7 +45,22 @@ remain atomic database operations.
 ### A reader
 
 A reader only reads: it opens the file read-only, and a file that isn't
-there, or doesn't hold the tables yet, holds nothing.
+there, or doesn't hold the tables yet, holds nothing. After a crash in
+the middle of a write, the first reader opens the file once for
+writing, so SQLite undoes that write, then reads as any other.
+
+### A removal
+
+What a removal deletes is written over in the file with zeros
+(`secure_delete`), so a removed conversation's words aren't in the
+file, nor in an archive or a backup made of it after.
+
+#### Removed before
+
+A file made before Link wrote over what it removes may still hold words
+removed then, in space SQLite hasn't used again. An archive or a backup
+of that file carries them too. Deleting the agent with `--delete-files`
+removes its file.
 
 ## Its tests
 

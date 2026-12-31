@@ -76,16 +76,13 @@ async fn acp(
     }
     let open = server.harness.answering();
     upgrade
-        .max_message_size(BODY_MAX)
+        .max_message_size(link_connection_contract::constants::ACP_MESSAGE_MOST)
+        .max_frame_size(link_connection_contract::constants::ACP_MESSAGE_MOST)
         .on_upgrade(move |socket| async move {
             crate::acp::serve(server, agent, socket).await;
             drop(open);
         })
 }
-
-/// The most a message holds: its images and documents, in base64, a
-/// third larger than they are.
-pub const BODY_MAX: usize = 48 << 20;
 
 /// The most text a message holds, in bytes.
 pub const TEXT_MAX: usize = 2 << 20;

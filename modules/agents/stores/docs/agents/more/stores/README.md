@@ -34,7 +34,8 @@ agent's folder, which moves with the agent's files.
 
 [`lnk-bucket-store`](../../../../bucket-store/docs/agents/more/stores/bucket.md) keeps every collection as objects in the agent's
 bucket, the first encrypted one [`lnk storage`](../../../../../../storage/storage/docs/services/storage/README.md#storage) connected for it, safe on
-one machine at a time.
+one machine at a time. [Bucket Store Decisions](../../../../bucket-store/docs/agents/more/stores/decisions.md)
+say why the driver copies a long conversation's older events into blocks.
 
 ## Choose Where Collections Are Kept
 

@@ -38,6 +38,10 @@ pub(super) fn job(made: &Made, arguments: &Value, at: u64) -> anyhow::Result<Job
         .filter(|after| *after > 0)
         .with_context(|| format!("'{}' is how many seconds from now, at least 1", names.after))?;
     Ok(Job {
+        number: made.number,
+        owners: false,
+        made: None,
+        firing: None,
         occurrence: None,
         portable: None,
         id: compaction::job(&thread),
@@ -47,6 +51,8 @@ pub(super) fn job(made: &Made, arguments: &Value, at: u64) -> anyhow::Result<Job
         due: at.saturating_add(after),
         cron: None,
         zone: None,
+        untimed: false,
+        origin: None,
         hops: 0,
         created: at,
         tries: 0,
@@ -57,6 +63,8 @@ pub(super) fn job(made: &Made, arguments: &Value, at: u64) -> anyhow::Result<Job
         after: Vec::new(),
         description: None,
         outcome: None,
+        failed: None,
+        delayed: None,
         standing: made.standing()?,
         thread,
     })
@@ -71,6 +79,7 @@ mod tests {
             &json!({"link.local/thread": thread}),
             link_connection_contract::access::Standing::Owner,
         )
+        .unwrap()
     }
 
     /// A conversation's compaction is due so long after the call, one

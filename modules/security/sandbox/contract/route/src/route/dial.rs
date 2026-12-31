@@ -47,23 +47,10 @@ pub async fn dial_out(
     upstream: &'static Upstream,
 ) -> anyhow::Result<Dialed> {
     let allowed = |ip: IpAddr| !crate::net::forbidden(ip) && !crate::net::this_machine(ip);
-    if let Upstream::Http(proxy) = upstream
-        && host.parse::<IpAddr>().is_err()
+    if host.parse::<IpAddr>().is_err()
+        && let Some(dialed) = through_http(upstream, host, port).await
     {
-        let connecting = async {
-            let stream = connect_tcp(*proxy).await.context(UPSTREAM_GONE)?;
-            http_connect(stream, host, port).await
-        };
-        return tokio::time::timeout(CONNECT_TIMEOUT, connecting)
-            .await
-            .unwrap_or_else(|_| {
-                Err(anyhow::anyhow!(
-                    "{host} didn't answer within {} seconds",
-                    CONNECT_TIMEOUT.as_secs()
-                ))
-            })
-            .map(Dialed::Tcp)
-            .with_context(|| format!("connecting to {host}"));
+        return dialed;
     }
     let addrs = resolve(host, port).await?;
     let allowed: Vec<(SocketAddr, &'static Upstream)> = addrs
@@ -85,6 +72,43 @@ pub async fn dial_out(
             Err(err.context(format!("connecting to {host}")))
         }
     }
+}
+
+/// `host` by name through `upstream` when it's an HTTP proxy, on
+/// loopback or a socket, which resolves and refuses names itself: none
+/// for any other upstream, which is given addresses resolved here.
+pub async fn through_http(
+    upstream: &Upstream,
+    host: &str,
+    port: u16,
+) -> Option<anyhow::Result<Dialed>> {
+    let connecting = async {
+        Ok(match upstream {
+            Upstream::Http(proxy) => {
+                let stream = connect_tcp(*proxy).await.context(UPSTREAM_GONE)?;
+                Dialed::Tcp(http_connect(stream, host, port).await?)
+            }
+            Upstream::HttpUnix(path) => {
+                let stream = trusted_unix(path).await.context(UPSTREAM_GONE)?;
+                Dialed::Unix(http_connect(stream, host, port).await?)
+            }
+            _ => unreachable!("only an HTTP upstream is dialed by name"),
+        })
+    };
+    if !upstream.resolves_names() {
+        return None;
+    }
+    Some(
+        tokio::time::timeout(CONNECT_TIMEOUT, connecting)
+            .await
+            .unwrap_or_else(|_| {
+                Err(anyhow::anyhow!(
+                    "{host} didn't answer within {} seconds",
+                    CONNECT_TIMEOUT.as_secs()
+                ))
+            })
+            .with_context(|| format!("connecting to {host}")),
+    )
 }
 
 /// How long an address has to answer before the next is tried as well.
@@ -133,11 +157,15 @@ pub async fn connect_any(
                     }
                     Upstream::Http(proxy) => {
                         let stream = connect_tcp(proxy).await.context(UPSTREAM_GONE)?;
-                        let ip = match addr.ip() {
-                            IpAddr::V4(ip) => ip.to_string(),
-                            IpAddr::V6(ip) => format!("[{ip}]"),
-                        };
-                        Ok(Dialed::Tcp(http_connect(stream, &ip, addr.port()).await?))
+                        Ok(Dialed::Tcp(
+                            http_connect(stream, &bracketed(addr.ip()), addr.port()).await?,
+                        ))
+                    }
+                    Upstream::HttpUnix(path) => {
+                        let stream = trusted_unix(path).await.context(UPSTREAM_GONE)?;
+                        Ok(Dialed::Unix(
+                            http_connect(stream, &bracketed(addr.ip()), addr.port()).await?,
+                        ))
                     }
                 }
             };
@@ -205,8 +233,17 @@ async fn trusted_unix(path: &std::path::Path) -> anyhow::Result<UnixStream> {
         ))),
         _ => e.into(),
     })?;
+    // A socket this user owns, never root's, was made by this user or
+    // given to it by root, who alone gives a file to another user: its
+    // server is whom the giver chose (a service on a packed box that
+    // hands each slot a socket for its way out). Any other is served by this user or
+    // root.
+    let given = {
+        use std::os::unix::fs::MetadataExt;
+        me != 0 && std::fs::metadata(&socket.at)?.uid() == me
+    };
     let stream = UnixStream::connect(&socket.at).await?;
-    if !trusted(stream.peer_cred()?.uid()) {
+    if !given && !trusted(stream.peer_cred()?.uid()) {
         return Err(UntrustedUpstream(format!(
             "{} isn't served by this user or root",
             path.display()
@@ -307,17 +344,37 @@ impl tokio::io::AsyncWrite for Dialed {
     }
 }
 
+/// `ip` as a `CONNECT` names it: an IPv6 address in brackets.
+fn bracketed(ip: IpAddr) -> String {
+    match ip {
+        IpAddr::V4(ip) => ip.to_string(),
+        IpAddr::V6(ip) => format!("[{ip}]"),
+    }
+}
+
 /// Why an HTTP upstream can't be connected to.
 pub const UPSTREAM_GONE: &str = "the HTTP upstream isn't there";
+
+/// An HTTP upstream's 429: it reaches the host, and its caller has used
+/// its share for now, which its status line says.
+#[derive(Debug)]
+pub struct TooMany(String);
+
+impl std::fmt::Display for TooMany {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for TooMany {}
 
 /// `CONNECT <host>:<port>` on `stream`, an HTTP upstream's: the stream once
 /// it answers 200, its head read a byte at a time so nothing of the
 /// tunnel's is taken with it; else why not.
-pub async fn http_connect(
-    mut stream: TcpStream,
-    host: &str,
-    port: u16,
-) -> anyhow::Result<TcpStream> {
+pub async fn http_connect<S>(mut stream: S, host: &str, port: u16) -> anyhow::Result<S>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
     ensure!(
         !host.is_empty()
             && host
@@ -341,11 +398,17 @@ pub async fn http_connect(
     }
     let status = String::from_utf8_lossy(&head);
     let status = status.lines().next().unwrap_or_default();
-    ensure!(
-        AnswerHead::parse(&head).is_ok_and(|answer| answer.code == 200),
-        "the upstream refused {authority}: {}",
-        link_format::clean(status)
-    );
+    let code = AnswerHead::parse(&head).map(|answer| answer.code);
+    let refused = || {
+        format!(
+            "the upstream refused {authority}: {}",
+            link_format::clean(status)
+        )
+    };
+    if code == Ok(429) {
+        return Err(TooMany(refused()).into());
+    }
+    ensure!(code == Ok(200), "{}", refused());
     Ok(stream)
 }
 
@@ -394,6 +457,8 @@ where
 mod unix_upstream_tests {
     use super::*;
 
+    /// An upstream socket is this user's or root's, never through a
+    /// link or of another kind.
     #[tokio::test]
     async fn local_upstreams_require_a_trusted_socket_and_peer() {
         let dir = link_test_kit::TempDir::new("upstream-owner");
@@ -408,5 +473,97 @@ mod unix_upstream_tests {
         let regular = dir.join("not-a-socket");
         std::fs::write(&regular, b"upstream").unwrap();
         assert!(trusted_unix(&regular).await.is_err());
+    }
+
+    /// A socket root gave this user is trusted whoever serves it, as a
+    /// packed box's way out, served by a service on the box that hands
+    /// each slot a socket, is given to each slot's helper; a root-owned one another user serves isn't.
+    /// Each user is a thread's own, so one test holds both.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_socket_given_to_this_user_is_trusted_whoever_serves_it() {
+        use std::os::unix::fs::PermissionsExt;
+        if !link_test_kit::gate::root() {
+            return;
+        }
+        let (caller, server) = (3_291_001, 3_291_002);
+        let dir = link_test_kit::TempDir::short("upstream-given");
+        dir.set_mode(0o777).unwrap();
+        let path = dir.join("egress.sock");
+        let listener = as_user(server, {
+            let path = path.clone();
+            move || std::os::unix::net::UnixListener::bind(path).unwrap()
+        });
+        // Any user may connect: whom it trusts is what's tested.
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o666)).unwrap();
+        let dial = |owner: u32| {
+            std::os::unix::fs::chown(&path, Some(owner), None).unwrap();
+            let path = path.clone();
+            as_user(caller, move || {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                runtime
+                    .block_on(trusted_unix(&path))
+                    .map(drop)
+                    .map_err(|err| err.to_string())
+            })
+        };
+        assert_eq!(dial(caller), Ok(()));
+        let refused = dial(0).unwrap_err();
+        assert!(
+            refused.contains("isn't served by this user or root"),
+            "{refused}"
+        );
+        drop(listener);
+    }
+
+    /// `work`, run on a thread of its own as the user `uid`: the raw
+    /// `setresuid` changes that thread's user alone, where libc's
+    /// changes every thread's.
+    #[cfg(target_os = "linux")]
+    fn as_user<T: Send + 'static>(uid: u32, work: impl FnOnce() -> T + Send + 'static) -> T {
+        std::thread::spawn(move || {
+            // SAFETY: a raw syscall on this thread's own credentials.
+            let set = unsafe { libc::syscall(libc::SYS_setresuid, uid, uid, uid) };
+            assert_eq!(set, 0, "{}", std::io::Error::last_os_error());
+            work()
+        })
+        .join()
+        .unwrap()
+    }
+
+    /// An HTTP upstream on a socket is handed the name, never an address
+    /// resolved here: it resolves and refuses names itself, as a box's
+    /// filtering proxy allows hosts by name alone. A name the machine
+    /// can't resolve still reaches it.
+    #[tokio::test]
+    async fn an_http_upstream_on_a_socket_is_handed_the_name() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = link_test_kit::TempDir::new("upstream-http-unix");
+        let path = dir.join("egress.sock");
+        let listener = tokio::net::UnixListener::bind(&path).unwrap();
+        let exit = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut head = Vec::new();
+            while !head.ends_with(b"\r\n\r\n") {
+                head.push(s.read_u8().await.unwrap());
+            }
+            s.write_all(b"HTTP/1.1 200 OK\r\n\r\n").await.unwrap();
+            String::from_utf8(head).unwrap()
+        });
+        let upstream: &'static Upstream = Box::leak(Box::new(
+            Upstream::parse(&format!("http://{}", path.display())).unwrap(),
+        ));
+        let dialed = dial_out("models.example.invalid", 443, upstream)
+            .await
+            .unwrap();
+        assert!(matches!(dialed, Dialed::Unix(_)));
+        let head = exit.await.unwrap();
+        assert!(
+            head.starts_with("CONNECT models.example.invalid:443 HTTP/1.1\r\n"),
+            "{head}"
+        );
     }
 }

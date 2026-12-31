@@ -67,11 +67,10 @@ fn lnk_sqlite_store() -> PathBuf {
 
 /// An agent bound with only the storage bridge, its machine keeping its
 /// conversations, instructions and memory elsewhere (here SQLite, behind
-/// the bridge): its conversation is found, `remember` writes its notes
-/// there, and at a flush its index's copy is written with its memory
-/// collection. Bound again on a machine with no cache, the copy is
-/// fetched and its notes and conversation are still found. Nothing of
-/// it is a file on this machine but the cache.
+/// the bridge): its conversation is found, and at a flush its index's
+/// copy is written with its memory collection. Bound again on a machine
+/// with no cache, the copy is fetched and its conversation is still
+/// found. Nothing of it is a file on this machine but the cache.
 #[test]
 fn an_agent_reached_only_through_the_storage_bridge_is_whole() {
     use link_store_contract::store::Store as _;
@@ -107,10 +106,10 @@ fn an_agent_reached_only_through_the_storage_bridge_is_whole() {
             key: link_store_contract::testing::TEST_KEY.to_string().into(),
             files: None,
             storage: Some(link_store_contract::storage::StorageAt {
+                chats: Vec::new(),
                 places,
                 socket: Some(store.socket.clone()),
             }),
-            notes: Some(4096),
         }),
         team: None,
     })
@@ -122,18 +121,6 @@ fn an_agent_reached_only_through_the_storage_bridge_is_whole() {
         found(&search(&mut session, "Biscuit")),
         ["chats/telegram-42/conversation.md"]
     );
-    let call = json!({"jsonrpc": "2.0", "id": 2, "method": "tools/call",
-        "params": {"name": "remember", "arguments": {"note": "Maya is my sister."},
-            "_meta": {"link.local/thread": "telegram:42", "link.local/standing": "owner"}}});
-    writeln!(session.get_mut(), "{call}").unwrap();
-    let mut answer = String::new();
-    session.read_line(&mut answer).unwrap();
-    assert!(answer.contains("added"), "{answer}");
-    let (notes, _) = store
-        .file_read(&whose, "memory/notes.md")
-        .unwrap()
-        .expect("its notes, through the bridge");
-    assert!(String::from_utf8_lossy(&notes).contains("Maya is my sister."));
     let flush = serde_json::to_value(Control::Flush {
         owner: "me@box".into(),
         agent: AGENT.into(),
@@ -181,10 +168,10 @@ fn a_binding_naming_another_bridge_is_refused() {
             key: link_store_contract::testing::TEST_KEY.to_string().into(),
             files: None,
             storage: Some(link_store_contract::storage::StorageAt {
+                chats: Vec::new(),
                 places: Default::default(),
                 socket: Some(dir.join("theirs.sock")),
             }),
-            notes: None,
         }),
         team: None,
     })

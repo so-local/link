@@ -1,0 +1,10 @@
+# How a question ended, written once by whoever ended it.
+schema = 1
+kind = "question ended"
+current = 1
+command = "lnk agent"
+
+[[files]]
+location = "lnk.approvals"
+path = "*/open/*.end.json"
+encoding = "json"

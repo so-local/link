@@ -13,9 +13,9 @@ use link_actions::{Catalog, Module, Surface};
 use serde_json::Value;
 
 use super::{
-    folder,
+    Acronyms, folder,
     page::{Page, Section},
-    relative, title,
+    relative, titled,
 };
 use crate::{Files, config::SETTINGS};
 
@@ -98,7 +98,12 @@ fn documentation(module: &Module) -> anyhow::Result<Option<link_component::Docum
 
 /// The module's functions page, where it has calls of its own and a
 /// section to hold it.
-pub(super) fn generate(catalog: &Catalog, module: &Module, root: &Path) -> anyhow::Result<Files> {
+pub(super) fn generate(
+    catalog: &Catalog,
+    module: &Module,
+    root: &Path,
+    acronyms: &Acronyms,
+) -> anyhow::Result<Files> {
     let mut files = Files::new();
     let Some(place) = place(module, root)? else {
         return Ok(files);
@@ -117,7 +122,7 @@ pub(super) fn generate(catalog: &Catalog, module: &Module, root: &Path) -> anyho
         .collect::<anyhow::Result<_>>()?;
     let answers = relative(&place.page, Path::new(&SETTINGS.reference.mcp_answers));
     Page {
-        title: format!("{} Functions", title(id)),
+        title: format!("{} Functions", titled(id, acronyms)),
         opening: format!(
             "Every function the `{id}` module's program offers a model once an agent's harness \
              adds the tool, each with its name, description, and input schema as the model \

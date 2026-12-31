@@ -1,8 +1,10 @@
 //! One agent served over stdio as its machine's bridges reach it
 //! (`lnk-memory-tool bridge`): bound as a shared engine binds a session,
 //! but in a process of its own, run as that agent's own user, so no other
-//! agent's memory is ever in it. Its `memory/` is listed at its start and
-//! once a minute. Its index is a cache of the copy beside its Home,
+//! agent's memory is ever in it. It answers what it offers at once, and its
+//! first call waits until it's open and what changed while it wasn't
+//! served is indexed. Its `memory/` is listed at its start and once a
+//! minute. Its index is a cache of the copy beside its Home,
 //! fetched at its start and written back once a minute while it changes
 //! and when its input closes; or, once, made current and written
 //! back with nothing served ([`One::once`]).
@@ -35,31 +37,45 @@ pub fn serve_one(one: One, input: impl BufRead, output: impl Write) -> Result<()
         once,
     } = one;
     let owner = bound.owner.clone();
-    let table = Arc::new(Table {
-        agents: Agents(Default::default()),
-        config: Config {
+    let table = Arc::new(Table::new(
+        Agents(Default::default()),
+        Config {
             cache: Some(cache.clone()),
             files_bridge: bound.files.clone(),
             storage_bridge: bound.storage.as_ref().and_then(|s| s.socket.clone()),
             write_every: WRITE_EVERY,
             ..Config::default()
         },
-        opened: Mutex::default(),
-        bound: Mutex::default(),
-        binding: Mutex::default(),
-        pool: crate::serve::Pool::new(),
-    });
+    ));
     link_files::create_private_dir(&cache)?;
-    let slot = table.bind(&agent, bound, team)?;
-    // Its `memory/` listed again: what was pushed while it slept.
-    slot.common().changed();
-    slot.writer.wake();
+    let binds = (table.clone(), agent.clone());
+    let bind = move || {
+        let (table, agent) = binds;
+        let slot = table.bind(&agent, bound, team)?;
+        // Its `memory/` listed again before a call is answered, so its
+        // first search finds what was pushed while it slept. A walk that
+        // takes longer goes on behind the call, whose reply says so.
+        slot.common().walked_now(|| slot.writer.wake());
+        anyhow::Ok(slot)
+    };
     let ended = match once {
-        true => Ok(()),
+        true => {
+            bind()?;
+            Ok(())
+        }
         false => {
-            ticking(&table);
-            relisting(&slot);
-            crate::serve::session(slot.as_ref(), input, output)
+            // Opened while what needs no index is answered: a large index
+            // takes seconds to fetch, and an agent's first words wait for
+            // its tools to say what they offer.
+            let (served, opening) = (table.clone(), std::thread::spawn(bind));
+            let opened = move || {
+                let slot = (opening.join())
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("opening its index panicked")))?;
+                ticking(&served);
+                relisting(&slot);
+                Ok(slot)
+            };
+            crate::serve::session_opening(&mcp::Options::default(), opened, input, output).map(drop)
         }
     };
     // Written back, current, whatever ended the session.

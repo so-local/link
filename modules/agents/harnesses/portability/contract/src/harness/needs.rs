@@ -1,5 +1,6 @@
-//! What a harness needs beyond Link's defaults ([`Needs`]): permissions,
-//! no sandbox at all, or a risk of its own, each with why.
+//! What a harness needs beyond Link's defaults ([`Needs`]): permissions
+//! or a risk of its own, each with why. Every harness runs in the
+//! sandbox: running with none is the person's own choice, never a need.
 
 use super::*;
 use anyhow::anyhow;
@@ -17,9 +18,6 @@ pub struct Needs {
     /// {"mode": "host"}}, "why": "..."}`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub needs: Vec<Need>,
-    /// Only for a harness that can't run in any sandbox: why.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub unsandboxed: Option<Why>,
     /// What running it risks that no spec names (a port of its own that
     /// asks for no credential, where every user of the machine reaches
     /// it), each by a name of the harness's own. Link asks the user as it
@@ -34,6 +32,35 @@ pub struct Needs {
     /// folder is read only to every run.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub install_runs_downloads: bool,
+    /// The shared libraries of the machine's own its programs load, which
+    /// its install can't bring: Link sees each is there before it installs
+    /// the harness, and has the machine's package manager install one
+    /// that isn't, unasked on a box and asked about on a computer.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub libraries: Vec<Library>,
+}
+
+/// A shared library a harness's programs load from a Linux machine.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Library {
+    /// Its name as the loader looks for it, `libatomic.so.1`.
+    pub name: String,
+    /// The package that holds it, by the manager that installs it
+    /// (`apt`, `dnf` or `zypper`).
+    pub packages: std::collections::BTreeMap<String, String>,
+    /// What loads it.
+    pub why: String,
+}
+
+/// Whether `word` can name a library or its package on a command line run
+/// as root: never an option, a path or more than one word.
+fn is_library_word(word: &str) -> bool {
+    !word.starts_with(['-', '.'])
+        && !word.is_empty()
+        && word
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b".+-_".contains(&b))
 }
 
 /// A risk a harness names in [`Needs::risks`], and why.
@@ -129,13 +156,6 @@ impl Need {
     }
 }
 
-/// Why a harness needs what it does.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Why {
-    pub why: String,
-}
-
 /// The longest `why` Link shows: a line, not a page.
 pub const MAX_WHY: usize = 200;
 
@@ -145,7 +165,8 @@ impl Needs {
     /// spec with a relative path, a name or a version (a need is
     /// sections, read from no folder), one that opens nothing on any OS,
     /// one with a limit of calls (`per_minute`: a need opens, and a limit
-    /// is the agent's own), a `why` (or a risk's `without`) that's empty,
+    /// is the agent's own), a library or its package whose name isn't one word, a `why` (or a
+    /// risk's `without`) that's empty,
     /// longer than [`MAX_WHY`] or holds a control character, a risk named
     /// twice, or a risk whose name [`is_risk_name`] refuses.
     ///
@@ -160,8 +181,15 @@ impl Needs {
             );
             Ok(())
         };
-        if let Some(unsandboxed) = &self.unsandboxed {
-            why(&unsandboxed.why)?;
+        for library in &self.libraries {
+            why(&library.why)?;
+            for word in std::iter::once(&library.name).chain(library.packages.values()) {
+                anyhow::ensure!(
+                    is_library_word(word),
+                    "{:?} doesn't name a library or its package",
+                    link_format::clean(word)
+                );
+            }
         }
         let mut out = Vec::new();
         for need in &self.needs {

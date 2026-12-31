@@ -18,20 +18,11 @@ pub fn check_launch(launch: &Launch, boxed: &Boxed) -> anyhow::Result<()> {
         unsandboxed.write.clear();
         &unsandboxed
     };
-    if let Some(port) = launch.served().iter().find(|p| !launch.ports.contains(p)) {
-        bail!("port {port} is to be served, but isn't one of its own");
-    }
-    if let Some(base) = boxed.port {
-        let block = base..base.saturating_add(boxed.block);
-        if let Some(port) = launch.ports.iter().find(|p| !block.contains(p)) {
-            bail!(
-                "port {port} isn't in its agent's ({}-{}): this adapter doesn't take \
-                 LNK_PORT, so it would take ports another agent, or another user's, has",
-                block.start,
-                block.end - 1
-            );
-        }
-    }
+    launch.check(
+        boxed
+            .port
+            .map(|base| base..base.saturating_add(boxed.block)),
+    )?;
     // Its teams' shared folders among them, wherever they're kept: what a
     // harness reaches of them is its grant's, never its launch's.
     let guarded: Vec<PathBuf> = [
@@ -59,14 +50,6 @@ pub fn check_launch(launch: &Launch, boxed: &Boxed) -> anyhow::Result<()> {
     // Other programs' sockets (a session's bus, Docker's), read or written.
     let sockets = resolved(link_sandbox_client::socket_folders());
     for path in launch.write.iter().chain(&launch.read) {
-        let plain = path.is_absolute()
-            && link_sandbox_client::plain_path(path)
-            && path
-                .components()
-                .all(|c| !matches!(c, std::path::Component::ParentDir));
-        if !plain {
-            bail!("{} isn't a plain absolute path", path.display());
-        }
         let real = path.canonicalize().unwrap_or_else(|_| path.clone());
         for p in [path, &real] {
             if let Some(g) = guarded
@@ -87,13 +70,6 @@ pub fn check_launch(launch: &Launch, boxed: &Boxed) -> anyhow::Result<()> {
     for path in &launch.write {
         let real = path.canonicalize().unwrap_or_else(|_| path.clone());
         for p in [path, &real] {
-            if p == Path::new("/")
-                || link_sandbox_client::SYSTEM_FOLDERS
-                    .iter()
-                    .any(|s| p.starts_with(s))
-            {
-                bail!("{}: the system's folders can't be written", p.display());
-            }
             if let Some(d) = on_path
                 .iter()
                 .find(|d| p.starts_with(d) || d.starts_with(p))
@@ -104,40 +80,6 @@ pub fn check_launch(launch: &Launch, boxed: &Boxed) -> anyhow::Result<()> {
                     d.display()
                 );
             }
-        }
-    }
-    for service in &launch.services {
-        let name = !service.is_empty()
-            && !service.starts_with('.')
-            && service
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._-@".contains(&b));
-        if !name || crate::service::is_links(service) {
-            bail!("{service:?} isn't another service's name");
-        }
-    }
-    for key in launch.env.keys() {
-        let reserved = [
-            "HOME",
-            "TMPDIR",
-            "LNK_FILES",
-            AGENT_ENV,
-            link_agent_contract::identity::AGENT_ID_ENV,
-            link_agent_contract::identity::OWNER_ENV,
-            link_agent_contract::identity::SERVICE_ENV,
-            link_harness_contract::harness::PORT_ENV,
-            link_measure_contract::client::ENV,
-            link_interactions::STORE_VAR,
-            link_files::layout::exec_variable(),
-        ]
-        .contains(&key.as_str())
-            || key.starts_with("DYLD_")
-            || key.starts_with("LD_");
-        let word = !key.is_empty()
-            && !key.starts_with(|c: char| c.is_ascii_digit())
-            && key.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
-        if reserved || !word {
-            bail!("it may not set {key:?} in the environment");
         }
     }
     Ok(())
@@ -156,8 +98,8 @@ pub(super) fn blocked_hint(boxed: &Boxed, status: &std::process::ExitStatus) -> 
     if cfg!(target_os = "macos") {
         format!(
             "; the sandbox may have stopped it: log show --last 5m --style compact \
-             --predicate 'sender==\"Sandbox\"' lists what it refused, and lnk agent harness \
-             permissions --harness {} what it may do",
+             --predicate 'sender==\"Sandbox\"' lists what it refused, and lnk agent \
+             harness-permission list --harness {} what it may do",
             boxed.name
         )
     } else {
@@ -176,12 +118,15 @@ mod tests {
     fn a_launch_can_only_ask_for_what_is_safe() {
         let mut boxed = Boxed {
             name: "h".into(),
+            waits: false,
+            chosen: false,
             agent: "main".into(),
             identity: None,
             service: None,
             programs: None,
             profile: "main-h".into(),
             folders: None,
+            stores: Vec::new(),
             teams: Default::default(),
             port: None,
             block: settings::PORT_BLOCK,
@@ -257,6 +202,21 @@ mod tests {
             let mut launch = ok.clone();
             launch.services.push(links.into());
             assert!(check_launch(&launch, &boxed).is_err(), "{links}");
+        }
+        // What Link's own programs around the sandbox obey.
+        for name in [
+            "LNK_INSTALLATION_DIR",
+            "LNK_OWNER_NETWORK",
+            "XDG_RUNTIME_DIR",
+            "HTTPS_PROXY",
+            "no_proxy",
+            "NODE_EXTRA_CA_CERTS",
+            "SSL_CERT_DIR",
+            "npm_config_proxy",
+        ] {
+            let mut launch = ok.clone();
+            launch.env.insert(name.into(), "x".into());
+            assert!(check_launch(&launch, &boxed).is_err(), "{name}");
         }
         assert!(refused(|l| {
             l.env.insert("HOME".into(), "/".into());

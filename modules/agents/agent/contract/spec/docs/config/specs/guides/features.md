@@ -37,8 +37,8 @@ skills`.
 
 A message of yours that runs `/help`, a chat command, a model command, a skill command or [`/skill:write`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/skills.md#learn-a-skill): `[commands] help`, `status`, `create`, `stop`, `resume`, `fork`, `rename`, `export`, `queue`, `steer`, `compact`, `ask`, `verbose`, `model`, `skills` and `write`. The commands are these:
 
-- Chat commands: [`/chat:status`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/README.md#inspect-its-work), [`/chat:create`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/README.md#start-a-new-conversation), [`/chat:stop`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/README.md#stop-an-answer), [`/chat:resume`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#resume-an-earlier-one), [`/chat:fork`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#fork-this-one), [`/chat:rename`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#name-this-one), [`/chat:export`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#write-one-out), [`/chat:queue`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#queue-or-steer-your-next-message), [`/chat:steer`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#queue-or-steer-your-next-message), [`/chat:compact`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#compact-it-now), [`/chat:ask`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#ask-on-the-side) and [`/chat:verbose`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#show-its-tool-calls).
-- Model commands: [`/model:show`](../../../../../../../model/docs/agents/models/guide.md#where-things-live), [`/model:list`](../../../../../../../model/docs/agents/models/README.md#list) and [`/model:set`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/models.md#switch-this-conversation).
+- Chat commands: [`/chat:status`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/README.md#inspect-its-work), [`/chat:reset`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/README.md#start-a-new-conversation), [`/chat:stop`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/README.md#stop-an-answer), [`/chat:resume`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#resume-an-earlier-one), [`/chat:fork`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#fork-this-one), [`/chat:rename`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#name-this-one), [`/chat:export`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#write-one-out), [`/chat:queue`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#queue-or-steer-your-next-message), [`/chat:steer`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#queue-or-steer-your-next-message), [`/chat:compact`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#compact-it-now), [`/chat:ask`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#ask-on-the-side) and [`/chat:verbose`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/chats.md#show-its-tool-calls).
+- Model commands: [`/model:show`](../../../../../../../model/docs/agents/models/README.md#where-things-live), [`/model:list`](../../../../../../../model/docs/agents/models/README.md#list) and [`/model:set`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/models.md#switch-this-conversation).
 - Skill commands: [`/skill:list`](../../../../../../../harnesses/link/docs/agents/harnesses/link/commands/skills.md#run-a-skill) and `/skill:<name>`.
 
 ### `goals`
@@ -91,7 +91,7 @@ and the code tool's language servers, `[tool.code] enabled`.
 
 ## New agents
 
-[`lnk agent create`](../../../../../../docs/agents/start/create.md#create-on-a-hosting-account) and the first `lnk agent start` write Link's
+[`lnk agent create`](../../../../../../docs/agents/start/create.md#name-your-agent) and the first `lnk agent start` write Link's
 specification out as concrete defaults under `[behavior]` in
 `~/Link/Safe/Agents/<agent>/agent.toml`, with every tool off,
 and no `extends` line. Turn a feature off a key at a time, as this
@@ -115,13 +115,13 @@ a team's or `yours`.
 
 [Each harness's contract](../../../../../../../harnesses/portability/contract/docs/agents/harnesses/more/protocol/contract.md#features) lists the features it honors, each as the specification
 says or its own way.
-`lnk agent start` and [`lnk agent harness set`](../../../../../../docs/agents/harnesses/use/README.md#switch-in-one-command) refuse a specification whose own keys turn on a feature the harness doesn't honor,
-before anything starts. A feature Link's specification alone turns on is never
-refused: the harness does what it can of it.
+`lnk agent start` and [`lnk agent harness set`](../../../../../../docs/agents/harnesses/use/README.md#switch-in-one-command) warn about a specification whose own keys turn on a feature the harness doesn't honor,
+and start the agent without it. A feature Link's specification alone turns on is
+never warned about: the harness does what it can of it.
 
 ### What Turns a Feature Off
 
-The refusal names every such feature at once, with
+The warning names every such feature at once, with
 the command that turns each off: [`lnk agent tool remove <tool>`](../../../../../../docs/agents/README.md#tools) for a
 tool's switch (`[tool.code] enabled`), and one `lnk agent start` with the
 field flags of every other key, each the narrowest that turns its feature

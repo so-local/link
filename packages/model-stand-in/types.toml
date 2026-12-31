@@ -1,0 +1,169 @@
+schema = 1
+
+# How the stand-in model answers: what a test, Bench or a disposable
+# environment says about it, as data. Nothing here builds a server.
+
+[script]
+type = "object"
+description = "How the stand-in answers every request: the rules it reads a turn by, the faults it meets first, and how fast its answers come"
+additionalProperties = false
+properties.otherwise = { type = "string", default = "ok", description = "What it says to a turn no rule or cue answers" }
+properties.echo = { type = "string", description = "A pattern: the first text in the turn it matches is said after `otherwise`, so a caller can tell its answers apart" }
+properties.exactly = { type = "boolean", default = true, description = "Whether a turn holding \"Reply with exactly <word>\", with a colon or without, is answered with the word" }
+properties.search = { type = "boolean", default = false, description = "Whether a turn first calls a memory search tool where one is offered, as an agent with memory would" }
+properties.turn = { type = "array", items = "call", default = [], description = "The calls a turn makes first, in order, as an agent working on files would: the next one after as many tools' results as came since the owner's message, each where a tool of its exact name is offered, then the rest of its script answers" }
+properties.rules = { type = "array", items = "rule", default = [], description = "Each rule, the first whose `when` the turn holds answering it" }
+properties.recall = { shape = "recall", default = {}, description = "How it's told a word to remember, and asked for it later in the conversation" }
+properties.fault = { shape = "fault", description = "What the next requests meet instead of an answer" }
+properties.delay_ms = { type = "integer", minimum = 0, default = 0, description = "How long an answer takes to begin, in milliseconds, as a model's inference does" }
+properties.pieces = { type = "integer", minimum = 1, default = 1, description = "How many pieces a streamed answer's text comes in" }
+properties.gap_ms = { type = "integer", minimum = 0, default = 0, description = "The milliseconds between a streamed answer's pieces of text" }
+properties.models = { type = "array", items = { type = "string" }, default = ["stand-in"], description = "The models its list names, the first of them the one it answers as when a request names none" }
+properties.window = { type = "integer", minimum = 1, default = 65536, description = "The window, in tokens, its list says each model has" }
+properties.slow = { type = "string", description = "A cue: a line `<cue> <seconds>` in the owner's turn, quoted with `> ` or not, streams the answer's first piece at once and the rest that many seconds later" }
+properties.status = { type = "string", description = "A cue: a line `<cue> <code> <message>` in the owner's turn, quoted with `> ` or not, is refused with that HTTP status and an error naming the message (`refused` when it names none), as a provider refuses one over its rate limit (429), busy (529), failing (500) or out of credit" }
+properties.partway = { type = "string", description = "A cue: a turn whose last message ends with it streams the answer's first piece, then an error in place of the rest" }
+properties.notes = { shape = "notes", description = "A note the owner cued, saved through a tool when a later request asks to save what's worth keeping" }
+properties.skills = { shape = "skills", description = "How it picks a skill the request's instructions list by the owner's words, and reads it through a tool" }
+properties.judge = { shape = "judge", description = "How it answers a request to judge whether a goal holds" }
+properties.embedding = { type = "array", items = { type = "number" }, description = "The vector each text sent to `/embeddings` is answered with; with none, embeddings aren't answered" }
+properties.pulls = { shape = "pulls", description = "How Ollama's `/api/pull` and `/api/delete` add and remove the models it lists; with none, neither is answered" }
+properties.usage = { shape = "usage", default = {}, description = "The tokens each answer says it took and what it cost, as a provider reports them" }
+properties.answers = { type = "array", items = "answer", default = [], description = "What it answers each request for an answer by its number, the first the first; past the last, it answers as the rest of its script says. `{n}` in anything it says is the request's number, and `{result}` the text of the conversation's last tool result" }
+properties.held = { type = "string", enum = ["none", "whole", "rest"], default = "none", description = "Which part of each answer over HTTP waits until the caller lets it go (`StandIn::let_go`): none, the whole of it, or the rest after its first piece of text (its first piece, where it has no text)" }
+properties.cues = { shape = "cues", default = {}, description = "Words in the owner's turn that change how it answers, as a test of a provider's misbehavior writes them" }
+properties.priced = { type = "array", items = "priced", default = [], description = "Models its list names with their prices, as OpenRouter lists them, after its `models`" }
+properties.ollama = { type = "boolean", default = true, description = "Whether it answers Ollama's own API (`/`, `/api/version`, `/api/tags`, `/api/ps` and `/api/show`), as Ollama does and another runtime doesn't" }
+properties.shows = { type = "boolean", default = false, description = "Whether it answers Link's own route to a model on this machine (`/_link/model/show`) with its first model's name and its window, as a runtime Link knows does" }
+properties.heard = { type = "string", default = "", description = "What it hears in audio sent to its transcription (`/audio/transcriptions`), as OpenAI's answers it, `{bytes}` in it the audio's size in bytes" }
+properties.forbidden = { type = "array", items = { type = "string" }, default = [], description = "Paths a client must never ask: one asked is answered 404 and kept among its failures (`StandIn::failures`)" }
+
+[rule]
+type = "object"
+description = "One answer the stand-in gives: to a turn whose text holds `when`, a call of an offered tool whose name `tool` matches and of each offered tool `calls` names, then `say` once the tools' results come"
+required = ["when"]
+additionalProperties = false
+properties.when = { type = "string", description = "Text the owner's turn holds" }
+properties.say = { type = "string", default = "done", description = "What it says" }
+properties.tool = { type = "string", description = "A pattern, ignoring case, for the name of the tool it calls first" }
+properties.arguments = { x-link-any = true, description = "What the tool is called with: a JSON object" }
+properties.calls = { type = "array", items = "call", default = [], description = "The tools it calls by name after `tool`'s, in the same answer, each one offered" }
+properties.pick = { type = "string", description = "A pattern the owner's turn matches, each group it names an argument of every call, over `arguments`: a turn it doesn't match isn't this rule's" }
+properties.before = { type = "string", default = "", description = "What it says before its calls, in the same answer" }
+properties.again = { type = "boolean", default = false, description = "Whether it calls again once the results come, never saying `say`, as a model that won't stop does" }
+properties.no_tool = { type = "string", default = "I have no tool for that.", description = "What it says when it would call and no tool it names is offered; a request telling it to call none (`tool_choice` `none`, or a last message saying no tool can be called now) is answered `say`" }
+
+[recall]
+type = "object"
+description = "A word the stand-in is told to remember, and asked for later in the same conversation"
+additionalProperties = false
+properties.told = { type = "string", default = "Remember the word", description = "What a message says before the word it's told" }
+properties.asked = { type = "string", default = "What was the word?", description = "What a turn asking for the word holds" }
+properties.forgot = { type = "string", default = "I wasn't told that.", description = "What it says asked for a word it wasn't told" }
+
+[usage]
+type = "object"
+description = "The tokens an answer says it took and what it cost, in each format's own words"
+additionalProperties = false
+properties.reported = { type = "boolean", default = true, description = "Whether an answer reports its usage at all" }
+properties.input = { type = "integer", minimum = 0, description = "The prompt's tokens; with none, a token each four bytes of the request" }
+properties.output = { type = "integer", minimum = 0, description = "The answer's tokens; with none, five, or as many as a `fill` answer writes" }
+properties.cached = { type = "integer", minimum = 0, description = "Of the prompt's, those read from the provider's cache; with none, `cached_per`'s share" }
+properties.cached_per = { type = "integer", minimum = 1, description = "One token of the prompt's cached in each this many, where `cached` says none" }
+properties.price = { type = "number", minimum = 0, default = 0, description = "What a prompt token costs, in US dollars, for the cost it reports" }
+properties.costs = { type = "boolean", default = true, description = "Whether a Chat Completions answer's usage says what it cost, as a router's does" }
+properties.cost = { type = "number", minimum = 0, description = "The cost it reports, in US dollars, in place of the prompt's tokens at `price`" }
+
+[answer]
+type = "object"
+description = "One answer, given to the request whose number is its place: what it says, the calls it makes, or a Chat Completions stream's events as they are"
+additionalProperties = false
+properties.say = { type = "string", default = "", description = "What it says" }
+properties.calls = { type = "array", items = "call", default = [], description = "The tools it calls, in place of saying anything" }
+properties.events = { type = "array", items = { x-link-any = true }, description = "A Chat Completions stream's events, each sent as it is, then `[DONE]`: a test of how a client reads one stream's pieces" }
+
+[call]
+type = "object"
+description = "A call of a tool an answer makes"
+required = ["name"]
+additionalProperties = false
+properties.name = { type = "string", description = "The tool's name" }
+properties.arguments = { x-link-any = true, description = "Its arguments: a JSON object" }
+properties.id = { type = "string", description = "The call's own ID; with none, one made of the request" }
+
+[cues]
+type = "object"
+description = "Words in the owner's turn, each changing how that turn is answered; a cue a script doesn't declare is off"
+additionalProperties = false
+properties.refuse = { type = "string", description = "Answered 429, with `refusal` as its error's message" }
+properties.refusal = { type = "string", default = "slow down", description = "The message a refused request's error says" }
+properties.late = { type = "string", description = "Its whole answer waits until let go" }
+properties.hold = { type = "string", description = "Its answer's rest, after its first piece of text, waits until let go" }
+properties.cut = { type = "string", description = "Its stream breaks off after `cut_after` pieces, its connection closed" }
+properties.cut_after = { type = "integer", minimum = 1, default = 2, description = "How many pieces a cut stream sends" }
+properties.forever = { type = "string", description = "Its stream never ends: its first piece of text again and again" }
+properties.fill = { type = "string", description = "It writes all the tokens it may (`max_tokens`), each the first word of `otherwise`" }
+properties.call = { type = "string", description = "A line `<cue> <part of a tool's name> <JSON arguments>` in the owner's last message calls the first offered tool whose name holds that part, one call a line, in order; the turn after the tools' results answers `otherwise`" }
+properties.results = { type = "string", description = "A line `<cue>` in the owner's last message has the turn after its tools' results say each result's text, one a line, in place of `otherwise`, so a caller reads what its cued calls returned in the answer" }
+properties.holds = { type = "string", description = "A line `<cue> <text>` in the owner's last message is answered `holds <text>` when the request's instructions (its system prompt) hold the text, else `lacks <text>`, so a caller sees what reached the model" }
+
+[priced]
+type = "object"
+description = "A model its list names with its prices, in US dollars a token, as OpenRouter writes them"
+required = ["id", "window", "prompt", "completion"]
+additionalProperties = false
+properties.id = { type = "string", description = "The model's ID" }
+properties.window = { type = "integer", minimum = 1, description = "Its window, in tokens" }
+properties.prompt = { type = "string", description = "A prompt token's price" }
+properties.completion = { type = "string", description = "An answer token's price" }
+properties.request = { type = "string", description = "A request's own fee" }
+properties.image = { type = "string", description = "An image's price" }
+properties.web_search = { type = "string", description = "A web search's price" }
+properties.most = { type = "integer", minimum = 1, description = "The most tokens an answer may have" }
+
+[fault]
+description = "What the next requests meet instead of an answer, told apart by its kind: an error status, or a wait before the answer"
+oneOf = [
+    { type = "object", required = ["kind", "status"], additionalProperties = false, properties = { kind = { const = "status" }, status = { type = "integer", minimum = 400, maximum = 599, description = "The HTTP status it answers" }, count = { type = "integer", minimum = 1, default = 1, description = "How many requests meet it" } } },
+    { type = "object", required = ["kind", "ms"], additionalProperties = false, properties = { kind = { const = "hang" }, ms = { type = "integer", minimum = 0, description = "How long it holds the request before answering, in milliseconds" }, count = { type = "integer", minimum = 1, default = 1, description = "How many requests meet it" } } },
+]
+
+[notes]
+type = "object"
+description = "A note the owner cued in a line `<cue> <text>`, the last one said, saved through a tool when a later turn asks for it and the tool is offered"
+required = ["cue", "asked", "tool"]
+additionalProperties = false
+properties.cue = { type = "string", description = "What a line holding a note begins with" }
+properties.asked = { type = "string", description = "What the turn asking to save it holds" }
+properties.tool = { type = "string", description = "The name of the tool it's saved through" }
+properties.argument = { type = "string", default = "note", description = "The tool's argument the note is" }
+
+[skills]
+type = "object"
+description = "Skills the request's instructions list under `listed`, a line `- <name>: <description>` each: a turn whose owner's words (each longer than three letters) a description holds calls `tool` to read that skill, then says `say` once it's read"
+required = ["tool"]
+additionalProperties = false
+properties.listed = { type = "string", default = "# Skills", description = "The heading the instructions list skills under" }
+properties.tool = { type = "string", description = "The name of the tool it reads a skill with" }
+properties.argument = { type = "string", default = "path", description = "The tool's argument naming what it reads" }
+properties.path = { type = "string", default = "skills/{name}/SKILL.md", description = "What it reads, `{name}` the skill's name" }
+properties.say = { type = "string", default = "{result}", description = "What it says once the skill is read" }
+properties.none = { type = "string", default = "No skill for that.", description = "What it says when no listed skill shares a word with the owner's turn" }
+
+[judge]
+type = "object"
+description = "A request to judge whether a goal holds, told by text anywhere in it, its instructions included"
+required = ["asked", "holds", "holding", "going"]
+additionalProperties = false
+properties.asked = { type = "string", description = "What a request to judge holds" }
+properties.holds = { type = "string", description = "What a request holds when its goal holds" }
+properties.holding = { type = "string", description = "What it says when the goal holds" }
+properties.going = { type = "string", description = "What it says when the goal doesn't hold yet" }
+
+[pulls]
+type = "object"
+description = "Models pulled into its list and deleted from it, and the names a pull fails for"
+additionalProperties = false
+properties.missing = { type = "array", items = { type = "string" }, default = [], description = "Names no model has: a pull of one is answered 404" }
+properties.cut = { type = "array", items = { type = "string" }, default = [], description = "Names whose pull ends before it succeeds" }
+properties.failing = { type = "array", items = { type = "string" }, default = [], description = "Names whose pull ends in an error" }

@@ -5,12 +5,15 @@
 //! as OpenClaw keeps them behind its gateway, which takes no conversation
 //! from outside its own runs. Its settings are Link's.
 
+use anyhow::Context;
 use std::path::PathBuf;
 
 use link_harness_contract::asp::acp::schema::v1::McpServer;
 use link_harness_contract::asp::methods::{Imported, NotTaken};
 use link_harness_contract::asp::{AgentState, Kind, State};
+use link_harness_contract::harness::home_files;
 use link_harness_contract::harness::identity::{self, Identity};
+use link_harness_contract::harness::transcript::or_left;
 use serde_json::{Value, json};
 
 /// The kinds it gives and takes.
@@ -47,13 +50,14 @@ impl OpenClaw {
         let links = link_harness_contract::harness::tools_added(
             &prefix.join(crate::configuring::TOOLS_RECORD),
         );
-        let text = match std::fs::read_to_string(prefix.join("openclaw.json")) {
-            Ok(text) => text,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(err) => return Err(err.into()),
+        let file = prefix.join("openclaw.json");
+        let Some(text) = home_files::read_through(&file)
+            .and_then(|bytes| bytes.map(home_files::text).transpose())
+            .with_context(|| format!("reading {}", file.display()))?
+        else {
+            return Ok(Vec::new());
         };
-        // One edited by hand into JSON5 is read as none: configure refuses it.
-        let config: Value = serde_json::from_str(&text).unwrap_or_default();
+        let config = crate::json5::parse(&text).context("reading openclaw.json")?;
         let Some(servers) = config["mcp"]["servers"].as_object() else {
             return Ok(Vec::new());
         };
@@ -97,6 +101,19 @@ impl link_harness_hub::Store for OpenClaw {
     }
 
     fn export(&self, kinds: &[Kind]) -> anyhow::Result<State> {
+        let mut sessions = Vec::new();
+        let state = self.export_each(kinds, &mut |session| sessions.push(session))?;
+        Ok(State {
+            sessions: kinds.contains(&Kind::Sessions).then_some(sessions),
+            ..state
+        })
+    }
+
+    fn export_each(
+        &self,
+        kinds: &[Kind],
+        each: &mut dyn FnMut(link_harness_contract::asp::forms::Session),
+    ) -> anyhow::Result<State> {
         let mut state = crate::identity::export(&self.home)?;
         let asked = |kind| kinds.contains(&kind);
         if !asked(Kind::Instructions) {
@@ -109,15 +126,29 @@ impl link_harness_hub::Store for OpenClaw {
             state.memory = None;
         }
         if asked(Kind::Tools) {
-            state.tools = Some(self.tools()?);
+            // As below: settings OpenClaw can't read either keep no agent in it.
+            let settings = self.home.join(".openclaw/openclaw.json");
+            state.tools = or_left(
+                self.tools(),
+                Kind::Tools,
+                settings.display(),
+                &mut state.omissions,
+            );
         }
         if asked(Kind::Schedules) {
-            state.schedules = Some(crate::schedules::export(&self.home)?);
+            // An unreadable schedule file never keeps the rest of the agent
+            // from leaving: the schedules are named not-carried, with the
+            // file's path, and the export goes on.
+            let jobs = self.home.join(".openclaw").join(crate::schedules::JOBS);
+            state.schedules = or_left(
+                crate::schedules::export(&self.home),
+                Kind::Schedules,
+                jobs.display(),
+                &mut state.omissions,
+            );
         }
         if asked(Kind::Sessions) {
-            let native = crate::native::export(&self.home)?;
-            state.sessions = native.sessions;
-            state.omissions.extend(native.omissions);
+            (state.omissions).extend(crate::native::export_each(&self.home, each)?);
         }
         Ok(state)
     }
@@ -218,6 +249,25 @@ mod tests {
         assert!(openclaw.export(&[Kind::Skills]).unwrap().tools.is_none());
     }
 
+    /// Settings cut short leave its tools behind, named, and nothing else.
+    #[test]
+    fn unreadable_settings_keep_no_agent_from_leaving() {
+        let home = link_test_kit::TempDir::new("openclaw-cut-settings");
+        let prefix = home.join(".openclaw");
+        std::fs::create_dir_all(prefix.join("workspace")).unwrap();
+        std::fs::write(prefix.join("workspace/SOUL.md"), "A careful voice.\n").unwrap();
+        std::fs::write(prefix.join("openclaw.json"), r#"{"mcp": {"serv"#).unwrap();
+        let openclaw = OpenClaw {
+            home: home.to_path_buf(),
+        };
+        let kinds = [Kind::Instructions, Kind::Tools, Kind::Schedules];
+        let state = openclaw.export(&kinds).unwrap();
+        assert!(state.instructions.is_some() && state.tools.is_none());
+        let left = (state.omissions.iter()).find(|left| left.kind == Kind::Tools);
+        let why = &left.unwrap().reason;
+        assert!(why.contains("openclaw.json stays where it is"), "{why}");
+    }
+
     #[test]
     fn who_it_is_comes_in_where_configure_writes_the_spec_s() {
         let home = link_test_kit::TempDir::new("openclaw-state");
@@ -267,6 +317,56 @@ mod tests {
         assert_eq!(
             openclaw.export(&[Kind::Skills]).unwrap().kinds(),
             [Kind::Skills]
+        );
+    }
+
+    /// An unreadable schedule file doesn't stop the rest of the agent from
+    /// leaving: the export names the schedules not-carried, with the file's
+    /// path, and still carries what it can read.
+    #[test]
+    fn an_unreadable_schedule_file_doesnt_stop_the_export() {
+        let home = link_test_kit::TempDir::new("openclaw-schedules-unreadable");
+        let prefix = home.join(".openclaw");
+        let workspace = prefix.join("workspace");
+        std::fs::create_dir_all(&workspace).unwrap();
+        std::fs::write(
+            workspace.join("SOUL.md"),
+            identity::with_block("A careful voice.\n", None),
+        )
+        .unwrap();
+        // A jobs file Link can't read: a store version it doesn't support.
+        std::fs::create_dir_all(prefix.join("cron")).unwrap();
+        std::fs::write(prefix.join("cron/jobs.json"), r#"{"version":2,"jobs":[]}"#).unwrap();
+        let openclaw = OpenClaw {
+            home: home.to_path_buf(),
+        };
+        let state = openclaw
+            .export(&[Kind::Instructions, Kind::Schedules])
+            .expect("an unreadable schedule file doesn't fail the whole export");
+        assert!(
+            state.schedules.is_none(),
+            "the unreadable schedules aren't carried"
+        );
+        assert!(
+            state.instructions.is_some(),
+            "the rest of the agent still comes"
+        );
+        let omitted: Vec<&str> = state
+            .omissions
+            .iter()
+            .filter(|o| o.kind == Kind::Schedules)
+            .map(|o| o.reason.as_str())
+            .collect();
+        assert_eq!(
+            omitted.len(),
+            1,
+            "the schedules are named not-carried: {:?}",
+            state.omissions
+        );
+        assert!(
+            omitted[0].contains("cron/jobs.json"),
+            "names the file's path: {}",
+            omitted[0]
         );
     }
 }

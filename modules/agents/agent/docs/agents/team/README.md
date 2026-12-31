@@ -2,7 +2,7 @@
 
 > Agent Teams Give Every Agent a Purpose
 
-A team splits a job by purpose. Each agent keeps its own model, connections,
+**A team splits one job between agents by purpose.** Each agent keeps its own model, connections,
 and files, sends the others messages, and shares a folder with them.
 
 <!-- quickstart -->
@@ -11,7 +11,7 @@ and files, sends the others messages, and shares a folder with them.
 
 Create the member agents first with `lnk agent create <name>`, then name them when you create the team.
 The [start guide](../start/README.md) explains how to create agents and select their models.
-`--write` and `--read` grant each member named those folders of the team's folder, and `.` means all of it.
+`--write` and `--read` grant each member named those folders of the team's folder, and `.` means all of it. A member given one to write with no tool that writes there is told the command that adds it. Every member, whatever its harness, is told the folder in the same words and names files there by their whole path.
 
 ```sh
 lnk agent create scout
@@ -36,7 +36,7 @@ lnk agent harness check --harness link --agent scout
 
 On a cloud that hosts teams across accounts, a member can also be another
 account's agent. `lnk agent team-member add` invites that agent, and its owner
-joins, as [Team Members from Other Accounts](team-members/README.md)
+joins, as [Outside Members](team-members/README.md)
 explains.
 
 ### Members in the Team's Order
@@ -54,8 +54,8 @@ Members work together through messages to each other, conversations you start wi
 
 A member sends another member a message with its scheduler, and the
 message's call waits for the answer, so a lead you ask replies with its
-teammate's answer. A late answer comes back as a message from that
-agent, never from you, as
+teammate's answer, or at once that it's stopped and how to start it. A late answer
+comes back as a message from that agent, never from you, as
 [Message the Team](../../../../tools/scheduler-tool/docs/agents/tools/scheduler/README.md#message-the-team)
 explains. The scheduler's caps stop two members that keep answering each other. A
 new agent's scheduler is off, so `lnk agent team create` and `lnk agent
@@ -73,7 +73,10 @@ instructions file, as [Its Teams](../../../../harnesses/portability/contract/doc
 
 Address the team to reach its selected lead, or name a member explicitly.
 The member name belongs to this team and resolves to that agent's permanent
-ID. Local Link refuses a message to an unknown member, or to a team without a selected lead.
+ID. Each member keeps the team's own conversation, named by the team's ID
+as `chat:<id>`, apart from your other chats with that member. The first
+message creates that conversation. Local Link refuses a message to an
+unknown member, or to a team without a selected lead.
 
 ```sh
 lnk agent chat send --team research --message "Plan the launch"
@@ -107,7 +110,23 @@ A member takes a change at its own start, so a team command
 restarts each running member it changed, once. A changed grant restarts
 only that member, and a new purpose restarts none. A member joining,
 leaving, or taking another name restarts every running member, since
-each scheduler reads whom it may message as it starts.
+each scheduler reads whom it may message as it starts. A member asleep
+restarts too.
+
+#### Lose a Folder at Once
+
+A member that loses a folder stops as soon as the change is saved, then
+restarts first, without the folder. A member that can't restart is stopped, and the command says why and how
+to start the member again. Any other member that can't restart runs on as before.
+The command tries every member, then fails naming each one that didn't restart. A
+member running in a terminal is only named, with the command that stops the member.
+
+#### Remove a Deleted Agent
+
+Deleting an agent takes the agent off every team here. A team whose
+file can't be read then is named, and keeps listing the agent. Once the
+file reads, `lnk agent team remove <team> --member <name>` takes the
+agent off by its name on the team.
 
 ### Share the Team's Memory
 
@@ -192,18 +211,38 @@ agent's files are kept, and the command says where. Nothing of a
 deleted team stays where its name is taken, so [`lnk archive import`](../../../../../tooling/archive/docs/tooling/archive/README.md#import)
 brings the team back under its own name.
 
+### When a Team's Folder Can't Be Put Aside
+
+A folder on another disk is copied, then removed once the copy is
+written and nothing in it changed meanwhile. A file written to after
+that stays where it was, and the command names it. A copy leaves out sockets
+and pipes, and the command says how many and which. Where a copy fails,
+the members have still lost the folder and restart without it, and the
+team stays. The same command deletes the team once what stopped it is
+put right.
+
 ## Inspect or Delete a Hosted Team
+
+Every team command works on a team a cloud account hosts, each one
+call to that account, the team named by its ID: show, add, remove,
+start, stop, backup, restore, delete, and turning its memory on and off.
+
+### Show It or End It
 
 `lnk agent team show research --cloud my-cloud` shows the team's members and purposes,
 distinguishing accepted members from invitations. Add `--member scout` to select
 one member or `--json` for structured output. `lnk agent team delete research
---cloud my-cloud --yes` ends membership while retaining the agents and shared
-folder. Both commands also accept `research@my-cloud`. An explicit cloud selects
+--cloud my-cloud --yes` asks the account to end the team: its members stay as
+agents, and what the account keeps of the team's folder is its own to say,
+so pull the folder first with [`lnk storage pull`](../../../../../storage/storage/docs/services/storage/README.md#restore-files) to keep its files. Both commands also
+accept `research@my-cloud`. An explicit cloud selects
 the hosted team even when a local team has the same name.
 
 ## Read Teams as JSON
 
-`lnk agent team list --json` prints one line of JSON per team, `{"name",
+`lnk agent team list --json` prints one object, `{"teams", "boxed",
+"hosted"}`: this machine's teams, the teams on your boxes, and the
+teams your cloud accounts host. Each of this machine's is `{"name",
 "resource", "lead", "shared", "members", "memory"}`. `resource` is the
 team's one ID, a group's, `group:<id>`. Each member is `{"name", "workload", "agent",
 "purpose", "running", "write", "read"}`. `workload` is the member agent's ID,
@@ -211,8 +250,9 @@ team's one ID, a group's, `group:<id>`. Each member is `{"name", "workload", "ag
 
 ### Hosted Teams as JSON
 
-A team a cloud account hosts is listed as `{"name", "resource",
-"account", "members", "shared"}`. `lnk agent team show research --cloud
+A team a cloud account hosts is listed in `hosted` as `{"name",
+"resource", "account", "members", "shared"}`, its members by their
+names on it. `lnk agent team show research --cloud
 my-cloud --json` prints `{"name", "resource", "account", "version",
 "members", "lead"}`, each member `{"name", "workload", "owner",
 "purpose", "joined"}`.
@@ -227,10 +267,10 @@ Move members and their shared folder together across machines with [Move a Team]
 
 ### Pages
 
-- [Move a Team](move.md): Move a team and its shared folder to a cloud that hosts teams or to one of your boxes, or bring the complete team back to this computer
+- [Move a Team](move.md): Move a team and its shared folder to a cloud that hosts teams or to one of your boxes
 - [Team Memory](team-memory/README.md): A team's memory searches its whole folder for its members, on Link Memory
-- [Team Members from Other Accounts](team-members/README.md): A team on a cloud that hosts teams across accounts can take an agent another account owns
-- [Share a Team](share.md): One archive file carries a whole team, with every agent on it, its file, and its shared folder
+- [Outside Members](team-members/README.md): A team on a cloud that hosts teams across accounts can take an agent another account owns
+- [Share a Team](share.md): One archive file carries a whole team, with every agent, the team file, and the shared folder
 
 ### More
 

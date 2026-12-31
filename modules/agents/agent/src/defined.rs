@@ -10,7 +10,9 @@ use link_format::WithinExt;
 use serde::{Deserialize, Serialize};
 
 mod catalogue;
-pub(crate) use catalogue::{DefinedTool, list_tools};
+pub(crate) use catalogue::{
+    DefinedTool, adding, define_plain, forget_listed, is_current, list_tools, remove, unread,
+};
 
 /// A tool served by a program of Link's (its scheduler, `run`, `file`,
 /// `code`, the browser and the desktop): its command line, when its

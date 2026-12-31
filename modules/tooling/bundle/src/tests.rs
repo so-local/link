@@ -47,6 +47,27 @@ fn a_made_bundle_gives_only_nexts_create_declares() {
     }
 }
 
+/// A signer's name is one a person chose and its files are in their
+/// folders: each is typed, so what leaves the machine stands in for it.
+#[test]
+fn a_shown_signer_is_a_name_and_its_folders_are_paths() {
+    let shown = link_bundle::cli::Signer {
+        name: "acme".into(),
+        folder: "/srv/acme".into(),
+        signers: "/srv/acme/signers".into(),
+        line: "a line".into(),
+        ml_dsa: "/srv/acme/ml-dsa.pub".into(),
+        ml_dsa_line: "another".into(),
+    };
+    let block = link_format::Block::from(super::signer_fields(&shown));
+    let mut shown = serde_json::to_value(&block).unwrap();
+    link_format::scrub::Scrub::new(None, None, None).json(&mut shown);
+    let shown = shown.to_string();
+    assert!(!shown.contains("acme"), "{shown}");
+    assert!(shown.contains("<signer 1>"), "{shown}");
+    assert_eq!(shown.matches("<path>").count(), 3, "{shown}");
+}
+
 #[test]
 fn a_bundle_named_twice_gives_only_nexts_create_declares() {
     let typed = link_format::cmd!("lnk bundle create");

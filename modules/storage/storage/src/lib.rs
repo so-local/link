@@ -13,14 +13,20 @@
 //! its pushes and pulls go through the module that keeps its owner
 //! instead ([`hosted`]).
 
+mod arriving;
 mod checks;
 pub mod cli;
 pub mod clouds;
 pub mod connect;
+pub mod constants;
+pub mod drives;
 pub mod engine;
 pub mod files;
+mod gathered;
 pub mod hosted;
 pub mod ids;
+pub mod keeping;
+pub mod made_keys;
 pub mod manifest;
 pub mod ops;
 pub mod owners;

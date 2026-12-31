@@ -6,5 +6,5 @@ current = 1
 
 [[files]]
 location = "lnk.shared-harnesses"
-path = "*/agents-*.json"
+path = "*/served/agents-*.json"
 encoding = "json"

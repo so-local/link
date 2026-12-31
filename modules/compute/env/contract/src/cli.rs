@@ -102,7 +102,7 @@ pub fn at(slots: &Slots, command: &str) -> Result<Option<At>, Report> {
         Target::On(name) if boxes.contains(&name) => Ok(Some(At::Box(name))),
         Target::On(name) => Err(Report::error(sentence!(
             "Couldn't find a machine named {}.",
-            Name::new("installation", &name)
+            Name::typed("box", &name)
         ))
         .why(prose!(
             "It is neither a box of yours nor a cloud account that is one machine."
@@ -112,12 +112,12 @@ pub fn at(slots: &Slots, command: &str) -> Result<Option<At>, Report> {
         .exit(Exit::Usage)),
         Target::Cloud { cloud, .. } if one_machine(&cloud) => Err(Report::error(sentence!(
             "{} is one machine, not a cloud.",
-            Name::new("installation", &cloud)
+            Name::new("account", &cloud)
         ))
         .next(
             link_format::Command::fill(
                 &format!("lnk {command} --on {{}}"),
-                vec![Name::new("installation", &cloud).into()],
+                vec![Name::new("account", &cloud).into()],
             ),
             "name it as a machine",
         )

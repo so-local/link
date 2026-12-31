@@ -5,8 +5,72 @@ use link_format::WithinExt;
 use std::{
     future::Future,
     path::{Path, PathBuf},
-    time::SystemTime,
+    time::{Duration, SystemTime},
 };
+
+/// The waits before each further try of a download. A busy host is given
+/// minutes: GitHub's turns away an address many share, as a phone's hotspot
+/// does, for longer than the first three.
+const WAITS: [Duration; 5] = [
+    Duration::from_secs(2),
+    Duration::from_secs(10),
+    Duration::from_secs(30),
+    Duration::from_secs(60),
+    Duration::from_secs(120),
+];
+
+/// How many of [`WAITS`] a host that can't be reached at all is given: a
+/// machine with no connection is its person's to mend, so they hear sooner.
+const UNREACHABLE_WAITS: usize = 3;
+
+/// The body at `url`, at most `limit` bytes. A host that's busy (429),
+/// failing (5xx) or cut off is asked again after each of `waits`, or after
+/// longer where it asks for longer. One never reached is asked fewer times
+/// ([`UNREACHABLE_WAITS`]).
+async fn fetched(url: &str, limit: u64, waits: &[Duration]) -> Result<Vec<u8>, link_fetch::Error> {
+    let client = link_fetch::Client::builder()
+        .connect_timeout(Duration::from_secs(15))
+        .streaming(Duration::from_secs(60))
+        .outside()
+        .follow_redirects(10)
+        .build()?;
+    let longest = waits.iter().max().copied().unwrap_or_default();
+    let mut waits = waits.iter().enumerate();
+    loop {
+        let failed = match client.get(url).limit(limit).bytes().await {
+            Ok(body) => return Ok(body),
+            Err(failed) => failed,
+        };
+        let asked = match &failed {
+            link_fetch::Error::Later(refusal) | link_fetch::Error::Failed(refusal) => {
+                refusal.retry_after()
+            }
+            link_fetch::Error::Unreachable { .. } => None,
+            _ => return Err(failed),
+        };
+        let unreachable = matches!(failed, link_fetch::Error::Unreachable { .. });
+        let wait = match waits.next() {
+            Some((tried, &wait)) if !unreachable || tried < UNREACHABLE_WAITS => wait,
+            _ => return Err(failed),
+        };
+        let wait = until_next(wait, asked, longest);
+        link_format::aside(link_format::Report::warning(link_format::sentence!(
+            "A download failed, so Link tries it again in {} seconds: {}.",
+            wait.as_secs().to_string(),
+            failed.to_string()
+        )));
+        #[allow(clippy::disallowed_methods, reason = "a wait the host asks for")]
+        tokio::time::sleep(wait).await;
+    }
+}
+
+/// How long to wait for the next try: `wait`, or as long as the host
+/// `asked` where that's longer, up to the `longest`. One that asks for less,
+/// as GitHub's servers ask for 0 seconds when they're full, would have
+/// every try at once.
+fn until_next(wait: Duration, asked: Option<Duration>, longest: Duration) -> Duration {
+    asked.map_or(wait, |asked| asked.clamp(wait, longest.max(wait)))
+}
 
 pub struct Cache {
     root: PathBuf,
@@ -14,9 +78,10 @@ pub struct Cache {
 }
 impl Cache {
     pub fn shared() -> anyhow::Result<Self> {
-        let root = std::env::var_os("LNK_ARTIFACT_CACHE")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| link_files::layout::Hidden::Artifacts.path());
+        let root = match std::env::var_os("LNK_ARTIFACT_CACHE") {
+            Some(root) => PathBuf::from(root),
+            None => link_files::layout::Hidden::Artifacts.try_path()?,
+        };
         let budget = std::env::var("LNK_ARTIFACT_BUDGET")
             .ok()
             .map(|v| v.parse::<u64>())
@@ -32,15 +97,7 @@ impl Cache {
             "pinned downloads require HTTPS"
         );
         self.acquire(digest, max_bytes, || async {
-            link_fetch::Client::builder()
-                .connect_timeout(std::time::Duration::from_secs(15))
-                .streaming(std::time::Duration::from_secs(60))
-                .outside()
-                .follow_redirects(10)
-                .build()?
-                .get(url)
-                .limit(max_bytes.min(self.budget))
-                .bytes()
+            fetched(url, max_bytes.min(self.budget), &WAITS)
                 .await
                 .within(format!("downloading {url}"))
         })
@@ -109,7 +166,7 @@ impl Cache {
                     Ok(())
                 })();
                 if written.is_err() {
-                    let _ = std::fs::remove_file(&partial);
+                    link_format::aside_unless_missing(&partial, std::fs::remove_file(&partial));
                 }
                 written?;
                 bytes
@@ -158,6 +215,83 @@ impl Cache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    /// A server giving `answers` in turn, one a connection, each after the
+    /// request is read whole, and how many it was asked.
+    fn server(answers: &'static [&str]) -> (String, std::thread::JoinHandle<usize>) {
+        use std::io::{BufRead, Write};
+        let held = link_test_kit::net::Held::loopback();
+        let url = format!("http://{}/file", held.address());
+        let listener = held.listener();
+        let asked = std::thread::spawn(move || {
+            let mut asked = 0;
+            for answer in answers {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = std::io::BufReader::new(stream);
+                let mut line = String::new();
+                while reader.read_line(&mut line).unwrap() > 2 {
+                    line.clear();
+                }
+                reader.get_mut().write_all(answer.as_bytes()).unwrap();
+                asked += 1;
+            }
+            asked
+        });
+        (url, asked)
+    }
+
+    #[tokio::test]
+    async fn a_busy_or_cut_download_is_tried_again() {
+        let (url, asked) = server(&[
+            "HTTP/1.1 429 Too Many Requests\r\nRetry-After: 0\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            "HTTP/1.1 200 OK\r\nContent-Length: 9\r\nConnection: close\r\n\r\nhalf",
+            "HTTP/1.1 200 OK\r\nContent-Length: 4\r\nConnection: close\r\n\r\nfile",
+        ]);
+        let got = fetched(&url, 100, &[Duration::ZERO; 3]).await.unwrap();
+        assert_eq!(got, b"file");
+        assert_eq!(asked.join().unwrap(), 3);
+    }
+
+    /// A busy host is given longer than one that can't be reached.
+    #[test]
+    fn a_busy_host_is_given_minutes_and_no_connection_less() {
+        let total = |waits: &[Duration]| waits.iter().sum::<Duration>().as_secs();
+        assert_eq!(total(&WAITS), 222);
+        assert_eq!(total(&WAITS[..UNREACHABLE_WAITS]), 42);
+    }
+
+    /// With no host to answer, only the first waits are taken.
+    #[tokio::test]
+    async fn a_host_never_reached_ends_after_its_fewer_waits() {
+        let held = link_test_kit::net::HeldNumber::port();
+        let url = format!("http://127.0.0.1:{}", held.port_number());
+        // The waits past those would outlast the test's deadline.
+        let mut waits = vec![Duration::ZERO; UNREACHABLE_WAITS];
+        waits.push(Duration::from_secs(3600));
+        let failed = tokio::time::timeout(Duration::from_secs(20), fetched(&url, 10, &waits))
+            .await
+            .expect("it waited for a host that isn't there");
+        assert!(matches!(failed, Err(link_fetch::Error::Unreachable { .. })));
+    }
+
+    #[test]
+    fn a_host_that_asks_for_no_wait_still_gets_one() {
+        let [first, .., longest] = WAITS;
+        let after = |asked: Option<u64>| until_next(first, asked.map(Duration::from_secs), longest);
+        assert_eq!(after(None), first);
+        assert_eq!(after(Some(0)), first);
+        assert_eq!(after(Some(5)), Duration::from_secs(5));
+        assert_eq!(after(Some(600)), longest);
+    }
+
+    #[tokio::test]
+    async fn a_missing_file_is_asked_for_once() {
+        let (url, asked) =
+            server(&["HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"]);
+        let refused = fetched(&url, 100, &[Duration::ZERO; 3]).await.unwrap_err();
+        assert_eq!(refused.status(), Some(404));
+        assert_eq!(asked.join().unwrap(), 1);
+    }
+
     #[tokio::test]
     async fn shared_content_is_checked_and_bounded_while_callers_own_their_bytes() {
         let root = link_test_kit::TempDir::new("artifact-cache");
@@ -217,4 +351,4 @@ mod tests {
 }
 
 #[cfg(test)]
-link_test_kit::program!(unit);
+link_test_kit::program!(system);

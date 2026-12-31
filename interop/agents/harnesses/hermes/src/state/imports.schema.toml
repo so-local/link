@@ -12,5 +12,5 @@ encoding = "json"
 
 [[files]]
 location = "lnk.shared-harnesses"
-path = "*/.hermes/link-imports.json"
+path = "*/home/.hermes/link-imports.json"
 encoding = "json"

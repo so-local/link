@@ -18,8 +18,7 @@ folder, as JSON: an MCP server over stdio, keeping what it keeps (its
 index, its database) in <state>, and reading the agent's conversations
 and skills in its own folder <agent> where it's given, with what it keeps
 of its conversations (their events) in its data, --data. Its opinions are
-the agent's specification's, from LNK_MEMORY_SPEC; where LNK_MEMORY_NOTES names
-the agent's notes, it may serve remember too, writing them.
+the agent's specification's, from LNK_MEMORY_SPEC.
 """
 role = "plumbing"
 output = "launch"
@@ -30,19 +29,31 @@ data = { type = "string", x-link-path = true, description = "The agent's data, i
 folder = { type = "string", x-link-path = true, description = "The folder it serves: the agent's Home", required = true, x-link-cli = { position = 1 } }
 state = { type = "string", x-link-path = true, description = "The folder its index is kept in", required = true, x-link-cli = { position = 2 } }
 
+[actions."memory.progress.show"]
+description = """
+Print how much of the index kept in <state> can be searched by meaning,
+as JSON: its passages, those embedded, and about how long the rest takes
+at the pace so far. It reads the index as it's kept, and changes nothing.
+"""
+role = "plumbing"
+output = "progress"
+
+[actions."memory.progress.show".args]
+state = { type = "string", x-link-path = true, description = "The folder its index is kept in", required = true, x-link-cli = { position = 1 } }
+
 [actions."memory.memory.serve-many"]
 description = """
 Serve every agent <agents> names (a JSON file: each agent's ID, the serve
 command line command printed for it, and its environment) from one
 process, on the Unix socket <socket>. A session's first line names its
 agent ({"agent": "<id>"}), or binds it ({"agent", "bound": {"owner",
-"key", "files"?, "storage"?, "notes"?}}), or is a control ({"changed":
+"key", "files"?, "storage"?}}), or is a control ({"changed":
 {"owner", "agent", "path"}}, {"flush": {"owner", "agent"}}, {"end":
 {"owner", "agent"}}), answered {"ok": true} or with why not; the rest is
 MCP, as the agent's command line speaks it over stdio, answered from
-that agent's index and notes alone. A bound agent's collections are read
-and written through its bridges, with its key: its conversations, notes
-and index's copy through the storage bridge, its memory/ through the
+that agent's index alone. A bound agent's collections are read and
+written through its bridges, with its key: its conversations and its
+index's copy through the storage bridge, its memory/ through the
 files bridge where Home is kept in a bucket. Its index is a cache of the
 copy (in --cache for one <agents> doesn't name), written back once a
 minute while it changes, and at flush; at end its key is dropped. Embeds
@@ -51,8 +62,10 @@ Sessions are taken from this user's processes, and --peer's; with
 --socket-group, the socket is shared with that group (mode 660) in a
 folder no one else enters. A bound agent's bridges must be --files-bridge, --storage-bridge,
 or its own <folder>/<agent>/storage.sock in --bridges. It ends, its
-socket removed, once no session has been open for 5 seconds; with
---stay, never. Link runs it, one for an owner's agents on this machine.
+socket removed, once no session has been open for 5 seconds and what
+it began to index or embed is done; with
+--stay, never. With --until-input-ends it ends too once its input is
+closed, as it is when the program that started it is killed. Link runs it, one for an owner's agents on this machine.
 """
 role = "plumbing"
 output = "served"
@@ -70,3 +83,4 @@ socket = { type = "string", x-link-path = true, description = "The Unix socket i
 socket-group = { type = "string", description = "The group its socket is shared with, for --peer" }
 stay = { type = "boolean", description = "Run for good, never ending idle" }
 storage-bridge = { type = "string", x-link-path = true, description = "The storage bridge a bound agent may name" }
+until-input-ends = { type = "boolean", description = "End once its input is closed too" }

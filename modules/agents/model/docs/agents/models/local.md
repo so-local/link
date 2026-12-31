@@ -1,11 +1,14 @@
 # On Your Computer
 
-Run a model through a runtime on your computer, without a Link inference fee. `lnk` installs models with Ollama or discovers a runtime you already run; that runtime’s configuration determines whether inference stays local.
+**Run a model through a runtime on your computer, without a Link inference fee.** `lnk` installs models with Ollama or discovers a runtime you already run; that runtime’s configuration determines whether inference stays local.
 
 ## Install a model
 
 `install` asks before it installs Ollama, and `--yes` skips the
-question.
+question. An Ollama already running at its usual address is used, and
+`install` says so. On Linux, one another user runs is refused until you
+[add it](runtime/README.md#use-a-model-at-its-own-address). A Mac
+doesn't say whose it is, so read that line when you share one.
 
 ```sh
 lnk model list --fit
@@ -37,6 +40,7 @@ lnk model list --start
 lnk model runtime list
 ```
 
+With no model to list, `list` names each runtime that answers.
 `runtimes` gives each runtime one state: `running` when it serves
 models, `no models` when it answers and serves none, and `not
 answering` for an address you added that doesn't answer now.
@@ -59,17 +63,16 @@ other OpenAI-compatible server, add `--upstream <url>`.
 
 ## Uninstall a model
 
-It deletes the model from Ollama and frees its disk space.
+It deletes the model from Ollama and frees its disk space. A model another runtime serves is
+named with that runtime, where you delete it.
 
 ```sh
 lnk model delete qwen3
 ```
 
-[`lnk uninstall`](../../../../../../docs/more/modules/guide.md#uninstall) offers the models module's two parts: `models`, every
-model Ollama runs here and the runtimes you added, and on a Mac
-`ollama`, the Ollama app. Ollama on Linux is a system service its own
-installer set up as root, which stays: remove it as Ollama's
-documentation says.
+[`lnk uninstall`](../../../../../../docs/more/modules/guide.md#uninstall) leaves Ollama and every model in it, even one Link downloaded. It
+removes only `runtimes`, Link's list of the runtimes you added. To
+delete Ollama itself, follow Ollama's documentation.
 
 ## Use it from your agent
 
@@ -81,3 +84,7 @@ find a note by what it means, not only its words.
 ```sh
 lnk model install qwen3-embedding
 ```
+
+The install says how many passages of each agent's notes can be searched
+by meaning so far. The rest are read while its memory runs, and
+[`lnk agent show`](../../../../agent/docs/agents/models/agent/README.md#set-its-model-and-how-hard-it-thinks) says how far that is.

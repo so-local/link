@@ -105,11 +105,22 @@ impl Settings {
     /// laid out on this machine ([`Sandbox::resolve`]). On `route`: as
     /// they say, or routed, as through an exit, always behind its proxy.
     pub fn spec_of(&self, name: &str, route: Route) -> link_sandbox_client::Spec {
-        let spec = crate::sandbox_file::of(&self.name).resolve(
-            &Grants::of(name).spec,
-            &self.folder(),
+        self.spec_with(
+            &crate::sandbox_file::of(&self.name),
+            &Grants::of(name),
             route,
-        );
+        )
+    }
+
+    /// [`Self::spec_of`], by its `sandbox` file and its harness's `grants`
+    /// as they were read.
+    pub fn spec_with(
+        &self,
+        sandbox: &crate::sandbox_file::Sandbox,
+        grants: &Grants,
+        route: Route,
+    ) -> link_sandbox_client::Spec {
+        let spec = sandbox.resolve(&grants.spec, &self.folder(), route);
         spec.on(link_sandbox_contract::spec::Os::here())
             .unwrap_or_default()
     }
@@ -158,23 +169,24 @@ impl Settings {
         )
     }
 
-    /// The upstream of harness `name`'s proxy, when it has one: sandboxed
-    /// but not on `[network] mode = "host"`, its only network, `direct`
-    /// unless routed elsewhere, reaching what its `[internet]` grants or
-    /// no host at all; routed (an exit), always; with no sandbox,
-    /// `direct`, beside it, advice it may ignore (an exit refused as it
-    /// starts). None: sandboxed on the network as it is.
-    pub fn proxy_of(&self, name: &str) -> Option<String> {
-        if let Some(upstream) = &self.upstream {
-            return Some(upstream.clone());
-        }
-        // A sandboxed harness is behind its proxy whatever it reaches: the
-        // proxy serves the harness's own port and carries Link's ways in,
-        // with no internet as with some. Only the network as it is has
-        // none. With no wall, a proxy for what doesn't need one (its
-        // tools, the log, `stop`).
-        let proxied = !self.sandbox || !self.spec_of(name, Route::Direct).host_network();
-        proxied.then(|| "direct".to_string())
+    /// The upstream of its harness's proxy, which every harness has: its
+    /// route (an exit), else `direct`. Behind it or beside it
+    /// ([`Self::behind_proxy`]), the proxy serves Link's ways in (its
+    /// tools, its memory, its model's key, the log and `stop`).
+    pub fn proxy_upstream(&self) -> String {
+        self.upstream
+            .clone()
+            .unwrap_or_else(|| "direct".to_string())
+    }
+
+    /// Whether harness `name` runs behind its proxy, its only network:
+    /// sandboxed and routed (an exit), always; sandboxed, unless its spec
+    /// gives it the network as it is (`[network] mode = "host"`). Not:
+    /// its proxy beside it on this machine's loopback, advice its own
+    /// traffic isn't held to, with no sandbox or on the network as it is.
+    pub fn behind_proxy(&self, name: &str) -> bool {
+        self.sandbox
+            && (self.upstream.is_some() || !self.spec_of(name, Route::Direct).host_network())
     }
 
     /// The harness it runs.

@@ -5,6 +5,10 @@
 use super::features::{Feature, Honor};
 use crate::asp;
 
+/// The longest a live state export or import waits for running turns to
+/// end, whichever harness answers it.
+pub const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(2 * 60);
+
 /// One thing a switch leaves behind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Behind {
@@ -413,6 +417,7 @@ mod content_tests {
             sessions: Some(vec![asp::forms::Session {
                 evidence: None,
                 harness: None,
+                tools: None,
                 session_id: SessionId::new("one"),
                 title: None,
                 updates: vec![

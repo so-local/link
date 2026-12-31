@@ -4,45 +4,27 @@ use super::When;
 use super::*;
 
 impl Store for Files {
-    fn delete_work(
-        &self,
-        agent: &Agent,
-        thread: &Thread,
-        scope: &link_interactions::control::DeleteScope,
-    ) -> anyhow::Result<()> {
-        self.delete_retained(agent, thread, scope)
+    fn rest(&self) {
+        self.rest_after(super::recent::IDLE);
+    }
+
+    fn erase(&self, agent: &Agent, thread: &Thread) -> anyhow::Result<()> {
+        self.erase_kept(agent, thread)
+    }
+
+    fn mark_waiting(&self, agent: &Agent, thread: &Thread, id: &str) -> anyhow::Result<()> {
+        self.keep_mark(agent, thread, id)
+    }
+
+    fn unmark(&self, agent: &Agent, thread: &Thread, id: &str) -> anyhow::Result<()> {
+        self.drop_mark(agent, thread, id)
+    }
+
+    fn marked(&self, agent: &Agent) -> Vec<(Thread, Vec<String>)> {
+        self.marks_of(agent)
     }
     fn config(&self, agent: &Agent) -> anyhow::Result<Config> {
-        use std::os::unix::fs::MetadataExt;
-        let path = self.agents.paths(agent)?.config;
-        if let Some(held) = self
-            .held
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .get(agent)
-        {
-            return Ok(held.duplicate());
-        }
-        let reading = || format!("reading {} (lnk agent start writes it)", path.display());
-        let (home, name) = parted(&path)?;
-        let file = Held::root(home, false)
-            .and_then(|home| {
-                home.ok_or(std::io::ErrorKind::NotFound)?
-                    .open(name, libc::O_RDONLY, 0)
-            })
-            .within(When(&reading))?;
-        let meta = file.metadata().within(When(&reading))?;
-        let stamp = (meta.dev(), meta.ino(), meta.len(), meta.modified().ok());
-        let mut configs = self.configs.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((seen, config)) = configs.get(agent)
-            && *seen == stamp
-        {
-            return Ok(config.duplicate());
-        }
-        let bytes = read_open(file, CONFIG_MAX).within(When(&reading))?;
-        let config: Config = link_files::saved::parse_json(&bytes).within(When(&reading))?;
-        configs.insert(agent.clone(), (stamp, config.duplicate()));
-        Ok(config)
+        Ok(self.settings(agent)?.duplicate())
     }
 
     fn set_config(&self, agent: &Agent, config: &Config) -> anyhow::Result<()> {
@@ -53,7 +35,7 @@ impl Store for Files {
             .unwrap_or_else(|e| e.into_inner())
             .get_mut(agent)
         {
-            *held = config.duplicate();
+            *held = Arc::new(config.duplicate());
             return Ok(());
         }
         // Readable only by the user: it may hold a key.
@@ -141,31 +123,27 @@ impl Store for Files {
     }
 
     fn skills(&self, agent: &Agent) -> anyhow::Result<Vec<Skill>> {
-        // Kept off this machine: listed and read through the storage
-        // bridge alone, each named as its folder is.
+        // Kept off this machine: read through the storage bridge alone,
+        // the folder at once, each named as its folder is.
         if let Some((store, whose)) =
             self.placed(agent, link_store_contract::storage::Collection::Skills)?
         {
             use link_store_contract::store::Store as _;
             let folder = format!("{}/", link_harness_contract::harness::layout::SKILLS);
-            let mut names: Vec<String> = store
-                .file_list(&whose, &folder)?
-                .iter()
-                .filter_map(|path| {
+            let mut named: Vec<(String, Vec<u8>)> = store
+                .files_read(&whose, &folder)?
+                .into_iter()
+                .filter_map(|(path, bytes, _)| {
                     let rest = path.strip_prefix(&folder)?;
                     let (name, file) = rest.split_once('/')?;
                     (file == skill::FILE && skill::check_name(name).is_ok())
-                        .then(|| name.to_string())
+                        .then(|| (name.to_string(), bytes))
                 })
                 .collect();
-            names.sort();
-            names.dedup();
+            // The first SKILLS_MAX by name, as a folder's are.
+            named.sort_by(|a, b| a.0.cmp(&b.0));
             let mut skills = Vec::new();
-            for name in names.into_iter().take(SKILLS_MAX) {
-                let path = format!("{folder}{name}/{}", skill::FILE);
-                let Some((bytes, _)) = store.file_read(&whose, &path)? else {
-                    continue;
-                };
+            for (name, bytes) in named.into_iter().take(SKILLS_MAX) {
                 let text = &bytes[..bytes.len().min(INSTRUCTIONS_MAX as usize)];
                 if let Ok(found) = skill::parse(&String::from_utf8_lossy(text))
                     && found.name == name
@@ -211,15 +189,10 @@ impl Store for Files {
 
     fn read_from(&self, agent: &Agent, thread: &Thread, first: u64) -> anyhow::Result<Vec<Event>> {
         let folder = self.folder(agent, thread, false)?;
-        let folder = match (self.kept(agent, folder.as_ref())?, folder) {
+        let folder = match (self.kept(agent, thread, folder.as_ref())?, folder) {
             (Some(Way::Driver(name)), _) => {
                 let (driver, whose) = self.driver(agent, &name)?;
-                let key = (
-                    format!("store.{name}"),
-                    agent.owner().into(),
-                    agent.id().into(),
-                    thread.name().into(),
-                );
+                let key = driven(agent, thread, &name);
                 return self.recent.read(key, first, |from| {
                     driver
                         .read(&whose, thread.name(), from)?
@@ -229,15 +202,9 @@ impl Store for Files {
                 });
             }
             (Some(Way::Compact), Some(folder)) => {
-                let key = (
-                    "compact".into(),
-                    agent.owner().into(),
-                    agent.id().into(),
-                    thread.name().into(),
-                );
-                return self
-                    .recent
-                    .read(key, first, |from| frames::read(&folder, from));
+                return self.recent.read(compact_key(agent, thread), first, |from| {
+                    frames::read(&folder, from)
+                });
             }
             (Some(Way::Log), Some(folder)) => folder,
             _ => return Ok(Vec::new()),
@@ -256,15 +223,22 @@ impl Store for Files {
         repeat: &Repeat,
     ) -> anyhow::Result<Option<Event>> {
         let folder = self.folder(agent, thread, false)?;
-        match (self.kept(agent, folder.as_ref())?, folder) {
+        match (self.kept(agent, thread, folder.as_ref())?, folder) {
             (Some(Way::Log), Some(folder)) => self
                 .firsts
                 .first(&folder, repeat)
                 .within(format!("reading {}", folder.at(LOG).display())),
-            _ => Ok(self
-                .read(agent, thread)?
-                .into_iter()
-                .find(|event| repeat.names(event))),
+            (Some(Way::Compact), Some(_)) => {
+                let key = compact_key(agent, thread);
+                self.firsts
+                    .first_named(key, repeat, |from| self.read_from(agent, thread, from))
+            }
+            (Some(Way::Driver(name)), _) => {
+                let key = driven(agent, thread, &name);
+                self.firsts
+                    .first_named(key, repeat, |from| self.read_from(agent, thread, from))
+            }
+            _ => Ok(None),
         }
     }
 
@@ -275,69 +249,12 @@ impl Store for Files {
         event: &Event,
         before: &[Event],
     ) -> anyhow::Result<()> {
-        if event.seq == 0 || event.seq > SEQ_MAX {
-            bail!("a conversation holds at most {SEQ_MAX} messages");
-        }
-        let line = link_files::saved::line(event)?;
-        if line.len() as u64 > EVENT_MAX + 1 {
-            bail!("the message is larger than {EVENT_MAX} bytes");
-        }
-        let folder = match self.way(agent, thread)? {
-            (Way::Log, Some(folder)) => folder,
-            (Way::Compact, Some(folder)) => return frames::append(&folder, event.seq, &line),
-            (Way::Driver(name), _) => {
-                let (driver, whose) = self.driver(agent, &name)?;
-                let value = serde_json::from_slice(&line)?;
-                return match driver.append(&whose, thread.name(), &value)? {
-                    Appended::Written => Ok(()),
-                    Appended::Taken(last) if event.seq <= last => bail!(
-                        "lnk-{name} holds number {} of {} already: another turn came first",
-                        event.seq,
-                        thread.name()
-                    ),
-                    Appended::Taken(last) => bail!(
-                        "{} is the next number in {} (lnk-{name}), not {}",
-                        last + 1,
-                        thread.name(),
-                        event.seq
-                    ),
-                };
-            }
-            (_, None) => bail!("{} has no folder to keep it in", thread.name()),
-        };
-        let path = folder.at(LOG);
-        let writing = || format!("writing {}", path.display());
-        let mut file = folder
-            .open(LOG, libc::O_RDWR | libc::O_CREAT, 0o600)
-            .within(When(&writing))?;
-        // One writer at a time, of any process: the last number is read
-        // and the next written while it's held.
-        nofollow::lock_fd(file.as_raw_fd(), libc::LOCK_EX).within(When(&writing))?;
-        let last = last_seq(&mut file, true)
-            .within(When(&writing))?
-            .unwrap_or_default();
-        if event.seq <= last {
-            bail!(
-                "{} holds number {} already: another turn came first",
-                path.display(),
-                event.seq
-            );
-        }
-        if event.seq != last + 1 {
-            bail!(
-                "{} is the next number in {}, not {}",
-                last + 1,
-                path.display(),
-                event.seq
-            );
-        }
-        file.seek(std::io::SeekFrom::End(0))
-            .within(When(&writing))?;
-        file.write_all(&line).within(When(&writing))?;
-        drop(file);
-        if self.copy(agent, thread, event, before).is_err() {
+        self.append_kept(agent, thread, event, before)?;
+        // Committed: a chat's record follows it, and a record that can't
+        // is made right at its next message.
+        if let Err(err) = self.noted(agent, thread, event) {
             crate::warn!(
-                "event {} committed; its conversation copy could not be updated",
+                "event {} committed; its chat's record could not be updated: {err:#}",
                 event.seq
             );
         }
@@ -346,10 +263,36 @@ impl Store for Files {
 
     fn last_events(&self, agent: &Agent, thread: &Thread, n: u64) -> anyhow::Result<Vec<Event>> {
         let folder = self.folder(agent, thread, false)?;
-        let last = match (self.kept(agent, folder.as_ref())?, &folder) {
+        let last = match (self.kept(agent, thread, folder.as_ref())?, &folder) {
             (Some(Way::Driver(name)), _) => {
-                let (driver, whose) = self.driver(agent, &name)?;
-                driver.last(&whose, thread.name())?
+                let key = driven(agent, thread, &name);
+                match (self.recent.last(&key), self.recent.held_from(&key)) {
+                    (Some(last), _) => last,
+                    // What's held, read again with what's newer: one call
+                    // to its store, which says the last number too.
+                    (None, Some(from)) => {
+                        let events = self.read_from(agent, thread, from)?;
+                        let last = events.last().map_or(0, |e| e.seq);
+                        let first = last.saturating_sub(n.saturating_sub(1)).max(1);
+                        if n == 0 || last == 0 {
+                            return Ok(Vec::new());
+                        }
+                        if events.first().is_some_and(|e| e.seq <= first) {
+                            let at = events.partition_point(|e| e.seq < first);
+                            return Ok(events[at..].to_vec());
+                        }
+                        last
+                    }
+                    (None, None) => {
+                        let (driver, whose) = self.driver(agent, &name)?;
+                        let last = driver.last(&whose, thread.name())?;
+                        if last == 0 {
+                            // All of it, read: held as any read is.
+                            self.recent.read(key, 1, |_| Ok(Vec::new()))?;
+                        }
+                        last
+                    }
+                }
             }
             (Some(Way::Compact), Some(folder)) => frames::last(folder)?,
             (Some(Way::Log), Some(folder)) => log_last(folder)?,
@@ -363,62 +306,105 @@ impl Store for Files {
 
     fn threads(&self, agent: &Agent) -> anyhow::Result<Vec<Thread>> {
         let mut threads = Vec::new();
-        for (named, folder) in self.each_folder(agent) {
-            if folder.kind("fork.pending").is_some() {
-                continue;
-            }
-            let Some(way) =
-                kept_in(&folder)?.or_else(|| folder.kind("thread.json").map(|_| Way::Log))
-            else {
-                continue;
-            };
-            threads.push(self.thread_in(agent, &folder, &named, &way)?);
+        for folder in self.each_folder(agent) {
+            let (named, folder) = folder?;
+            threads.extend(self.thread_of(agent, &named, &folder)?);
         }
-        threads.sort_by(|a, b| a.name().cmp(b.name()));
-        threads.dedup();
-        Ok(threads)
+        let apart = self.threads_apart(agent, |_, err| Err(err))?;
+        threads.extend(apart.into_iter().map(|(thread, _)| thread));
+        Ok(in_order(threads))
+    }
+
+    fn listed(&self, agent: &Agent) -> anyhow::Result<Vec<Thread>> {
+        // Their folder unread, or the store they're kept in, fails them
+        // all; one's own folder, only that one.
+        if let Some(conversations) = self.conversations(agent, false)? {
+            conversations
+                .names()
+                .within(format!("reading {}", conversations.path.display()))?;
+        }
+        let mut threads = Vec::new();
+        for (named, folder) in self.folders_opened(agent) {
+            match self.thread_of(agent, &named, &folder) {
+                Ok(thread) => threads.extend(thread),
+                Err(err) if matches!(kept_in(&folder), Ok(Some(Way::Driver(_)))) => {
+                    return Err(err);
+                }
+                Err(err) => {
+                    crate::warn!(
+                        "a conversation left out, {}: {err:#}",
+                        folder.path.display()
+                    )
+                }
+            }
+        }
+        let apart = self.threads_apart(agent, |name, err| {
+            crate::warn!("the chats kept at {name} left out: {err:#}");
+            Ok(())
+        })?;
+        threads.extend(apart.into_iter().map(|(thread, _)| thread));
+        Ok(in_order(threads))
     }
 
     fn tools(&self, agent: &Agent, thread: &Thread) -> anyhow::Result<Option<Vec<String>>> {
-        // Kept with the conversation, off this machine: an error there
-        // fails the turn rather than give it every tool.
-        if let Some((driver, whose)) = self.conversations_off(agent)? {
-            return driver.tools_read(&whose, thread.name());
+        let folder = self.folder(agent, thread, false)?;
+        let mut tools = match &folder {
+            Some(folder) => tools_in(folder)?,
+            None => None,
+        };
+        // Its place may hold a list too, and so may a driver that kept it
+        // before, where its folder doesn't say how it's kept: it has only
+        // the tools in every one. An error there fails the turn rather
+        // than give it every tool.
+        let stores = match folder.as_ref().map_or(Ok(None), kept_in)? {
+            Some(_) => self
+                .place_off(
+                    agent,
+                    link_store_contract::storage::Collection::Conversations,
+                )?
+                .into_iter()
+                .collect(),
+            None => self.stores_of(agent, thread)?,
+        };
+        for name in stores {
+            let read = |driver: &dyn link_store_contract::store::Store, whose: &_| {
+                driver.tools_read(whose, thread.name())
+            };
+            if let Some(list) = self.asked(agent, &name, read)? {
+                tools = Some(match tools {
+                    Some(had) => had.into_iter().filter(|t| list.contains(t)).collect(),
+                    None => list,
+                });
+            }
         }
-        let Some(folder) = self.folder(agent, thread, false)? else {
-            return Ok(None);
-        };
-        let path = folder.at(TOOLS);
-        let bytes = match folder.read(TOOLS, TOOLS_FILE_MAX) {
-            Ok(bytes) => bytes,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            // Unreadable, it narrows to nothing rather than to every tool.
-            Err(err) => return Err(err).within(format!("reading {}", path.display())),
-        };
-        let tools = link_store_contract::store::folder::read_tools(&bytes)
-            .within(format!("reading {}", path.display()))?;
-        Ok(Some(tools))
+        Ok(tools)
     }
 
     fn narrow_tools(&self, agent: &Agent, thread: &Thread, tools: &[String]) -> anyhow::Result<()> {
-        if let Some((driver, whose)) = self.conversations_off(agent)? {
-            // Narrowed by the driver in one step, never on this disk.
-            return driver
-                .tools_narrow(&whose, thread.name(), tools)
-                .map(|_| ());
-        }
         let narrowed: Vec<String> = match self.tools(agent, thread)? {
             Some(had) => tools.iter().filter(|t| had.contains(t)).cloned().collect(),
             None => tools.to_vec(),
         };
+        let folder = self.folder(agent, thread, false)?;
+        if folder.as_ref().map_or(Ok(None), kept_in)?.is_none()
+            && let Some(name) = self.apart(agent, thread)?
+        {
+            // One its folder holds already, from when new ones were kept in
+            // it, is what it has if it begins there after all.
+            if let Some(folder) = &folder
+                && tools_in(folder)?.is_some()
+            {
+                super::kept::write_tools(folder, &narrowed)?;
+            }
+            self.begins_at(agent, thread, &name)?;
+            // Narrowed by the driver in one step, never on this disk.
+            let (driver, whose) = self.driver(agent, &name)?;
+            return driver
+                .tools_narrow(&whose, thread.name(), &narrowed)
+                .map(|_| ());
+        }
         let folder = self.made(agent, thread)?;
-        // Whole or not at all.
-        folder
-            .write(
-                TOOLS,
-                &link_store_contract::store::folder::tools_file(&narrowed)?,
-            )
-            .within(format!("writing {}", folder.at(TOOLS).display()))?;
+        super::kept::write_tools(&folder, &narrowed)?;
         // Narrowed before its first event: its copy names its thread, which
         // its folder's name can't (`:` is `-` there), so a move reads it
         // back as itself.
@@ -443,6 +429,7 @@ impl Store for Files {
                 let (driver, whose) = self.driver(agent, &name)?;
                 let took = driver.take(&whose, thread.name(), holder, self.lapse(agent))?;
                 if took != link_store_contract::store::Took::Held {
+                    self.recent.leased(driven(agent, thread, &name));
                     self.clear_interrupt(agent, thread, folder.as_ref());
                 }
                 return Ok(match took {
@@ -460,63 +447,19 @@ impl Store for Files {
             started: secs(),
             renewed: secs(),
         };
-        // At most a few tries: another process taking the lapsed lease
-        // at once makes this one see it held.
-        for _ in 0..4 {
-            // Read first: a lease renewed lately is held, and nothing is
-            // written.
-            let judged = match folder.read(TURN, MARK_MAX) {
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    match folder.write_new(TURN, &serde_json::to_vec(&lease)?) {
-                        Ok(()) => {
-                            let _ = folder.remove(INTERRUPT);
-                            return Ok(Took::Took);
-                        }
-                        Err(_) if folder.kind(TURN).is_some() => continue,
-                        Err(err) => return Err(err),
-                    }
-                }
-                read => read.ok(),
-            };
-            let lapse = self.lapse(agent);
-            if !self.lapsed_as(&folder, judged.as_deref(), lapse) {
-                return Ok(Took::Held);
-            }
-            // Taken over by one taker at a time, and only while it's the
-            // lease judged lapsed: replaced in one move, never removed,
-            // so no other finds it gone and takes it as new.
-            if let Err(err) = folder.dir.create_new(OsStr::new(TAKE), 0o600) {
-                // Left by a taker that crashed: let go, as a lease is.
-                let left = folder
-                    .modified(TAKE)
-                    .is_some_and(|at| at.elapsed().unwrap_or_default() >= lapse);
-                if err.kind() == std::io::ErrorKind::AlreadyExists && left {
-                    let _ = folder.remove(TAKE);
-                    continue;
-                }
-                return Ok(Took::Held);
-            }
-            let took = match folder.read(TURN, MARK_MAX).ok() == judged {
-                true => folder
-                    .write(TURN, &serde_json::to_vec(&lease)?)
-                    .within(format!("writing {}", folder.at(TURN).display()))
-                    .map(|()| true),
-                false => Ok(false),
-            };
-            let _ = folder.remove(TAKE);
-            if took? {
-                let _ = folder.remove(INTERRUPT);
-                return Ok(Took::Lapsed);
-            }
+        let took = self.take_lease(&folder, &lease, self.lapse(agent));
+        if !matches!(took, Ok(Took::Took | Took::Lapsed)) {
+            self.over(&folder, holder);
         }
-        Ok(Took::Held)
+        took
     }
 
     fn renew_turn(&self, agent: &Agent, thread: &Thread, holder: &str) -> anyhow::Result<()> {
         let folder = self.folder(agent, thread, false)?;
-        if let Some(name) = self.driver_of(agent, folder.as_ref()) {
+        if let Some(name) = self.driver_of(agent, thread, folder.as_ref()) {
             let (driver, whose) = self.driver(agent, &name)?;
             if !driver.renew(&whose, thread.name(), holder)? {
+                self.recent.released(&driven(agent, thread, &name));
                 bail!("the turn's lease isn't this turn's any more");
             }
             return Ok(());
@@ -534,7 +477,8 @@ impl Store for Files {
 
     fn end_turn(&self, agent: &Agent, thread: &Thread, holder: &str) -> anyhow::Result<()> {
         let folder = self.folder(agent, thread, false)?;
-        if let Some(name) = self.driver_of(agent, folder.as_ref()) {
+        if let Some(name) = self.driver_of(agent, thread, folder.as_ref()) {
+            self.recent.released(&driven(agent, thread, &name));
             let (driver, whose) = self.driver(agent, &name)?;
             let held = driver
                 .leases(&whose, self.lapse(agent))?
@@ -549,10 +493,11 @@ impl Store for Files {
             return Ok(());
         };
         if self.lease(&folder).is_some_and(|l| l.holder == holder) {
-            let _ = folder.remove(INTERRUPT);
+            link_format::aside_unless_missing(&folder.at(INTERRUPT), folder.remove(INTERRUPT));
             folder
                 .remove(TURN)
                 .within(format!("ending the turn in {}", folder.path.display()))?;
+            self.over(&folder, holder);
         }
         Ok(())
     }
@@ -561,7 +506,7 @@ impl Store for Files {
         let Ok(folder) = self.folder(agent, thread, false) else {
             return false;
         };
-        if let Some(name) = self.driver_of(agent, folder.as_ref()) {
+        if let Some(name) = self.driver_of(agent, thread, folder.as_ref()) {
             let Ok((driver, whose)) = self.driver(agent, &name) else {
                 return false;
             };
@@ -579,7 +524,7 @@ impl Store for Files {
     }
 
     fn interrupt_turn(&self, agent: &Agent, thread: &Thread) -> anyhow::Result<()> {
-        if self.marks_held(agent) {
+        if self.marked_apart(agent, thread) {
             self.marks()
                 .interrupted
                 .insert((agent.clone(), thread.name().to_string()));
@@ -592,7 +537,7 @@ impl Store for Files {
     }
 
     fn interrupted(&self, agent: &Agent, thread: &Thread) -> bool {
-        if self.marks_held(agent) {
+        if self.marked_apart(agent, thread) {
             return self
                 .marks()
                 .interrupted
@@ -604,100 +549,82 @@ impl Store for Files {
             .is_some_and(|folder| folder.kind(INTERRUPT).is_some())
     }
 
-    fn set_recovered(&self, agent: &Agent, thread: &Thread, seq: u64) -> anyhow::Result<()> {
-        if self.marks_held(agent) {
-            self.marks()
-                .recovered
-                .insert((agent.clone(), thread.clone()), seq);
-            return Ok(());
-        }
-        let folder = self.made(agent, thread)?;
-        let kept = serde_json::json!({"thread": thread.name(), "seq": seq});
-        folder
-            .write(RECOVERED, kept.to_string().as_bytes())
-            .within(format!("writing {}", folder.at(RECOVERED).display()))
+    fn set_recovered(&self, agent: &Agent, thread: &Thread, kept: Owing) -> anyhow::Result<()> {
+        self.keep_recovered(agent, thread, true, |all| all.push(kept))
     }
 
-    fn take_recovered(&self, agent: &Agent) -> Vec<(Thread, u64)> {
-        if self.marks_held(agent) {
-            let mut marks = self.marks();
-            let mut taken = Vec::new();
-            marks.recovered.retain(|(whose, thread), seq| {
-                let mine = whose == agent;
-                if mine {
-                    taken.push((thread.clone(), *seq));
-                }
-                !mine
-            });
-            taken.sort();
-            return taken;
-        }
+    fn take_recovered(&self, agent: &Agent) -> Vec<(Thread, Owing)> {
+        let each = |(thread, kept): (Thread, Vec<Owing>)| {
+            kept.into_iter().map(move |kept| (thread.clone(), kept))
+        };
         static TAKES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let mut taken = Vec::new();
-        for (name, folder) in self.each_folder(agent) {
+        // Held as one is added or let go, so none is taken twice.
+        let mut marks = self.marks();
+        let (mine, others) = std::mem::take(&mut marks.recovered)
+            .into_iter()
+            .partition(|((whose, _), _)| whose == agent);
+        marks.recovered = others;
+        let mine: std::collections::BTreeMap<_, _> = mine;
+        let mut taken: Vec<(Thread, Owing)> = mine
+            .into_iter()
+            .flat_map(|((_, thread), kept)| each((thread, kept)))
+            .collect();
+        for (name, folder) in self.folders_opened(agent) {
             // Moved aside first, under a name of its own: one taker only.
             let n = TAKES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let aside = format!("{RECOVERED}.{}-{n}", std::process::id());
             if folder.rename(RECOVERED, &aside).is_err() {
                 continue;
             }
-            let kept = recovered_in(&folder, &aside, &name);
-            let _ = folder.remove(&aside);
-            taken.extend(kept);
+            match recovered_in(&folder, &aside, &name) {
+                Ok(kept) => {
+                    link_format::aside_unless_missing(&folder.at(&aside), folder.remove(&aside));
+                    taken.extend(kept.into_iter().flat_map(each));
+                }
+                Err(err) => {
+                    // One that isn't a list stays aside.
+                    if matches!(err, Unread::Now(_))
+                        && let Err(err) = folder.rename(&aside, RECOVERED)
+                    {
+                        crate::warn!("putting {} back: {err}", folder.at(&aside).display());
+                    }
+                    crate::warn!("answers kept for the chat left out: {:#}", err.why());
+                }
+            }
         }
         taken.sort();
         taken
     }
 
-    fn recovered(&self, agent: &Agent) -> Vec<(Thread, u64)> {
-        if self.marks_held(agent) {
-            let mut kept: Vec<(Thread, u64)> = self
-                .marks()
-                .recovered
-                .iter()
-                .filter(|((whose, _), _)| whose == agent)
-                .map(|((_, thread), seq)| (thread.clone(), *seq))
-                .collect();
-            kept.sort();
-            return kept;
-        }
-        let mut kept: Vec<(Thread, u64)> = self
-            .each_folder(agent)
-            .into_iter()
-            .filter_map(|(name, folder)| recovered_in(&folder, RECOVERED, &name))
+    fn recovered(&self, agent: &Agent) -> Vec<(Thread, Owing)> {
+        let each = |(thread, kept): (Thread, Vec<Owing>)| {
+            kept.into_iter().map(move |kept| (thread.clone(), kept))
+        };
+        let held: Vec<(Thread, Vec<Owing>)> = self
+            .marks()
+            .recovered
+            .iter()
+            .filter(|((whose, _), _)| whose == agent)
+            .map(|((_, thread), kept)| (thread.clone(), kept.clone()))
+            .collect();
+        let mut kept: Vec<(Thread, Owing)> = self
+            .folders_opened(agent)
+            .filter_map(|(name, folder)| {
+                recovered_in(&folder, RECOVERED, &name)
+                    .map_err(Unread::why)
+                    .inspect_err(|err| crate::warn!("answers kept for the chat left out: {err:#}"))
+                    .ok()
+                    .flatten()
+            })
+            .chain(held)
+            .flat_map(each)
             .collect();
         kept.sort();
         kept
     }
 
-    fn drop_recovered(&self, agent: &Agent, thread: &Thread, seq: u64) -> anyhow::Result<()> {
-        if self.marks_held(agent) {
-            let mut marks = self.marks();
-            let key = (agent.clone(), thread.clone());
-            // Only that answer's: one kept since stays.
-            if marks.recovered.get(&key) == Some(&seq) {
-                marks.recovered.remove(&key);
-            }
-            return Ok(());
-        }
-        let Some(folder) = self.folder(agent, thread, false)? else {
-            return Ok(());
-        };
-        let ours = Some((thread.clone(), seq));
-        if recovered_in(&folder, RECOVERED, &thread.folder()) != ours {
-            return Ok(());
-        }
-        // Only that answer's: one kept since goes back.
-        let aside = format!("{RECOVERED}.{}", link_files::random_token()?);
-        if folder.rename(RECOVERED, &aside).is_err() {
-            return Ok(());
-        }
-        if recovered_in(&folder, &aside, &thread.folder()) != ours {
-            let _ = folder.dir.link(OsStr::new(&aside), OsStr::new(RECOVERED));
-        }
-        folder
-            .remove(&aside)
-            .within(format!("removing {}", folder.at(&aside).display()))
+    fn drop_recovered(&self, agent: &Agent, thread: &Thread, kept: Owing) -> anyhow::Result<()> {
+        self.keep_recovered(agent, thread, false, |all| all.retain(|one| *one != kept))
     }
 
     fn tool_lists(&self, agent: &Agent) -> Option<Lists> {
@@ -772,10 +699,16 @@ impl Store for Files {
         let lapse = self.lapse(agent);
         let mut threads = Vec::new();
         let mut drivers = std::collections::BTreeMap::<String, Vec<String>>::new();
-        for (named, folder) in self.each_folder(agent) {
-            if let Some(name) = self.driver_of(agent, Some(&folder)) {
-                drivers.entry(name).or_default().push(named);
-                continue;
+        let mut here = std::collections::BTreeSet::new();
+        for (named, folder) in self.folders_opened(agent) {
+            match kept_in(&folder) {
+                Ok(Some(Way::Driver(name))) => {
+                    drivers.entry(name).or_default().push(named);
+                    continue;
+                }
+                Ok(Some(_)) => drop(here.insert(named.clone())),
+                Ok(None) => {}
+                Err(err) => crate::warn!("a turn left out: {err:#}"),
             }
             if folder.kind(TURN).is_none() || !self.lapsed(&folder, lapse) {
                 continue;
@@ -791,7 +724,19 @@ impl Store for Files {
                 threads.push(thread);
             }
         }
-        // A driver's leases: of a conversation whose folder says so.
+        // A driver's leases: of a conversation whose folder says so, or of
+        // one no folder says anything of.
+        let apart = match self.stores_apart(agent) {
+            Ok(apart) => apart,
+            Err(err) => {
+                crate::warn!("the turns of chats kept elsewhere left out: {err:#}");
+                Vec::new()
+            }
+        };
+        let marked: Vec<String> = drivers.values().flatten().cloned().collect();
+        for name in &apart {
+            drivers.entry(name.clone()).or_default();
+        }
         for (name, folders) in drivers {
             let Ok((driver, whose)) = self.driver(agent, &name) else {
                 continue;
@@ -800,9 +745,12 @@ impl Store for Files {
                 continue;
             };
             for lease in leases.into_iter().filter(|l| l.lapsed) {
-                if let Ok(thread) = Thread::new(&lease.thread)
-                    && folders.contains(&thread.folder())
-                {
+                let Ok(thread) = Thread::new(&lease.thread) else {
+                    continue;
+                };
+                let folder = thread.folder();
+                let unsaid = !marked.contains(&folder) && !here.contains(&folder);
+                if folders.contains(&folder) || (unsaid && apart.contains(&name)) {
                     threads.push(thread);
                 }
             }
@@ -810,4 +758,213 @@ impl Store for Files {
         threads.sort();
         threads
     }
+}
+
+impl Files {
+    /// Writes `lease` in `folder` where no other holds it, or the one that
+    /// does lapsed. At most a few tries: another process taking the lapsed
+    /// lease at once makes this one see it held.
+    fn take_lease(
+        &self,
+        folder: &Held,
+        lease: &Lease,
+        lapse: std::time::Duration,
+    ) -> anyhow::Result<Took> {
+        for _ in 0..4 {
+            // Read first: a lease renewed lately is held, and nothing is
+            // written.
+            let judged = match folder.read(TURN, MARK_MAX) {
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    self.live(folder, &lease.holder);
+                    match folder.write_new(TURN, &serde_json::to_vec(lease)?) {
+                        Ok(()) => {
+                            link_format::aside_unless_missing(
+                                &folder.at(INTERRUPT),
+                                folder.remove(INTERRUPT),
+                            );
+                            return Ok(Took::Took);
+                        }
+                        Err(_) if folder.kind(TURN).is_some() => continue,
+                        Err(err) => return Err(err),
+                    }
+                }
+                read => read.ok(),
+            };
+            if !self.lapsed_as(folder, judged.as_deref(), lapse) {
+                return Ok(Took::Held);
+            }
+            // Taken over by one taker at a time, and only while it's the
+            // lease judged lapsed: replaced in one move, never removed,
+            // so no other finds it gone and takes it as new.
+            if let Err(err) = folder.dir.create_new(OsStr::new(TAKE), 0o600) {
+                // Left by a taker that crashed: let go, as a lease is.
+                let left = folder
+                    .modified(TAKE)
+                    .is_some_and(|at| at.elapsed().unwrap_or_default() >= lapse);
+                if err.kind() == std::io::ErrorKind::AlreadyExists && left {
+                    link_format::Reported::reported(folder.remove(TAKE), "remove the turn's claim");
+                    continue;
+                }
+                return Ok(Took::Held);
+            }
+            self.live(folder, &lease.holder);
+            let took = match folder.read(TURN, MARK_MAX).ok() == judged {
+                true => folder
+                    .write(TURN, &serde_json::to_vec(lease)?)
+                    .within(format!("writing {}", folder.at(TURN).display()))
+                    .map(|()| true),
+                false => Ok(false),
+            };
+            link_format::Reported::reported(folder.remove(TAKE), "remove the turn's claim");
+            if took? {
+                if let Some(crashed) = judged
+                    .as_deref()
+                    .and_then(|bytes| serde_json::from_slice::<Lease>(bytes).ok())
+                {
+                    self.over(folder, &crashed.holder);
+                }
+                link_format::aside_unless_missing(&folder.at(INTERRUPT), folder.remove(INTERRUPT));
+                return Ok(Took::Lapsed);
+            }
+        }
+        Ok(Took::Held)
+    }
+
+    /// Adds `event` where `thread`'s events are kept ([`Store::append`]).
+    fn append_kept(
+        &self,
+        agent: &Agent,
+        thread: &Thread,
+        event: &Event,
+        before: &[Event],
+    ) -> anyhow::Result<()> {
+        if event.seq == 0 || event.seq > SEQ_MAX {
+            bail!("a conversation holds at most {SEQ_MAX} messages");
+        }
+        let line = link_files::saved::line(event)?;
+        // Never kept so deep that it couldn't be read back.
+        let line = depth::clipped(&line);
+        if line.len() as u64 > EVENT_MAX + 1 {
+            bail!("the message is larger than {EVENT_MAX} bytes");
+        }
+        let folder = match self.way(agent, thread)? {
+            (Way::Log, Some(folder)) => folder,
+            (Way::Compact, Some(folder)) => {
+                frames::append(&folder, event.seq, &line, event.lasts)?;
+                return match event.lasts {
+                    true => self.last(agent, &folder),
+                    false => Ok(()),
+                };
+            }
+            (Way::Driver(name), _) => {
+                let (driver, whose) = self.driver(agent, &name)?;
+                let value: serde_json::Value = serde_json::from_slice(&line)?;
+                let key = driven(agent, thread, &name);
+                let appended = driver.append(&whose, thread.name(), &value);
+                if !matches!(appended, Ok(Appended::Written)) {
+                    self.recent.forget(&key);
+                }
+                return match appended? {
+                    Appended::Written => {
+                        // As a read of it would give it.
+                        match event_of(value) {
+                            Ok(event) => self.recent.appended(&key, event),
+                            Err(_) => self.recent.forget(&key),
+                        }
+                        Ok(())
+                    }
+                    Appended::Taken(last) if event.seq <= last => bail!(
+                        "lnk-{name} holds number {} of {} already: another turn came first",
+                        event.seq,
+                        thread.name()
+                    ),
+                    Appended::Taken(last) => bail!(
+                        "{} is the next number in {} (lnk-{name}), not {}",
+                        last + 1,
+                        thread.name(),
+                        event.seq
+                    ),
+                };
+            }
+            (_, None) => bail!("{} has no folder to keep it in", thread.name()),
+        };
+        let path = folder.at(LOG);
+        let writing = || format!("writing {}", path.display());
+        let mut file = folder
+            .open(LOG, libc::O_RDWR | libc::O_CREAT, 0o600)
+            .within(When(&writing))?;
+        // One writer at a time, of any process: the last number is read
+        // and the next written while it's held.
+        nofollow::lock_fd(file.as_raw_fd(), libc::LOCK_EX).within(When(&writing))?;
+        let last = last_seq(&mut file, true)
+            .within(When(&writing))?
+            .unwrap_or_default();
+        if event.seq <= last {
+            bail!(
+                "{} holds number {} already: another turn came first",
+                path.display(),
+                event.seq
+            );
+        }
+        if event.seq != last + 1 {
+            bail!(
+                "{} is the next number in {}, not {}",
+                last + 1,
+                path.display(),
+                event.seq
+            );
+        }
+        file.seek(std::io::SeekFrom::End(0))
+            .within(When(&writing))?;
+        file.write_all(&line).within(When(&writing))?;
+        if event.lasts {
+            file.sync_data().within(When(&writing))?;
+            self.last(agent, &folder).within(When(&writing))?;
+        }
+        drop(file);
+        if let Err(err) = self.copy(agent, thread, event, before) {
+            crate::warn!(
+                "event {} committed; its conversation copy could not be updated: {err:#}",
+                event.seq
+            );
+        }
+        Ok(())
+    }
+}
+
+/// How a conversation kept by driver `name` is held in what this process
+/// last read ([`super::recent::Key`]).
+pub(super) fn driven(agent: &Agent, thread: &Thread, name: &str) -> super::recent::Key {
+    (
+        format!("store.{name}"),
+        agent.owner().into(),
+        agent.id().into(),
+        thread.name().into(),
+    )
+}
+
+/// The same of a conversation kept compact.
+pub(super) fn compact_key(agent: &Agent, thread: &Thread) -> super::recent::Key {
+    driven(agent, thread, "compact")
+}
+
+/// `threads` by name, each once.
+fn in_order(mut threads: Vec<Thread>) -> Vec<Thread> {
+    threads.sort_by(|a, b| a.name().cmp(b.name()));
+    threads.dedup();
+    threads
+}
+
+/// The tools the conversation in `folder` was narrowed to, as its file
+/// says. Unreadable, an error: never every tool.
+fn tools_in(folder: &Held) -> anyhow::Result<Option<Vec<String>>> {
+    let path = folder.at(TOOLS);
+    let bytes = match folder.read(TOOLS, TOOLS_FILE_MAX) {
+        Ok(bytes) => bytes,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(err).within(format!("reading {}", path.display())),
+    };
+    link_store_contract::store::folder::read_tools(&bytes)
+        .within(format!("reading {}", path.display()))
+        .map(Some)
 }

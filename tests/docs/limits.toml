@@ -85,7 +85,7 @@ why = "Agents lists its guides and its parts in one menu."
 
 [[limit.pages.except]]
 address = "/agents/tools"
-at_most = 12
+at_most = 13
 why = "Each tool is a first-class page of the product's center."
 
 [limit.group-pages]
@@ -156,8 +156,8 @@ why = "The address and the headings are one tree."
 [limit.docs-ratio]
 at_most = 3.5
 exponent = 0.7
-of = "Times a package's docs are off its Rust lines to the 0.7"
-why = "Docs grow with the code they explain, more slowly."
+of = "Times a package's docs fall short of its Rust to the 0.7"
+why = "A minimum, growing with the code. Docs have no maximum."
 
 [limit.hook-words]
 at_most = 3

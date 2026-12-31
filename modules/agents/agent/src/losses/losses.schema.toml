@@ -1,0 +1,11 @@
+schema = 1
+# What an agent lost since it last started,
+# `~/.lnk/safe/agents/<name>/losses.toml`.
+kind = "agent losses"
+current = 1
+command = "lnk agent start"
+
+[[files]]
+location = "lnk.agents"
+path = "*/losses.toml"
+encoding = "toml"

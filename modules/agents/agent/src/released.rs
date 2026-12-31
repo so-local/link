@@ -192,7 +192,10 @@ mod tests {
     fn from_takes_only_the_pattern_actions_toml_declares() {
         let actions: toml::Table = include_str!("../actions.toml").parse().unwrap();
         let from = &actions["actions"]["agent.agent.create"]["args"]["from"];
-        assert_eq!(from["pattern"].as_str(), Some("^[a-z][a-z0-9-]*$"));
+        assert_eq!(
+            from["pattern"].as_str(),
+            Some("^([a-z][a-z0-9-]*|transfer:[0-9a-f]{32})$")
+        );
         let agents = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../agents/readymade");
         let released = Released::get();
         let mut folders = 0;

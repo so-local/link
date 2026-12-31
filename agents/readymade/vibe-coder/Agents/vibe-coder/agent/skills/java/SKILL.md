@@ -34,18 +34,9 @@ sh ./gradlew spotlessCheck ktlintCheck detekt   # whichever the project has
 Add `--offline` only if dependencies are cached; otherwise the network
 resolves them. Plain `javac`/`kotlinc` only for single files.
 
-JVM tools (Gradle, Maven, `java`) do not read `HTTPS_PROXY`: behind your
-sandbox's proxy they fail with "Temporary failure in name resolution" for
-repo.maven.apache.org. When `HTTPS_PROXY` is set, pass its host and port
-as properties, for example in a shell:
-```sh
-u=${HTTPS_PROXY#*://}; u=${u#*@}; h=${u%:*}; p=${u##*:}; p=${p%/}
-sh ./gradlew -Dhttps.proxyHost="$h" -Dhttps.proxyPort="$p" test
-sh ./mvnw -Dhttps.proxyHost="$h" -Dhttps.proxyPort="$p" verify
-```
-(Gradle: put them in `GRADLE_OPTS` or `~/.gradle/gradle.properties` as
-`systemProp.https.proxyHost`/`systemProp.https.proxyPort` so the daemon
-gets them too.) Gradle may also be refused its `jspawnhelper`: that is a
+JVM tools (Gradle, Maven, `java`) read no `HTTPS_PROXY`: on Linux your
+sandbox points them at its proxy in `JAVA_TOOL_OPTIONS`, so leave that
+variable as it is. Gradle may also be refused its `jspawnhelper`: that is a
 sandbox refusal, handled as in your instructions.
 
 ## Idioms

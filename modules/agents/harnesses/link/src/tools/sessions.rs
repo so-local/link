@@ -4,23 +4,6 @@ use super::*;
 mod response;
 pub(super) use response::Refused;
 
-/// The longest name a tool may have, for any provider.
-pub(super) const NAME_MAX: usize = 64;
-
-/// `name` as a tool's name for any provider: letters, digits, `_` and
-/// `-` only, at most [`NAME_MAX`].
-pub(super) fn plain_name(name: &str) -> String {
-    name.chars()
-        .map(
-            |c| match c.is_ascii_alphanumeric() || c == '-' || c == '_' {
-                true => c,
-                false => '_',
-            },
-        )
-        .take(NAME_MAX)
-        .collect()
-}
-
 /// A session with one server, kept between turns.
 pub struct Session {
     client: reqwest::Client,
@@ -141,14 +124,20 @@ where
     }
 }
 
-/// The call took longer than its spec lets it, and was cancelled. The
-/// session works.
+/// The call took longer than its spec lets it, and was cancelled before
+/// its server answered, so what it did is unknown: the model is told so,
+/// never that it worked or that it didn't. The session works.
 #[derive(Debug)]
 pub(super) struct TooLong(pub(super) std::time::Duration);
 
 impl std::fmt::Display for TooLong {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "It took longer than {:?}, and was cancelled.", self.0)
+        write!(
+            f,
+            "It took longer than {:?}, and was cancelled before it answered: \
+             its outcome is unknown, so don't assume it did or didn't happen.",
+            self.0
+        )
     }
 }
 
@@ -187,9 +176,12 @@ impl Session {
         timeout: std::time::Duration,
     ) -> anyhow::Result<(Self, Offered)> {
         let deadline = tokio::time::Instant::now() + timeout;
-        let session = tokio::time::timeout_at(deadline, Self::start_new(client, server, timeout))
-            .await
-            .unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long to start")))?;
+        let session = tokio::time::timeout_at(
+            deadline,
+            Self::start_new(client, server, timeout, Grant::Refused),
+        )
+        .await
+        .unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long to start")))?;
         let listed = tokio::time::timeout_at(deadline, session.list())
             .await
             .unwrap_or_else(|_| Err(anyhow::anyhow!("it took too long to list its tools")));
@@ -207,8 +199,9 @@ impl Session {
         client: &reqwest::Client,
         server: &Server,
         timeout: std::time::Duration,
+        grant: Grant,
     ) -> anyhow::Result<Self> {
-        starting(timeout, Grant::Refused, |left| {
+        starting(timeout, grant, |left| {
             Self::start_once(client, server, left)
         })
         .await
@@ -237,6 +230,9 @@ impl Session {
         let mut tools: Vec<(Tool, String)> = Vec::new();
         let mut summaries = HashMap::new();
         let mut reads = std::collections::HashSet::new();
+        let mut known = std::collections::HashSet::new();
+        let mut incomplete = false;
+        let mut left = Vec::new();
         let mut cursor: Option<String> = None;
         // A cursor seen before, or too many pages, ends the list.
         let mut seen = std::collections::HashSet::new();
@@ -246,17 +242,21 @@ impl Session {
                 None => json!({}),
             };
             let page = session.send("tools/list", params).await?;
+            incomplete |= page["_meta"][INCOMPLETE_META] == true;
             for tool in page["tools"].as_array().into_iter().flatten() {
-                if tools.len() >= TOOLS_MAX {
-                    break;
-                }
                 let Some(own) = tool["name"].as_str() else {
                     continue;
                 };
                 let full = format!("{}{SEPARATOR}{own}", server.name);
                 let name = plain_name(&full);
+                if tools.len() >= LISTED_MAX {
+                    crate::warn!("tool {name} left out: over {LISTED_MAX} of one server's");
+                    left.push(name);
+                    continue;
+                }
                 if full.chars().count() > NAME_MAX {
                     crate::warn!("tool {name} left out: its name is over {NAME_MAX} characters");
+                    left.push(name);
                     continue;
                 }
                 let schema = match &tool["inputSchema"] {
@@ -268,14 +268,19 @@ impl Session {
                     crate::warn!(
                         "tool {name} left out: its schema is {size} bytes, over {SCHEMA_MAX}"
                     );
+                    left.push(name);
                     continue;
                 }
                 let description = tool["description"].as_str().unwrap_or_default();
                 if let Some(arguments) = summary(tool) {
                     summaries.insert(name.clone(), arguments);
                 }
-                if tool["annotations"]["readOnlyHint"] == true {
+                let reading = Reading::of(tool);
+                if reading.said {
                     reads.insert(name.clone());
+                }
+                if reading.known {
+                    known.insert(name.clone());
                 }
                 tools.push((
                     Tool {
@@ -287,24 +292,27 @@ impl Session {
                 ));
             }
             match page["nextCursor"].as_str() {
-                Some(next) if tools.len() < TOOLS_MAX && seen.insert(next.to_string()) => {
+                Some(next) if tools.len() < LISTED_MAX && seen.insert(next.to_string()) => {
                     cursor = Some(next.to_string());
                 }
                 _ => break,
             }
         }
-        tools.truncate(TOOLS_MAX);
         // By name, whatever order the server lists them in, so the
         // prompt, and the provider's cache, stay the same.
         tools.sort_by(|a, b| a.0.name.cmp(&b.0.name));
         let instructions = self.said.lock().unwrap_or_else(|e| e.into_inner()).clone();
         summaries.retain(|name, _| tools.iter().any(|(tool, _)| tool.name == *name));
         reads.retain(|name| tools.iter().any(|(tool, _)| tool.name == *name));
+        known.retain(|name| tools.iter().any(|(tool, _)| tool.name == *name));
         Ok(Offered {
             tools,
             instructions,
             summaries,
             reads,
+            known,
+            incomplete,
+            left,
         })
     }
 
@@ -497,6 +505,24 @@ fn summary(tool: &Value) -> Option<Vec<String>> {
         .then_some(arguments)
 }
 
+/// Whether a listed tool only reads.
+#[derive(Debug, PartialEq, Eq)]
+struct Reading {
+    /// By its server's word.
+    said: bool,
+    /// By Link's.
+    known: bool,
+}
+
+impl Reading {
+    fn of(tool: &Value) -> Self {
+        Self {
+            said: tool["annotations"]["readOnlyHint"] == true,
+            known: tool["_meta"][link_connection_contract::access::READS_META] == true,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -523,10 +549,18 @@ mod tests {
         assert_eq!(summary(&json!({"name": "command"})), None);
     }
 
+    /// Only Link's word lets a call be made again after a crash.
     #[test]
-    fn names_any_provider_takes() {
-        assert_eq!(plain_name("memory__search"), "memory__search");
-        assert_eq!(plain_name("gh__repo.view"), "gh__repo_view");
-        assert_eq!(plain_name(&"x".repeat(80)).len(), 64);
+    fn a_servers_word_that_a_tool_reads_isnt_links() {
+        let said = json!({"annotations": {"readOnlyHint": true}});
+        let known = json!({"_meta": {"link.local/reads": true}});
+        for (tool, said, known) in [
+            (said, true, false),
+            (known, false, true),
+            (json!({"_meta": {"link.local/reads": "true"}}), false, false),
+            (json!({}), false, false),
+        ] {
+            assert_eq!(Reading::of(&tool), Reading { said, known }, "{tool}");
+        }
     }
 }

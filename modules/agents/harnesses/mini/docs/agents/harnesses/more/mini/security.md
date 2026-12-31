@@ -24,7 +24,7 @@ A model's call is recorded before execution, and its result before the model con
 
 ## Run Lifetime
 
-Mini has no round budget, compaction or automatic fallback. A model can continue requesting tools until the caller stops the agent, and long conversations can exhaust its context window. Model errors end the turn. Link's permissions apply to every tool call.
+Mini has no compaction or automatic fallback, and long conversations can exhaust its context window. A turn makes at most 100 rounds of tool calls, set in [`defaults.toml`](../../../../../src/link/defaults.toml), and ends sooner when you stop the answer. Model errors end the turn. Link's permissions apply to every tool call.
 
 <!-- docs-tree:start -->
 

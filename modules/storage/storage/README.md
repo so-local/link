@@ -13,13 +13,12 @@ with rclone as the engine.
 
 ### Pages
 
-- [Storage](docs/services/storage/README.md): Storage backs up your folders to the clouds you connect, verifies each copy, and restores files when you need them
-  - [Storage Guide](docs/services/storage/guide.md): Your folders, in your clouds
-  - [Files](docs/services/storage/files.md): The files `lnk storage` keeps in `~/.lnk/safe/storage/`, and what each one holds
+- [Storage](docs/services/storage/README.md): Storage backs up your folders to the clouds you connect, verifies each copy, and restores files when you ask
+  - [Storage Files](docs/services/storage/files.md): The files `lnk storage` keeps in `~/.lnk/safe/storage/`, and what each one holds
 
 ### References
 
-- [Storage Commands](docs/more/reference/modules/storage/storage.md): Every command the `storage` module offers, from its declarations, in order of the resource each acts on
+- [Storage Commands](docs/more/reference/modules/storage/storage.md): Look up what each command does and the flags it takes
 
 ### Packages
 

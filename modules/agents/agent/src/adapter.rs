@@ -18,28 +18,35 @@ use std::collections::BTreeSet;
 use link_agent_contract::agent_sandbox::Route;
 use link_sandbox_client::{At, Confinement, Net, ProxyAt, Way};
 use link_sandbox_contract::spec::{Files, Localhost, Port, Spec};
+use link_sandbox_contract::toolchains::without_given_tools;
 
 use crate::settings;
 mod boxing;
 mod contract;
 mod home;
 mod launches;
+mod libraries;
 mod linking;
+mod logins;
 mod native;
+mod old_installs;
 mod schedules;
+pub mod set_aside;
+mod slow;
 mod step;
 mod steps;
 mod stored;
 pub use boxing::Boxed;
 use boxing::health_confinement;
-pub use home::{AGENT_ENV, measures_of};
+pub use home::{AGENT_ENV, logins_of, measures_of};
 use home::{fresh, path, runtime_asked, write_shims};
+pub(crate) use set_aside::saved as saved_sandboxed;
 pub use step::Step;
-mod programs;
+pub(crate) mod programs;
 use launches::blocked_hint;
 pub use launches::check_launch;
-pub use steps::service_network;
 use steps::{hand, installed_module, machine_network, needs_of, offline_spec, step_spec};
+pub use steps::{harness_network, service_network};
 
 pub struct Adapter {
     pub name: String,
@@ -122,11 +129,9 @@ impl Adapter {
         let Some(program) = link_core::find_module(module) else {
             let known: Vec<_> = settings::KNOWN.iter().map(|(k, _, _)| *k).collect();
             return Err(link_format::refused(anyhow!(
-                "no harness {name} here (lnk-{module}, next to lnk or on your PATH). Link's are \
-                 {}; a harness from outside Link is added from its repository: lnk module add --url \
-                 <its URL>, known ones are at {}. lnk agent harness list lists those here",
-                known.join(", "),
-                settings::MORE_HARNESSES
+                "There is no harness {name} here. Link's are {}, and lnk agent harness list shows \
+                 how to add another",
+                known.join(", ")
             )));
         };
         Ok(Self {
@@ -208,6 +213,9 @@ impl Adapter {
             machine_network(&mut env);
         }
         let argv = match boxed.wires.as_ref().filter(|_| boxed.sandbox) {
+            // Neither runs anything of its harness, and a running agent is
+            // asked both.
+            None if !boxed.sandbox && ["health", "endpoint"].contains(&step) => argv,
             None => boxed.wrap(&argv, &profile, write, &read, false, runs)?,
             Some(wires) => {
                 let spec = step_spec(boxed, step, || self.hosts());
@@ -227,7 +235,7 @@ impl Adapter {
                 )?;
                 boxing::run_written(&mut confinement, runs);
                 let wrapped = link_sandbox_client::wrap(&confinement, &argv)?;
-                env.extend(wrapped.env);
+                env.extend(without_given_tools(wrapped.env, &env));
                 wrapped.argv
             }
         };
@@ -267,7 +275,35 @@ impl Adapter {
         Ok(self.program_step(boxed, program, args, step)?.command())
     }
 
-    /// Installs the harness if it isn't; output goes to the terminal. A
+    /// What a start of agent `agent` asks to download first, if it does: a
+    /// harness with a runtime of its own ([`settings::runtime_of`]), its
+    /// home with nothing in it and its programs not installed.
+    pub fn asks_to_download(
+        &self,
+        agent: &settings::Settings,
+    ) -> anyhow::Result<Option<&'static str>> {
+        // What costs least first: a harness from outside Link is looked up
+        // among the modules.
+        let home = agent.box_of(&self.name);
+        if !fresh(&home) || self.contract()?.installed {
+            return Ok(None);
+        }
+        let installed = programs::directory(self, &Boxed::new(agent, &self.name)?)?;
+        match installed.try_exists()? {
+            true => Ok(None),
+            false => Ok(self.asked_first(&home)),
+        }
+    }
+
+    /// What it downloads, asked about before it's installed for home `dir`.
+    fn asked_first(&self, dir: &Path) -> Option<&'static str> {
+        fresh(dir)
+            .then(|| settings::runtime_of(&self.name))
+            .flatten()
+    }
+
+    /// Installs the harness if it isn't; output goes to the terminal. One
+    /// whose contract says its program is all of it isn't asked. A
     /// harness that downloads a runtime of its own ([`settings::runtime_of`])
     /// is asked about first in a fresh home, with what it downloads, and
     /// without a terminal installed only with `--yes`. A harness whose
@@ -280,10 +316,14 @@ impl Adapter {
         boxed: &Boxed,
         needs: &link_harness_contract::harness::Needs,
         yes: bool,
-    ) -> anyhow::Result<()> {
+    ) -> Result<(), link_format::Report> {
+        if self.contract()?.installed {
+            return Ok(());
+        }
         let Some(installation) = programs::Installation::prepare(self, boxed)? else {
             return Ok(());
         };
+        libraries::ready(&self.name, needs, yes)?;
         let write = std::slice::from_ref(&installation.staged);
         let runs = programs::runs_written("install", needs, write);
         if boxed.sandbox && !runs.is_empty() {
@@ -293,9 +333,7 @@ impl Adapter {
                 link_format::Name::new("harness", &self.name)
             )));
         }
-        if let Some(what) = settings::runtime_of(&self.name)
-            && fresh(&boxed.dir)
-        {
+        if let Some(what) = self.asked_first(&boxed.dir) {
             let terminal = std::io::IsTerminal::is_terminal(&std::io::stdin());
             runtime_asked(&self.name, what, yes, terminal, || {
                 let asked = link_format::Question::confirm(
@@ -313,27 +351,38 @@ impl Adapter {
             .program_step_with(boxed, &self.program, &["install"], "install", write, runs)?
             .command();
         install.env(link_files::layout::exec_variable(), &installation.staged);
-        let ran =
-            step::run_saying(install, None).within(format!("running lnk-{} install", self.name))?;
+        let doing = link_format::sentence!(
+            "Still installing {}; this can take a few minutes.",
+            link_format::Name::new("harness", &self.name)
+        );
+        let ran = slow::said(doing, || step::run_saying(install, None))
+            .within(format!("running lnk-{} install", self.name))?;
         if !ran.status.success() {
-            bail!(
+            let failed = anyhow!(
                 "installing {} failed ({}){}{}",
                 self.name,
                 ran.status,
                 blocked_hint(boxed, &ran.status),
                 ran.said()
             );
+            return Err(link_format::Report::from(failed).next(
+                link_format::cmd!("lnk agent start"),
+                "try the install again",
+            ));
         }
-        installation.publish()
+        Ok(installation.publish()?)
     }
 
     /// Hands the harness the settings (on stdin: they hold secrets).
     pub fn configure(&self, boxed: &Boxed, settings: &Settings) -> anyhow::Result<()> {
-        let ran = step::run_saying(
-            self.run(boxed, "configure")?,
-            Some(&serde_json::to_vec(settings)?),
-        )
-        .within(format!("running lnk-{} configure", self.name))?;
+        let configure = self.run(boxed, "configure")?;
+        let handed = serde_json::to_vec(settings)?;
+        let doing = link_format::sentence!(
+            "Still setting up {}.",
+            link_format::Name::new("harness", &self.name)
+        );
+        let ran = slow::said(doing, || step::run_saying(configure, Some(&handed)))
+            .within(format!("running lnk-{} configure", self.name))?;
         if !ran.status.success() {
             bail!(
                 "configuring {} failed ({}){}{}",
@@ -370,7 +419,12 @@ impl Adapter {
             .spawn()
             .within(format!("running lnk-{connection} cli install"))?;
         hand(&mut child, &serde_json::to_vec(section)?)?;
-        let output = child.wait_with_output()?;
+        let doing = link_format::sentence!(
+            "Still installing {} for {}.",
+            link_format::Name::new("module", connection),
+            link_format::Name::new("harness", &self.name)
+        );
+        let output = slow::said(doing, || child.wait_with_output())?;
         if !output.status.success() {
             bail!(
                 "installing {connection}'s program for {} failed ({}){}",
@@ -464,7 +518,11 @@ impl Adapter {
             true => &["instructions", "--json"],
             false => &["instructions"],
         };
-        self.of_files(boxed, args, false, &notes_read(&boxed.folder))
+        let notes = crate::bridge::Reach {
+            programs: notes_read(&boxed.folder),
+            storage: None,
+        };
+        self.of_files(boxed, args, false, &notes)
     }
 
     /// What the harness holds of its own of who the agent is, in ASP's
@@ -474,41 +532,64 @@ impl Adapter {
     pub fn exported(
         &self,
         boxed: &Boxed,
-        drivers: &[PathBuf],
+        reach: &crate::bridge::Reach,
     ) -> anyhow::Result<link_harness_contract::asp::State> {
-        let out = self.of_files(boxed, &["state", "export"], false, drivers)?;
+        let out = self.of_files(boxed, &["state", "export"], false, reach)?;
         serde_json::from_slice(&out).within(format!("reading lnk-{} state export", self.name))
     }
 
     /// What `lnk-<name> conversation <thread>` or `conversations move
     /// <way>` (`args`) prints, as [`Self::instructions`] runs: with
     /// `write`, the agent's conversations written too, as its harness
-    /// writes them. It runs `drivers`, the store drivers' programs, read.
+    /// writes them. It has what `reach` gives it.
     pub fn conversations(
         &self,
         boxed: &Boxed,
         args: &[&str],
         write: bool,
-        drivers: &[PathBuf],
+        reach: &crate::bridge::Reach,
     ) -> anyhow::Result<Vec<u8>> {
-        self.of_files(boxed, args, write, drivers)
+        self.of_files(boxed, args, write, reach)
     }
 
-    /// `lnk-<name> <args>` in the home, Home and the agent's own folder's
-    /// instructions, skills and conversations read, and its data's
-    /// conversations, with `write` its conversations written, `read` read,
-    /// and no network: what it prints.
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "runs the adapter with the environment of the agent's own spec"
-    )]
+    /// `conversations move <way>`, as [`Self::conversations`] runs: what it
+    /// moved, and why it failed, where it left any.
+    pub fn conversations_moved(
+        &self,
+        boxed: &Boxed,
+        way: &str,
+        reach: &crate::bridge::Reach,
+    ) -> anyhow::Result<(Vec<u8>, Option<anyhow::Error>)> {
+        self.of_files_whole(boxed, &["conversations", "move", way], true, reach)
+    }
+
+    /// What [`Self::of_files_whole`] prints, an error where it failed.
     fn of_files(
         &self,
         boxed: &Boxed,
         args: &[&str],
         write: bool,
-        read: &[PathBuf],
+        reach: &crate::bridge::Reach,
     ) -> anyhow::Result<Vec<u8>> {
+        match self.of_files_whole(boxed, args, write, reach)? {
+            (_, Some(failed)) => Err(failed),
+            (printed, None) => Ok(printed),
+        }
+    }
+
+    /// `lnk-<name> <args>` in the home, Home and the agent's own folder's
+    /// instructions, skills and conversations read, and its data's
+    /// conversations, with `write` its conversations written, `reach`'s
+    /// programs read, and no network but `reach`'s storage bridge, up
+    /// while it runs: what it prints, and why it failed, if it did.
+    fn of_files_whole(
+        &self,
+        boxed: &Boxed,
+        args: &[&str],
+        write: bool,
+        reach: &crate::bridge::Reach,
+    ) -> anyhow::Result<(Vec<u8>, Option<anyhow::Error>)> {
+        let read = &reach.programs;
         let (program, mut reads) = self.step_reads(&self.program);
         reads.push(boxed.folder.home.clone());
         reads.push(boxed.dir.clone());
@@ -526,6 +607,11 @@ impl Adapter {
                 false => Vec::new(),
             }
         };
+        // Each there before the sandbox is: what it writes in one that isn't
+        // ends with it.
+        for dir in writes.iter().filter(|dir| !dir.is_dir()) {
+            link_files::create_private_dir(dir).within(format!("creating {}", dir.display()))?;
+        }
         reads.extend(
             link_agent_contract::folder::SEEN
                 .iter()
@@ -560,24 +646,41 @@ impl Adapter {
             }
             false => argv,
         };
-        let output = Command::new(&argv[0])
+        let running = || format!("running lnk-{} {step}", self.name);
+        let bridge = reach
+            .storage
+            .as_ref()
+            .map(|(plan, me)| crate::bridge::Offline::serve(plan, me))
+            .transpose()
+            .within(running())?;
+        let mut command = link_secretive::process::command(&argv[0]);
+        command
             .args(&argv[1..])
             .env_clear()
             .envs(boxed.env())
             .current_dir(&boxed.dir)
             .stdin(Stdio::null())
-            .stderr(Stdio::inherit())
-            .output()
-            .within(format!("running lnk-{} {step}", self.name))?;
+            .stdout(Stdio::piped())
+            .stderr(Stdio::inherit());
+        if bridge.is_some() {
+            let handed = link_harness_contract::harness::STORAGE_ENV;
+            command.env(handed, "stdin").stdin(Stdio::piped());
+        }
+        let mut child = command.spawn().within(running())?;
+        if let Some(bridge) = &bridge {
+            hand(&mut child, &serde_json::to_vec(&bridge.handed)?).within(running())?;
+        }
+        let output = child.wait_with_output().within(running())?;
+        drop(bridge);
         // Its own refusal, said on stderr already, ends this one as a
         // refusal too, never as a fault of Link's.
-        if !output.status.success() {
-            return Err(link_format::child_failed(
+        let failed = (!output.status.success()).then(|| {
+            link_format::child_failed(
                 output.status,
                 anyhow::anyhow!("lnk-{} {step} failed ({})", self.name, output.status),
-            ));
-        }
-        Ok(output.stdout)
+            )
+        });
+        Ok((output.stdout, failed))
     }
 
     /// Its health check (`health`), wrapped once to run as often as
@@ -593,7 +696,7 @@ impl Adapter {
         let wrapped =
             link_sandbox_client::wrap(&health_confinement(boxed, &program, &read)?, &argv)?;
         let mut env = boxed.env();
-        env.extend(wrapped.env);
+        env.extend(without_given_tools(wrapped.env, &env));
         Ok(Step {
             argv: wrapped.argv,
             env,
@@ -614,13 +717,13 @@ impl Adapter {
     pub fn state(&self) -> anyhow::Result<link_harness_contract::harness::State> {
         let output = link_secretive::process::command(&self.program)
             .arg("state")
-            .stderr(Stdio::null())
             .output()
             .within(format!("running lnk-{} state", self.name))?;
         if !output.status.success() {
             bail!(
-                "lnk-{} can't say what of its home to move (no state command): update it",
-                self.name
+                "lnk-{} can't say what of its home to move (no state command): update it ({})",
+                self.name,
+                crate::answered::why_failed(&output)
             );
         }
         serde_json::from_slice(&output.stdout)
@@ -725,7 +828,7 @@ impl Adapter {
         settings.unsandboxed = !agent.sandbox;
         // Whether behind its proxy, with what it has so far: the network
         // as it is that it asks for now is its own to count.
-        settings.proxied = agent.sandbox && agent.proxy_of(&self.name).is_some();
+        settings.proxied = agent.behind_proxy(&self.name);
         let input = serde_json::to_vec(&settings)?;
         // The same settings, the same answer: asked once.
         let answers = Answers::of(&self.program);
@@ -754,7 +857,10 @@ impl Adapter {
             .stderr(Stdio::null())
             .spawn()
             .within(format!("running lnk-{} needs", self.name))?;
-        let _ = hand(&mut child, &input);
+        link_format::Reported::reported(
+            hand(&mut child, &input),
+            &format!("hand lnk-{} needs its input", self.name),
+        );
         let output = child.wait_with_output()?;
         let needs = needs_of(&self.name, output.status.success(), &output.stdout)?;
         if let Ok(mut known) = answers.needs.lock() {
@@ -783,14 +889,14 @@ impl Adapter {
         let out = link_secretive::process::command(&self.program)
             .arg("written")
             .arg(home)
-            .stderr(Stdio::null())
             .output()
             .within(format!("running {}", self.program.display()))?;
         if !out.status.success() {
             return Err(link_format::refused(anyhow!(
-                "{} can't say which version wrote {}: update it (lnk upgrade)",
+                "{} can't say which version wrote {}: update it (lnk upgrade) ({})",
                 self.program.display(),
-                home.display()
+                home.display(),
+                crate::answered::why_failed(&out)
             )));
         }
         Ok(serde_json::from_slice(&out.stdout)?)
@@ -819,159 +925,14 @@ impl Adapter {
 }
 
 /// The folder `folder`'s notes are in, for a step that composes its
-/// prompt, where it's there: memory writes them whole, so the folder.
+/// prompt, where it's there: Notepad writes them whole, so the folder.
 fn notes_read(folder: &link_agent_contract::folder::Folder) -> Vec<PathBuf> {
     let notes = folder.of(link_store_contract::storage::Collection::Memory);
     notes.is_dir().then_some(notes).into_iter().collect()
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// `lnk agent show --instructions` composes the prompt with the agent's
-    /// notes, as its harness does.
-    #[test]
-    fn the_prompt_printed_reads_the_notes() {
-        let root = link_test_kit::TempDir::new("notes");
-        let folder = link_agent_contract::folder::Folder {
-            home: root.path().join("home"),
-            agent: root.path().join("agent"),
-            data: root.path().join("data"),
-        };
-        assert!(notes_read(&folder).is_empty());
-        let notes = folder
-            .agent
-            .join(link_harness_contract::harness::layout::NOTES);
-        std::fs::create_dir_all(notes.parent().unwrap()).unwrap();
-        assert_eq!(notes_read(&folder), [notes.parent().unwrap()]);
-    }
-
-    /// A harness not here is refused with the harnesses there are and
-    /// how another is added, not a bare refusal of its name.
-    #[test]
-    fn a_harness_not_here_names_those_there_are_and_how_to_add_one() {
-        let err = format!("{:#}", Adapter::find("nope").err().unwrap());
-        assert!(
-            err.contains("link, mini, openclaw, hermes, deepseek"),
-            "{err}"
-        );
-        assert!(err.contains("lnk module add --url <its URL>"), "{err}");
-        // `lnk` hands the agent any name of a harness's shape: none is
-        // refused before by a list of values.
-        let set = crate::cli::command();
-        let set = set
-            .find_subcommand("harness")
-            .and_then(|h| h.find_subcommand("set"))
-            .unwrap();
-        let named = set
-            .get_arguments()
-            .find(|a| a.get_id() == "harness")
-            .unwrap();
-        assert!(named.get_possible_values().is_empty());
-    }
-
-    /// A harness name nothing here answers to is the person's to fix:
-    /// refused as a usage error, never a fault of Link's to report.
-    #[test]
-    fn an_unknown_harness_is_refused_naming_it() {
-        for name in ["qa-no-such-harness", "a/b"] {
-            let err = Adapter::find(name).err().unwrap();
-            let report = link_format::Report::from(err);
-            assert!(!report.is_bug(), "{name}");
-            assert_eq!(report.exit, link_format::Exit::Usage, "{name}");
-            assert!(report.headline.to_string().contains(name), "{name}");
-        }
-    }
-
-    #[test]
-    fn mini_is_selected_by_its_harness_name_and_resolves_to_its_module() {
-        use clap::Parser;
-        assert_eq!(settings::module_of("mini"), "mini-harness");
-        let crate::cli::Command::HarnessSet(options) =
-            crate::cli::Cli::try_parse_from(["lnk-agent", "harness", "set", "mini"])
-                .unwrap()
-                .command
-        else {
-            panic!("agent harness set")
-        };
-        assert_eq!(options.harness, "mini");
-        let error =
-            crate::cli::Cli::try_parse_from(["lnk-agent", "harness", "set", "mini-harness"])
-                .err()
-                .unwrap();
-        assert!(error.to_string().contains("name the harness"), "{error}");
-    }
-
-    /// An adapter too old to say which version wrote an install is
-    /// refused with a command that updates it, `lnk upgrade`: there is no
-    /// `lnk module update`.
-    #[test]
-    #[cfg(unix)]
-    fn an_adapter_that_cant_say_the_version_names_lnk_upgrade() {
-        let root = link_test_kit::TempDir::new("written");
-        let program = root.path().join("lnk-h");
-        link_test_kit::write_program(&program, "#!/bin/sh\nexit 2\n").unwrap();
-        let adapter = Adapter {
-            name: "h".into(),
-            program,
-        };
-        let said = adapter.written(root.path()).unwrap_err().to_string();
-        assert!(said.contains("(lnk upgrade)"), "{said}");
-        assert!(!said.contains("lnk module update"), "{said}");
-    }
-
-    /// Every `Adapter` of a program shares its answers, asked once; a
-    /// program replaced, or rewritten in place, is asked again.
-    #[test]
-    #[cfg(unix)]
-    #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-    fn answers_are_asked_once_a_program_and_again_when_it_changes() {
-        let root = link_test_kit::TempDir::new("answers");
-        let (program, log) = (root.path().join("lnk-h"), root.path().join("asked"));
-        let script = |version: u32| {
-            format!(
-                "#!/bin/sh\n[ \"$1\" = ready ] && exit 0\necho \"$1\" >> '{}'\n\
-                 echo '{{\"version\": {version}}}'\n",
-                log.display()
-            )
-        };
-        let adapter = || Adapter {
-            name: "h".into(),
-            program: program.clone(),
-        };
-        let asked = || {
-            std::fs::read_to_string(&log)
-                .unwrap_or_default()
-                .lines()
-                .count()
-        };
-        link_test_kit::write_program(&program, script(1)).unwrap();
-        let (first, second) = (adapter(), adapter());
-        assert_eq!(first.contract().unwrap().version, 1);
-        assert_eq!(second.contract().unwrap().version, 1);
-        assert_eq!(first.contract().unwrap().version, 1);
-        assert_eq!(asked(), 1, "asked once for every Adapter of the program");
-        // Replaced, as an install does.
-        link_test_kit::write_program(&program, script(22)).unwrap();
-        assert_eq!(first.contract().unwrap().version, 22);
-        assert_eq!(adapter().contract().unwrap().version, 22);
-        assert_eq!(asked(), 2);
-        // Rewritten in place, then run once no other test's child, forked
-        // as it was written, holds it open ("text file busy").
-        std::fs::write(&program, script(333)).unwrap();
-        for _ in 0..100 {
-            match Command::new(&program).arg("ready").status() {
-                Err(e) if e.raw_os_error() == Some(libc::ETXTBSY) => {
-                    std::thread::sleep(std::time::Duration::from_millis(20))
-                }
-                _ => break,
-            }
-        }
-        assert_eq!(second.contract().unwrap().version, 333);
-        assert_eq!(asked(), 3);
-    }
-}
+mod tests;
 
 /// What an agent can talk on with a harness ([`Adapter::speaks`]).
 #[derive(Clone, Debug, Default)]

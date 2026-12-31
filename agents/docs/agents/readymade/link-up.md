@@ -1,6 +1,6 @@
 # Link Up
 
-Link Up is your first agent, the Link agent: ask it for anything Local Link can do, and Link Up does it for you. Your first `lnk agent start` creates Link Up, so it needs no import.
+**Link Up is your first agent, the Link agent.** Ask Link Up for anything Local Link can do, and Link Up does it for you. Your first `lnk agent start` creates Link Up, so it needs no import.
 
 ## Who Link Up Is For
 
@@ -30,13 +30,20 @@ manual's page for the job, then runs the commands itself.
 [Link MCP](../../../../modules/agents/tools/mcp/docs/agents/tools/mcp/README.md), which runs any `lnk` command as
 you, outside Link Up's sandbox. Link Up creates and deletes agents,
 grants permissions, sets secrets, installs tools, moves agents and
-manages boxes, and asks nothing first.
+manages boxes. It [asks you first](../../../../modules/agents/tools/mcp/docs/agents/tools/mcp/README.md#when-link-mcp-asks) only once someone else has talked to it.
 
 ### Give Link Up a Secret
 
-**Give Link Up a secret in the chat.** Link Up passes the value to
-`lnk`, which keeps it in Link Safe. The value passes through Link Up's
-model on the way.
+**Give Link Up a secret's name or ID.** First
+[keep the secret privately](../../../../modules/security/secret/docs/config/secrets/README.md#keep-a-secret)
+on your machine, entering its value at the command's private prompt.
+Then tell Link Up the name, service host, and agent that needs it.
+Link Up checks the sealed secret and grants it to the agent. Ordinary
+chat is saved in history, so keep credential values out of chat.
+
+```sh
+lnk secret create WEATHER_KEY --internet-host api.open-meteo.com
+```
 
 ### Run Local Link Another Way
 
@@ -45,8 +52,8 @@ Link Up is for people who want Local Link to just work.
 
 ## What Link Up Comes With
 
-Link Up runs on Link Harness with `claude-haiku-5-5` on Anthropic, the
-current Haiku, which its settings name. Its tools are Link MCP, file and
+Link Up runs on Link Harness and recommends a low intelligence model.
+You choose its model service at the first start. Its tools are Link MCP, file and
 scheduler. File and scheduler let you try both without making a second
 agent: ask Link Up to keep a note, or to remind you in two minutes.
 

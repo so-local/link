@@ -12,6 +12,25 @@
 use super::*;
 use link_scheduler_tool_contract::compaction;
 
+/// When `thread` is compacted once it's quiet, for a turn whose agent has a scheduler to keep it: such a turn tells its answer
+/// first, since keeping it asks the scheduler.
+pub(super) fn quiet_after(
+    thread: &Thread,
+    config: &Config,
+    toolbox: &Toolbox<'_>,
+) -> Option<link_agent_spec::Quiet> {
+    if !toolbox.keeps_compactions() {
+        return None;
+    }
+    // A conversation's connection is its name's first part
+    // (`telegram:42`), as its other opinions are read.
+    let connection = link_connection_contract::connection_of(thread.name())?;
+    let opinions = config.opinions();
+    let window = opinions.window.clone().unwrap_or_default();
+    window.compact_at.and_then(|at| at.share())?;
+    opinions.compact_after(connection)
+}
+
 impl Harness {
     /// After a turn's answer: keeps `turn`'s conversation's compaction
     /// due when its connection's `compact_after` says, the one waiting
@@ -24,17 +43,7 @@ impl Harness {
         if turn.work != Work::Answer {
             return;
         }
-        // A conversation's connection is its name's first part
-        // (`telegram:42`), as its other opinions are read.
-        let Some((connection, _)) = turn.thread.name().split_once(':') else {
-            return;
-        };
-        let opinions = config.opinions();
-        let window = opinions.window.clone().unwrap_or_default();
-        let (Some(quiet), Some(_)) = (
-            opinions.compact_after(connection),
-            window.compact_at.and_then(|at| at.share()),
-        ) else {
+        let Some(quiet) = quiet_after(turn.thread, config, toolbox) else {
             return;
         };
         let Ok(events) = off_runtime(|| self.tail(turn.agent, turn.thread)) else {
@@ -54,7 +63,9 @@ impl Harness {
                     .and_then(|caching| caching.compaction(asked.as_deref()))
             }
         };
-        if let Err(err) = toolbox.keep_compaction(turn.thread.name(), after).await {
+        if let Err(err) =
+            (toolbox.keep_compaction(turn.thread.name(), turn.begun.work, after)).await
+        {
             crate::warn!(crate::said::in_chat(turn.agent, turn.thread) => "keeping its compaction for when it's quiet: {err:#}");
         }
     }
@@ -96,6 +107,11 @@ impl Harness {
         if owners.is_some_and(|at| events[at..].iter().any(|e| e.role == event::SUMMARY)) {
             return skipped(crate::commands::NOTHING_TO_COMPACT);
         }
+        // It goes on from the last turn, and is no word of the owner's.
+        let work = link_interactions::stops::Work {
+            number: self.last_number(agent, thread)?,
+            owners: false,
+        };
         let holder = holder()?;
         if off_runtime(|| self.store.take_turn(agent, thread, &holder))? == Took::Held {
             return skipped(crate::commands::BUSY_NOT_COMPACTED);
@@ -109,11 +125,16 @@ impl Harness {
                 thread,
                 &holder,
                 None,
-                (&pieces, &told),
-                Work::Compact,
+                Caller::new(&pieces, &told, false),
+                Work::Compact(work),
             )
             .await?;
+        let done = match done {
+            Asked::Answered(done) => done,
+            // Held: its chat's next turn keeps the compaction again.
+            _ => return skipped(crate::commands::NOT_COMPACTED),
+        };
         crate::note!(crate::said::in_chat(agent, thread) => "quiet, so compacted: {}", done.text);
-        Ok(Asked::Answered(Box::new(done)))
+        Ok(Asked::Answered(done))
     }
 }

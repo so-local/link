@@ -9,7 +9,7 @@ use super::*;
 /// not written.
 #[test]
 fn the_named_ca_file_alone_is_read() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("ca-file");
@@ -65,7 +65,7 @@ true"#,
 /// open them; and `check` tries each hidden folder.
 #[test]
 fn hidden_folders_stay_closed_but_for_what_is_named_in_them() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("hide");
@@ -153,7 +153,7 @@ true"#;
 /// running.
 #[test]
 fn a_runtime_socket_stays_hidden() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("runtime-socket");
@@ -205,7 +205,7 @@ true"#,
 /// certificates), never its secrets or what's put there by hand.
 #[test]
 fn of_etc_only_what_programs_need_is_shown() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("etc");
@@ -251,7 +251,7 @@ true"#;
 /// so.
 #[test]
 fn nothing_beside_the_program_is_readable() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("beside");
@@ -317,7 +317,7 @@ fn nothing_beside_the_program_is_readable() {
 /// writes there stays in it.
 #[test]
 fn every_folder_any_user_writes_is_its_own() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     let world = World::new("shared-temp");
@@ -375,7 +375,7 @@ done"#;
 /// key beside the SSH socket is still read.
 #[test]
 fn sockets_in_the_home_folder_it_reads_answer_nothing() {
-    if !link_test_kit::gate::bubblewrap()
+    if !link_test_kit::gate::sandbox_with_landlock()
         || !link_test_kit::gate::program("python3", &["--version"])
     {
         return;
@@ -441,4 +441,37 @@ open("{work}/key", "w").write(open(sys.argv[3]).read())
         "",
         "SSH's shared socket answered"
     );
+}
+
+/// What Link keeps in its own data folder, an archive being unpacked among
+/// it, isn't read with the home it's in: only what a grant names there is.
+#[test]
+fn links_own_data_isnt_read_with_the_home() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
+        return;
+    }
+    let world = World::new("data-hidden");
+    let data = world.home.join(".lnk/data");
+    let [unpacking, granted] = ["archives/lnk-tmp-1", "harnesses/one"].map(|at| data.join(at));
+    for folder in [&unpacking, &granted] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("held"), "synthetic").unwrap();
+    }
+    let read = |grants: &[&str], file: &std::path::Path| {
+        let mut args = vec!["run", "--commands.toolchains", "shell"];
+        for grant in grants {
+            args.extend(["--files.read", grant]);
+        }
+        let file = file.join("held").display().to_string();
+        args.extend(["--", "cat", &file]);
+        let output = world.lnk(&args).output().unwrap();
+        let said = String::from_utf8_lossy(&output.stderr);
+        let read = output.stdout == b"synthetic";
+        assert!(read || said.contains("No such file"), "{said}");
+        read
+    };
+    assert!(!read(&["~"], &unpacking), "an archive's files were read");
+    assert!(!read(&["~"], &granted), "a harness's data was read");
+    let named = granted.display().to_string();
+    assert!(read(&["~", &named], &granted), "a grant of it was hidden");
 }

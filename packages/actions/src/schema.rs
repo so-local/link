@@ -99,6 +99,9 @@ pub enum PathKind {
     Confined,
 }
 
+/// What `x-link-kind` says for an ID of any kind.
+pub(crate) const ANY_KIND: &str = "*";
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Text {
     pub format: Option<Format>,
@@ -107,11 +110,14 @@ pub struct Text {
     pub max_length: Option<u64>,
     /// `x-link-kind`: this string is an ID of the kind named.
     pub kind: Option<String>,
+    /// `x-link-kind = "*"`: this string is an ID of any kind, and `kind` is
+    /// none.
+    pub any_kind: bool,
     /// `x-link-path`: this string is a path, `true` resolved from the
     /// file's folder or the current folder, `"confined"` also kept inside
     /// the spec's own folder.
     pub path: Option<PathKind>,
-    /// `x-link-ref`: this string names a module, a command or a tool,
+    /// `x-link-ref`: this string names a module, a command, a tool or a model,
     /// read as the name it has today.
     pub reference: Option<link_files::schema::references::Reference>,
 }

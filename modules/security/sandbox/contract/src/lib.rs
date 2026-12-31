@@ -8,7 +8,9 @@ mod checks;
 pub mod constants;
 pub mod dot_files;
 pub mod isolation;
+pub mod nat64;
 pub mod net;
+pub mod opens;
 pub mod owner_network;
 pub mod spec;
 pub mod system;
@@ -16,6 +18,24 @@ pub mod toolchains;
 use serde::{Deserialize, Serialize};
 pub use spec::Spec;
 use std::path::{Path, PathBuf};
+
+/// Whether a tool's calls ask you.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Ask {
+    #[default]
+    All,
+    None,
+    /// Each once someone but the owner may have told the agent to make it:
+    /// one has talked to it since it started, or writes in the conversation
+    /// it's answering. A harness that vouches for its calls
+    /// (`Asking::vouches`) asks only for the
+    /// conversation's.
+    Others,
+    /// As [`Ask::Others`], for a tool that refuses everyone else's calls
+    /// itself: the owner's own alone.
+    Owners,
+}
 
 /// The programs a sandbox may run.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -45,17 +65,38 @@ impl Programs {
     }
 }
 
+/// An error if an adapter's `Launch` may not set `name` for its harness:
+/// what Link's own programs around the sandbox read too (the home, the
+/// runtime folders, the dynamic loader's, Link's, and the owner's
+/// network), or what isn't a variable's name.
+pub fn check_launch_variable(name: &str) -> anyhow::Result<()> {
+    let own = ["HOME", "TMPDIR"].contains(&name)
+        || ["DYLD_", "LD_", "LNK_", "XDG_"]
+            .iter()
+            .any(|own| name.starts_with(own))
+        || owner_network::OwnerNetwork::names(name);
+    anyhow::ensure!(
+        !own && plain_variable(name),
+        "it may not set {name:?} in the environment"
+    );
+    Ok(())
+}
+
+/// Whether `name` is one a shell takes for a variable.
+fn plain_variable(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with(|c: char| c.is_ascii_digit())
+        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// Variables a caller can't give a sandboxed program: those `lnk sandbox
 /// run` keeps or sets itself, the dynamic loader's (`LD_*`, `DYLD_*`)
 /// and a proxy's. Startup hooks and interpreter search paths are refused
 /// too: an environment grant must not install code before the requested
 /// command starts.
 pub fn check_given_variable(name: &str) -> anyhow::Result<()> {
-    let plain = !name.is_empty()
-        && !name.starts_with(|c: char| c.is_ascii_digit())
-        && name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_');
     anyhow::ensure!(
-        plain,
+        plain_variable(name),
         "{:?} can't be a variable's name",
         name.chars().filter(|c| !c.is_control()).collect::<String>()
     );
@@ -141,6 +182,28 @@ pub fn hidden_dirs() -> Vec<PathBuf> {
     ]
 }
 
+/// Whether an agent's tool is running this program: nothing it says is the
+/// owner's answer, `--yes` among it.
+pub fn run_by_an_agents_tool() -> bool {
+    std::env::var_os("LNK_SANDBOX_CALLER_ID").is_some()
+}
+
+/// The folder of programs you run, on your `PATH` or `~/bin`, that `files`
+/// is in or holds: what's written there runs as you.
+pub fn runs_from(files: &Path) -> Option<PathBuf> {
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_path_buf());
+    let files = [files.to_path_buf(), real(files)];
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    std::env::split_paths(&path)
+        .filter(|dir| dir.is_absolute())
+        .chain([link_files::home_dir().join("bin")])
+        .flat_map(|dir| [real(&dir), dir])
+        .find(|dir| {
+            let meets = |files: &PathBuf| files.starts_with(dir) || dir.starts_with(files);
+            files.iter().any(meets)
+        })
+}
+
 /// Why no sandbox may write `files`, if it mustn't: where writing is
 /// a way out of a sandbox (programs and settings that run or are read
 /// outside it) or holds the user's keys.
@@ -154,7 +217,7 @@ pub fn unsafe_files(files: &Path) -> Option<String> {
         (home.clone(), "it holds your whole home folder"),
         (PathBuf::from("/"), "it holds the whole system"),
     ];
-    if let Some(dir) = std::env::current_exe()
+    if let Some(dir) = link_secretive::process::program()
         .ok()
         .and_then(|exe| real(&exe).parent().map(Path::to_path_buf))
     {

@@ -42,20 +42,24 @@ Each entry is `Owned`, `{"owner", "name", "root", "running"?,
 
 ## `storage.home`
 
-`HOME` is [`lnk storage push`](../../../../../docs/services/storage/guide.md#back-up) and `pull` for an owned folder a cloud
+`HOME` is [`lnk storage push`](../../../../../docs/services/storage/README.md#back-up-a-folder) and `pull` for an owned folder a cloud
 account keeps: pushed from, or pulled to, its folder here, through that
 account. What the answering module says on stderr is shown as it comes.
 
 ### The question
 
-`{"way", "owned", "paths"?}`: `way` is `push` or `pull`, `owned` the
-folder's `Owned` with its `account`, and `paths` what to push (relative
-to its folder here) or what to pull (patterns), none for all of it.
+`{"way", "owned", "paths"?, "replace", "dry_run"}`: `way` is `push` or
+`pull`, `owned` the folder's `Owned` with its `account`, and `paths` what
+to push (relative to its folder here) or what to pull (patterns), none
+for all of it. With `replace`, a file the other end holds differently is
+replaced there; without it, it's kept. With `dry_run`, nothing changes
+at either end.
 
 ### The answer
 
-`Moved`, `{"sent", "same"}`: the files that went, and how many the other
-end held the same already.
+`Moved`, `{"sent", "same", "differ"}`: the files that went, or on a dry
+run would go, how many the other end held the same already, and those it
+held differently and kept.
 
 ## `storage.owner`
 

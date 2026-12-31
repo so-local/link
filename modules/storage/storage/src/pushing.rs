@@ -2,8 +2,11 @@
 //! checked, then the local or the cloud copies removed.
 
 use super::*;
+use anyhow::anyhow;
 use connecting::show_password;
 use link_format::look::Mark;
+use link_format::{WithinExt, refused};
+use link_storage::hosted::{How, Way};
 
 /// `folder`'s bucket in each of `accounts`, making those missing (an
 /// owner's folder gets one, encrypted, on its first push). A bucket is
@@ -18,7 +21,7 @@ fn buckets_for_push(
 ) -> anyhow::Result<Vec<Cloud>> {
     let mut billed = Vec::new();
     for account in accounts {
-        if account.cloud(&folder.id).is_none()
+        if account.recorded(&folder.id).is_none()
             && account.serves(&folder.id)
             && connect::bucket_based(rclone, account)?
         {
@@ -43,9 +46,10 @@ fn buckets_for_push(
     let mut made: Option<String> = None;
     let mut made_in = Vec::new();
     for account in accounts {
-        if account.cloud(&folder.id).is_some() || !account.serves(&folder.id) {
+        if account.recorded(&folder.id).is_some() || !account.serves(&folder.id) {
             continue;
         }
+        connect::check_folder(rclone, &clouds.clouds, account, &folder.id)?;
         let stored = clouds
             .clouds
             .iter_mut()
@@ -91,12 +95,11 @@ fn buckets_for_push(
         show_password(out, &made_in.join(" and "), &folder.label(), &password);
     }
     let names: Vec<&str> = accounts.iter().map(|a| a.name.as_str()).collect();
-    Ok(clouds
+    let to = clouds
         .clouds
         .iter()
-        .filter(|a| names.contains(&a.name.as_str()))
-        .filter_map(|a| a.cloud(&folder.id))
-        .collect())
+        .filter(|a| names.contains(&a.name.as_str()));
+    Clouds::buckets(&to.cloned().collect::<Vec<_>>(), &folder.id)
 }
 
 pub(super) fn push(
@@ -106,22 +109,35 @@ pub(super) fn push(
     options: &ops::Push,
     yes: bool,
 ) -> Ran {
+    link_storage::keeping::check_push(&options.flags, options.replace)?;
     let folders = touched(out, files::folders_with_hosted()?);
     let (hosted, groups): (Vec<_>, Vec<_>) = by_folder(&folders, args)?
         .into_iter()
         .partition(|(folder, _)| folder.hosted.is_some());
     // A folder a cloud account keeps: through that account.
-    for (folder, paths) in &hosted {
-        heading(out, folder);
-        let pushed = link_storage::hosted::push(folder, paths)?;
-        print_hosted(out, folder, &pushed, "sent to");
+    if options.archive
+        && let Some((folder, _)) = hosted.first()
+    {
+        return Err(refused(anyhow!(
+            "{} are kept on a cloud account, which has no archive tier: leave out --archive for them",
+            folder.label()
+        )));
     }
+    let flags = &options.flags;
+    let kept = through_accounts(out, Way::Push, &hosted, options.replace, to, flags)?;
     if groups.is_empty() {
-        return Ok(Done::shown());
+        return match kept {
+            false => Ok(Done::shown()),
+            true => Err(said(
+                Report::error(sentence!("Not every file was sent."))
+                    .next(replacing(out), phrase!("replace the copies that differ")),
+            )),
+        };
     }
     let _lock = files::config_lock()?;
     let mut clouds = Clouds::load()?;
-    let accounts = clouds.pick(to)?;
+    let (accounts, away) = clouds.pick_there(to)?;
+    without(&away);
     if options.archive {
         out.block(
             Report::warning(sentence!(
@@ -135,7 +151,7 @@ pub(super) fn push(
             return Err(declined(sentence!("Nothing was sent.")));
         }
     }
-    let rclone = Rclone::new()?;
+    let rclone = Rclone::new()?.paced(&options.flags);
     // An account past what it may keep reads only: nothing is sent.
     for account in &accounts {
         if let Some((_, message)) = rclone.reads_only(&account.name)? {
@@ -149,7 +165,8 @@ pub(super) fn push(
             ));
         }
     }
-    let mut all_same = true;
+    let mut all_same = away.is_empty() && !kept;
+    let mut differ = kept;
     // Each folder's sending a step: Ctrl-C says the push stopped there
     // and names the same push to type again, which skips what was sent
     // and checked already.
@@ -168,22 +185,34 @@ pub(super) fn push(
                 Foreign::new(&names.join(" and "))
             ),
         );
+        // Its owner may run meanwhile, and write there: one that's stopped
+        // now may be woken before the sending ends.
+        let options = ops::Push {
+            gather: match folder.is_owned() {
+                true => Some(rclone.gathering()?),
+                false => None,
+            },
+            ..options.clone()
+        };
+        let keep = manifest.saving();
         let result = ops::push(
             &rclone,
             &folder.root,
             &mut manifest,
             &targets,
             paths,
-            options,
+            &options,
+            &keep,
         );
         manifest.save()?;
         let reports = result?;
         print_checks(
             out,
             &reports,
-            "lnk storage push --replace replaces the copy there with the file here",
+            "pushed with --replace, the file here replaces the copy there",
         );
         all_same &= reports.iter().all(Checked::all_same);
+        differ |= reports.iter().any(|r| !r.differs.is_empty());
     }
     if all_same {
         Ok(Done::success(sentence!("Every file is in every cloud."))
@@ -196,51 +225,116 @@ pub(super) fn push(
                 phrase!("free the space the checked files take here"),
             ))
     } else {
-        Err(said(
-            Report::error(sentence!("Not every file is in every cloud yet."))
-                .next(
-                    cmd!("lnk storage push --replace"),
-                    phrase!("replace the copies that differ"),
-                )
-                .next(
-                    cmd!("lnk storage list --tree"),
-                    phrase!("see which are missing"),
-                ),
-        ))
+        let mut report = Report::error(sentence!("Not every file is in every cloud yet."));
+        if differ {
+            report = report.next(replacing(out), phrase!("replace the copies that differ"));
+        }
+        if !away.is_empty() {
+            report = report.next(
+                out.typed(),
+                phrase!("run the same push again once every cloud is there"),
+            );
+        } else if !differ {
+            report = report.next(out.typed(), phrase!("run the same push again"));
+        }
+        Err(said(report.next(
+            cmd!("lnk storage list --tree"),
+            phrase!("see which are missing"),
+        )))
     }
 }
 
-/// What a push or a pull through the cloud account that keeps `folder`
-/// did: the files that went (`verb` its copy there), and those the same
-/// already.
-pub(super) fn print_hosted(
+/// Says that this goes on without each drive of `away`.
+pub(super) fn without(away: &[link_storage::clouds::Away]) {
+    for one in away {
+        link_storage::said::warn(
+            sentence!(
+                "This goes on without {}.",
+                Name::new("storage", one.name.clone())
+            ),
+            &one.why,
+        );
+    }
+}
+
+/// Pushes or pulls each of `hosted`, folders a cloud account keeps,
+/// through its account, and says what went: whether files that differ
+/// were kept where they'd have been replaced. Nothing moves unless each
+/// can go as it's asked.
+pub(super) fn through_accounts(
     out: &mut Out,
-    folder: &Folder,
-    moved: &link_storage::hosted::Moved,
-    verb: &str,
-) {
-    let account = folder.hosted.as_deref().unwrap_or_default();
-    let shown: Vec<String> = moved
-        .sent
+    way: Way,
+    hosted: &[(Folder, Vec<String>)],
+    replace: bool,
+    only: &Only,
+    flags: &[String],
+) -> anyhow::Result<bool> {
+    let asked = hosted
         .iter()
-        .take(5)
-        .map(|p| link_format::clean(p))
-        .collect();
-    let more = match moved.sent.len() {
-        n if n > 5 => format!(" and {} more", n - 5),
-        _ => String::new(),
-    };
-    out.block(Success::new(sentence!(
-        "{} {} its copy on {}{}, and {} the same there already.",
-        Count::new(moved.sent.len() as u64, "file", "files"),
-        verb,
-        Foreign::new(account),
-        match shown.is_empty() {
-            true => String::new(),
-            false => format!(" ({}{more})", shown.join(", ")),
-        },
-        moved.same
-    )));
+        .map(|(folder, paths)| Ok((folder, paths, How::of(folder, replace, only, flags)?)))
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    let mut kept = false;
+    for (folder, paths, how) in asked {
+        heading(out, folder);
+        let account = folder.hosted.as_deref().unwrap_or_default();
+        let paths: Vec<String> = match way {
+            Way::Push => paths.clone(),
+            Way::Pull => paths.iter().filter(|p| !p.is_empty()).cloned().collect(),
+        };
+        let moved = match way {
+            Way::Push => link_storage::hosted::push(folder, &paths, how)?,
+            Way::Pull => link_storage::hosted::pull(folder, &paths, how)?,
+        };
+        let shown: Vec<String> = moved
+            .sent
+            .iter()
+            .take(5)
+            .map(|p| link_format::clean(p))
+            .collect();
+        let more = match moved.sent.len() {
+            n if n > 5 => format!(" and {} more", n - 5),
+            _ => String::new(),
+        };
+        let went = sentence!(
+            "{} {} its copy on {}{}, and {} the same there already.",
+            Count::new(moved.sent.len() as u64, "file", "files"),
+            match (way, how.dry_run) {
+                (Way::Push, false) => "sent to",
+                (Way::Push, true) => "would be sent to",
+                (Way::Pull, false) => "brought from",
+                (Way::Pull, true) => "would be brought from",
+            },
+            Foreign::new(account),
+            match shown.is_empty() {
+                true => String::new(),
+                false => format!(" ({}{more})", shown.join(", ")),
+            },
+            moved.same
+        );
+        match how.dry_run {
+            true => out.block(Note(went)),
+            false => out.block(Success::new(went)),
+        }
+        if let Some(first) = moved.differ.first() {
+            let count = Count::new(moved.differ.len() as u64, "file", "files");
+            let first = Foreign::new(first);
+            out.block(Report::warning(match way {
+                Way::Push => sentence!(
+                    "Not sending {}, for example {}, whose copy on {} differs.",
+                    count,
+                    first,
+                    Foreign::new(account)
+                ),
+                Way::Pull => sentence!(
+                    "Not bringing {}, for example {}, that differ from what is here.",
+                    count,
+                    first
+                ),
+            }));
+            kept |= !how.dry_run;
+        }
+    }
+    Ok(kept)
 }
 
 /// What each cloud's check found, `fix` saying what to do about copies
@@ -335,7 +429,7 @@ pub(super) fn clean(out: &mut Out, args: &[String], dry_run: bool, yes: bool) ->
         heading(out, folder);
         let missing: Vec<&str> = accounts
             .iter()
-            .filter(|a| a.serves(&folder.id) && a.cloud(&folder.id).is_none())
+            .filter(|a| a.serves(&folder.id) && a.recorded(&folder.id).is_none())
             .map(|a| a.name.as_str())
             .collect();
         if !missing.is_empty() {
@@ -346,10 +440,10 @@ pub(super) fn clean(out: &mut Out, args: &[String], dry_run: bool, yes: bool) ->
                     Foreign::new(&folder.label())
                 ))
                 .exit(Exit::Usage)
-                .next(cmd!("lnk storage push"), phrase!("send them first")),
+                .next(of_files("push", args), phrase!("send them first")),
             ));
         }
-        let clouds = Clouds::buckets(&accounts, &folder.id);
+        let clouds = Clouds::buckets(&accounts, &folder.id)?;
         apart(&clouds, &folders)?;
         let rclone = Rclone::new()?;
         let mut manifest = Manifest::open(&folder.id)?;
@@ -359,14 +453,14 @@ pub(super) fn clean(out: &mut Out, args: &[String], dry_run: bool, yes: bool) ->
         print_checks(
             out,
             &plan.checks,
-            "lnk storage push --replace sends the file here in its place",
+            "pushed with --replace, the file here replaces the copy there",
         );
         if !plan.safe() {
             return Err(said(
                 Report::error(sentence!(
                     "Nothing was deleted: not every cloud has a checked copy of every file."
                 ))
-                .next(cmd!("lnk storage push"), phrase!("send them first")),
+                .next(of_files("push", args), phrase!("send them first")),
             ));
         }
         let what = format!("{} files ({})", plan.files.len(), human(plan.bytes()));
@@ -406,13 +500,62 @@ pub(super) fn clean(out: &mut Out, args: &[String], dry_run: bool, yes: bool) ->
         }
     }
     Ok(match dry_run {
-        true => Done::shown().next(cmd!("lnk storage clean"), phrase!("delete them")),
+        true => Done::shown().next(
+            out.typed().without(&[("--dry", false)]),
+            phrase!("delete them"),
+        ),
         false => Done::success(sentence!(
             "Deleted {} here.",
             Count::new(deleted as u64, "file", "files")
         ))
-        .next(cmd!("lnk storage pull"), phrase!("get them back")),
+        .next(of_files("pull", args), phrase!("get them back")),
     })
+}
+
+/// `lnk storage <verb>` of the files at `args`, as they were typed, or of
+/// a folder to name where there are none.
+fn of_files(verb: &str, args: &[String]) -> link_format::Command {
+    let own = ["lnk", "storage", verb].into_iter().map(String::from);
+    let command = link_format::Command::typed(own.chain(args.iter().cloned()));
+    match args.is_empty() {
+        true => command.and("<folder>"),
+        false => command,
+    }
+}
+
+/// What was typed, with `--replace`.
+pub(super) fn replacing(out: &Out) -> link_format::Command {
+    let typed = out.typed().without(&[("--replace", false)]);
+    typed.and("--replace")
+}
+
+/// Which copies elsewhere keep a file from being the last of it.
+pub(super) fn counted() -> link_format::Prose {
+    prose!("A copy elsewhere counts only once a push or a pull has checked that it's the same.")
+}
+
+/// `report` with what gives files whose last copy is in a cloud another
+/// one: a push for those `here`, and a pull before it for those `away`, of
+/// the files at `args`, or of a folder to name where there are none.
+pub(super) fn copied_first(report: Report, here: bool, away: bool, args: &[String]) -> Report {
+    let report = match away {
+        true => report.next(of_files("pull", args), phrase!("get what isn't here")),
+        false => report,
+    };
+    match here || away {
+        true => report.next(
+            of_files("push", args),
+            phrase!("check the files here against their copies"),
+        ),
+        false => report,
+    }
+}
+
+/// Whether a file is at any of `paths` in `root`, and whether none is at
+/// any of them.
+pub(super) fn here_or_away(root: Option<&Path>, paths: &[String]) -> (bool, bool) {
+    let is_here = |path: &String| root.is_some_and(|root| root.join(path).is_file());
+    (paths.iter().any(is_here), !paths.iter().all(is_here))
 }
 
 /// `lnk storage remove <paths>`: files deleted from your clouds. A cloud's
@@ -434,7 +577,7 @@ pub(super) fn delete(
                         "{} is a cloud, and no file of yours.",
                         Name::new("storage", arg.clone())
                     ),
-                    cmd!("lnk storage remove {}", arg.as_str()),
+                    cmd!("lnk storage delete {}", arg.as_str()),
                     phrase!("delete the cloud's buckets"),
                 )
                 .why(prose!("The command remove removes files from your clouds.")),
@@ -444,28 +587,62 @@ pub(super) fn delete(
     let groups = by_folder(&folders, args)?;
     let targets = all.pick(from)?;
     let mut deleted = false;
+    let mut left = false;
     for (folder, patterns) in &groups {
         heading(out, folder);
-        let every = Clouds::buckets(&all.clouds, &folder.id);
-        let chosen = Clouds::buckets(&targets, &folder.id);
+        // A copy in one that isn't there now is never counted: it can't be
+        // listed.
+        let every = Clouds::recorded_buckets(&all.clouds, &folder.id);
+        let chosen = Clouds::buckets(&targets, &folder.id)?;
         apart(&every, &folders)?;
         let rclone = Rclone::new()?;
         let mut manifest = Manifest::open(&folder.id)?;
-        let plan = ops::plan_remove(&rclone, &folder.root, &manifest, &every, &chosen, patterns)?;
-        if !plan.last_copies.is_empty() && !everywhere {
-            return Err(said(
-                Report::error(sentence!(
-                    "{} would have no copy left anywhere, for example {}.",
-                    Count::new(plan.last_copies.len() as u64, "file", "files"),
-                    Foreign::new(&plan.last_copies[0])
+        let plan = ops::plan_remove(
+            &rclone,
+            &folder.root,
+            &mut manifest,
+            &every,
+            &chosen,
+            patterns,
+        )?;
+        if let Some((_, file, why)) = plan.linked.first() {
+            left = true;
+            out.block(
+                Report::warning(sentence!(
+                    "{} can't be deleted, for example {}.",
+                    Count::new(plan.linked.len() as u64, "copy", "copies"),
+                    Foreign::new(file)
                 ))
-                .exit(Exit::Usage)
-                .next(cmd!("lnk storage pull"), phrase!("pull them first"))
-                .next(
-                    cmd!("lnk storage remove --everywhere"),
-                    phrase!("delete them anyway"),
-                ),
-            ));
+                .why(link_format::Prose::from(link_format::Sentence::adopt(why))),
+            );
+        }
+        if let Some((cloud, file)) = plan.gone.first() {
+            // Saved now, as nothing asked below changes it.
+            manifest.save()?;
+            out.block(Note(sentence!(
+                "{} gone already, for example {} from {}.",
+                Count::new(plan.gone.len() as u64, "copy was", "copies were"),
+                Foreign::new(file),
+                Name::new("storage", cloud.clone())
+            )));
+        }
+        if plan.delete.is_empty() {
+            manifest.save()?;
+            continue;
+        }
+        if !plan.last_copies.is_empty() && !everywhere {
+            let report = Report::error(sentence!(
+                "{} would have no other copy of this version, for example {}.",
+                Count::new(plan.last_copies.len() as u64, "file", "files"),
+                Foreign::new(&plan.last_copies[0])
+            ))
+            .why(counted())
+            .exit(Exit::Usage);
+            let (here, gone) = here_or_away(Some(&folder.root), &plan.last_copies);
+            return Err(said(copied_first(report, here, gone, args).next(
+                out.typed().and("--everywhere"),
+                phrase!("delete them anyway"),
+            )));
         }
         if !plan.archived.is_empty() {
             out.block(Report::warning(sentence!(
@@ -493,6 +670,14 @@ pub(super) fn delete(
         manifest.save()?;
         result?;
         deleted = true;
+    }
+    if left {
+        return Err(said(
+            Report::error(sentence!("Not every copy was deleted.")).next(
+                out.typed(),
+                phrase!("run the same command again once the links are gone"),
+            ),
+        ));
     }
     Ok(match deleted {
         true => Done::success(sentence!("Deleted.")).next(

@@ -5,12 +5,12 @@ use super::*;
 
 /// Where the sandbox specs a request holds as text are written while
 /// they're used: in Link's settings, which no sandbox writes.
-fn runs_dir() -> PathBuf {
+pub(super) fn runs_dir() -> PathBuf {
     link_files::layout::Hidden::Envs.path().join("runs")
 }
 
 /// `text`, a sandbox spec, written to a file of its own in [`runs_dir`],
-/// `<label>-<random>.toml`: made new (never one that's there), 600. Its
+/// `<label>-<random>.toml`, as [`write_new`] writes. Its
 /// paths are `~/` or absolute ([`super::check_shipped`]), so none is
 /// read from where it's written.
 pub(super) fn write_spec(label: &str, text: &str) -> anyhow::Result<PathBuf> {
@@ -19,72 +19,140 @@ pub(super) fn write_spec(label: &str, text: &str) -> anyhow::Result<PathBuf> {
 
 /// [`write_spec`], in `dir`.
 fn write_spec_in(dir: &Path, label: &str, text: &str) -> anyhow::Result<PathBuf> {
-    use std::os::unix::fs::OpenOptionsExt;
     link_files::create_private_dir(dir)?;
     let path = dir.join(format!("{label}-{}.toml", crate::remote::random_hex(8)?));
+    write_new(&path, text)?;
+    Ok(path)
+}
+
+/// `text` written to `path`, made new (never one that's there), 600.
+pub(super) fn write_new(path: &Path, text: &str) -> anyhow::Result<()> {
+    use std::os::unix::fs::OpenOptionsExt;
     let mut file = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .mode(0o600)
-        .open(&path)
+        .open(path)
         .within(format!("writing {}", path.display()))?;
-    file.write_all(text.as_bytes())?;
-    Ok(path)
+    file.write_all(text.as_bytes())
+        .within(format!("writing {}", path.display()))
 }
 
 /// The children this started, each its own process group, stopped when
 /// its input closes.
-static CHILDREN: Mutex<Vec<u32>> = Mutex::new(Vec::new());
+static CHILDREN: Mutex<Children> = Mutex::new(Children {
+    stopping: false,
+    groups: Vec::new(),
+});
 
-fn track(child: &Child) {
-    CHILDREN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .push(child.id());
+struct Children {
+    /// Whether they're being stopped: nothing starts from then on, so
+    /// what a stop missed can't be a child started meanwhile.
+    stopping: bool,
+    groups: Vec<u32>,
+}
+
+fn children() -> std::sync::MutexGuard<'static, Children> {
+    CHILDREN.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 pub(super) fn untrack(child: &Child) {
-    CHILDREN
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .retain(|pid| *pid != child.id());
+    children().groups.retain(|pid| *pid != child.id());
 }
 
-/// Stops `pid`'s process group: asked, then made to after a moment.
+/// How a signal to a process group went.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sent {
+    /// It's there, and took it.
+    Taken,
+    /// No such group.
+    Gone,
+    /// It's there, and neither this user nor `sudo` could signal it.
+    Refused,
+}
+
+/// Stops `pid`'s process group: asked, then made to after a moment. One
+/// this user may not signal, a root stage's, is signalled through `sudo`,
+/// as it was started; one that couldn't be is said.
 #[expect(
     clippy::disallowed_methods,
     reason = "polls a stopping group before killing it"
 )]
 pub(super) fn stop_group(pid: u32) {
-    #[cfg(unix)]
-    {
-        let group = -(pid as i32);
-        // SAFETY: kill sends a signal; a group that's gone is an error
-        // it returns.
-        unsafe { libc::kill(group, libc::SIGTERM) };
-        for _ in 0..30 {
-            std::thread::sleep(Duration::from_millis(100));
-            // SAFETY: as above; signal 0 only asks whether it's there.
-            if unsafe { libc::kill(group, 0) } != 0 {
-                return;
-            }
-        }
-        // SAFETY: as above.
-        unsafe { libc::kill(group, libc::SIGKILL) };
+    let pause = || std::thread::sleep(Duration::from_millis(100));
+    if !stopped(|signal| signal_group(pid, signal), pause) {
+        link_format::aside_failed(
+            "stop what this started",
+            &format!("process group {pid} is another user's and takes no signal"),
+        );
     }
 }
 
-/// Stops every child this started.
+/// [`stop_group`] of the group `send` signals, false when it's still
+/// there: only a group that's gone has stopped, never one that refused.
+fn stopped(send: impl Fn(i32) -> Sent, pause: impl Fn()) -> bool {
+    send(libc::SIGTERM);
+    for _ in 0..30 {
+        pause();
+        // Signal 0 only asks whether it's there.
+        if send(0) == Sent::Gone {
+            return true;
+        }
+    }
+    send(libc::SIGKILL) != Sent::Refused
+}
+
+/// `signal` sent to `pid`'s process group, through `sudo` when it's
+/// another user's.
+fn signal_group(pid: u32, signal: i32) -> Sent {
+    // SAFETY: kill sends a signal; what's wrong is an error it returns.
+    if unsafe { libc::kill(-(pid as i32), signal) } == 0 {
+        return Sent::Taken;
+    }
+    match std::io::Error::last_os_error().raw_os_error() {
+        Some(libc::ESRCH) => return Sent::Gone,
+        // Another user's, so there: nothing more to ask.
+        _ if signal == 0 => return Sent::Taken,
+        _ => {}
+    }
+    let sent = link_secretive::process::command(sudo())
+        .args(["-n", "--", "kill", "-s", &signal.to_string(), "--"])
+        .arg(format!("-{pid}"))
+        .stdin(Stdio::null())
+        .status();
+    match sent {
+        Ok(status) if status.success() => Sent::Taken,
+        // It may have ended since: asked once more.
+        // SAFETY: as above.
+        _ if unsafe { libc::kill(-(pid as i32), 0) } != 0
+            && std::io::Error::last_os_error().raw_os_error() == Some(libc::ESRCH) =>
+        {
+            Sent::Gone
+        }
+        _ => Sent::Refused,
+    }
+}
+
+/// Stops every child this started, lets none start after, then removes
+/// what their stages' inputs were copied to. A second call returns once the
+/// first is done, so neither thread ends this with a child half stopped.
 pub(super) fn stop_all() {
-    let children = std::mem::take(&mut *CHILDREN.lock().unwrap_or_else(|e| e.into_inner()));
-    for pid in children.into_iter().rev() {
+    static STOP: Mutex<()> = Mutex::new(());
+    let _one = STOP.lock().unwrap_or_else(|e| e.into_inner());
+    let groups = {
+        let mut children = children();
+        children.stopping = true;
+        std::mem::take(&mut children.groups)
+    };
+    for pid in groups.into_iter().rev() {
         stop_group(pid);
     }
+    copies::remove_all();
 }
 
 /// The `lnk` this machine runs, in full, for a background service.
 pub(super) fn lnk_path() -> anyhow::Result<String> {
-    let exe = std::env::current_exe()?;
+    let exe = link_secretive::process::program()?;
     let lnk = exe.with_file_name(format!("lnk{}", std::env::consts::EXE_SUFFIX));
     Ok(match std::env::var_os(link_core::LNK_EXE) {
         Some(path) => PathBuf::from(path),
@@ -131,10 +199,13 @@ pub(super) fn spawn(mut command: Command, cwd: &Path, capture: bool) -> anyhow::
     }
     #[cfg(unix)]
     std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    // Under one lock, so a stop sees it or it never starts.
+    let mut children = children();
+    ensure!(!children.stopping, "this is being stopped");
     let child = command
         .spawn()
         .within(format!("running {:?}", command.get_program()))?;
-    track(&child);
+    children.groups.push(child.id());
     Ok(child)
 }
 
@@ -197,6 +268,32 @@ mod tests {
     }
 
     use super::*;
+
+    /// Only a group that's gone has stopped: one that refuses a signal is
+    /// waited on, killed, and said to be there still when that's refused.
+    #[test]
+    fn a_group_that_refuses_a_signal_isnt_taken_as_gone() {
+        let sent = std::cell::RefCell::new(Vec::new());
+        let stop = |answer: &dyn Fn(i32) -> Sent| {
+            sent.borrow_mut().clear();
+            stopped(
+                |signal| {
+                    sent.borrow_mut().push(signal);
+                    answer(signal)
+                },
+                || {},
+            )
+        };
+        assert!(!stop(&|_| Sent::Refused));
+        assert_eq!(sent.borrow().last(), Some(&libc::SIGKILL));
+        assert!(stop(&|signal| match signal {
+            0 => Sent::Gone,
+            _ => Sent::Taken,
+        }));
+        assert_eq!(*sent.borrow(), [libc::SIGTERM, 0]);
+        assert!(stop(&|_| Sent::Taken));
+        assert_eq!(sent.borrow().last(), Some(&libc::SIGKILL));
+    }
 
     #[test]
     fn a_spec_shipped_is_written_new_and_only_for_its_user() {

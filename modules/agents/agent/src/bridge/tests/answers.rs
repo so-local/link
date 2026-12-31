@@ -1,5 +1,5 @@
-//! Where each answer goes: with a subagent's task, once a hook's post is
-//! taken, recovered, held for the next chat, or left to its own.
+//! Where each answer goes: with a subagent's task, recovered, held for the next
+//! chat, or left to its own.
 
 use super::*;
 
@@ -24,9 +24,12 @@ fn owner_messages_use_connection_delivery_and_never_retry_a_refusal() {
     fake.way_in.send_owner("telegram:42", "Ready").unwrap();
     assert_eq!(fake.sent(), [("42".into(), "Ready".into())]);
     assert!(fake.asked.lock().unwrap().is_empty());
-    fake.way_in.send_owner("link:main", "Held").unwrap();
+    fake.way_in.send_owner("chat:mainmainmain", "Held").unwrap();
     assert_eq!(fake.sent().len(), 1);
-    assert_eq!(fake.way_in.held.take("link:main").unwrap(), ["Held"]);
+    assert_eq!(
+        fake.way_in.held.take("chat:mainmainmain").unwrap(),
+        ["Held"]
+    );
 }
 
 /// A subagent's fewer tools reach its harness with its task, and its
@@ -37,10 +40,6 @@ fn a_subagents_tools_go_with_its_task() {
     use link_connection_contract::{AnswerTo, Firing};
     let mut fake = Fake::new("way-in-tools", serde_json::json!([]));
     let task = || Firing {
-        parent: None,
-        delivery: None,
-        occurrence: None,
-        model: None,
         thread: "task-a1b2c3d4e5f6".into(),
         from: "task:a1b2c3d4e5f6".into(),
         text: "Find a source.".into(),
@@ -48,6 +47,7 @@ fn a_subagents_tools_go_with_its_task() {
         hops: 1,
         tools: Some(vec!["memory__search".into(), "web__fetch".into()]),
         standing: link_connection_contract::access::Standing::Owner,
+        ..Firing::default()
     };
     fake.runtime.block_on(fake.way_in.fire(task())).unwrap();
     // Its standing goes with it, the harness told the most it stands.
@@ -109,70 +109,6 @@ fn a_subagents_tools_go_with_its_task() {
     );
 }
 
-/// A hook's post is delivered once the harness has taken it, while
-/// its turn still runs; the turn's answer is read after, and its
-/// conversation then owes nothing.
-#[test]
-#[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-fn a_hooks_post_is_delivered_once_taken() {
-    use link_connection_contract::acp::fake::{self, Turn};
-    use link_connection_contract::{AnswerTo, Firing};
-    let dir = link_test_kit::TempDir::new("way-in-taken");
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    // A harness that takes the message at once and ends its turn only
-    // when `end` says.
-    let (end, ended) = tokio::sync::mpsc::channel::<()>(1);
-    let ended = Arc::new(tokio::sync::Mutex::new(ended));
-    let endpoint = runtime
-        .block_on(fake::serve_script(
-            move |_| {
-                let ended = ended.clone();
-                let rest = futures_util::stream::once(async move {
-                    ended.lock().await.recv().await;
-                    String::new()
-                });
-                Turn::Answer(Box::pin(futures_util::StreamExt::chain(
-                    futures_util::stream::once(std::future::ready("On it".to_string())),
-                    rest,
-                )))
-            },
-            |_| Vec::new(),
-            |_| {},
-        ))
-        .endpoint;
-    let way_in = Arc::new(Fake::way_in_at(&dir, &endpoint));
-    let owed = way_in.owed_path("webhook:deploys");
-    let deliver = crate::pushed::delivering(way_in);
-    let post = Firing {
-        parent: None,
-        delivery: None,
-        occurrence: None,
-        model: None,
-        thread: "webhook:deploys".into(),
-        from: "webhook:deploys".into(),
-        text: "A deploy.".into(),
-        answer: AnswerTo::Nowhere,
-        hops: 0,
-        tools: None,
-        standing: link_connection_contract::access::Standing::Owner,
-    };
-    runtime.block_on(async {
-        tokio::time::timeout(std::time::Duration::from_secs(10), deliver(post))
-            .await
-            .expect("delivered before its turn ends")
-            .unwrap();
-        assert!(owed.exists(), "owed while its turn runs");
-        end.send(()).await.unwrap();
-        for _ in 0..200 {
-            if !owed.exists() {
-                return;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-        }
-        panic!("its turn's answer was never read");
-    });
-}
-
 /// A stranger's message gets only what its spec gives strangers, and
 /// none by default; a harness that can't narrow a conversation's tools
 /// never takes one.
@@ -192,17 +128,13 @@ fn a_stranger_gets_only_what_strangers_are_given() {
     );
     let mut fake = Fake::new("way-in-strangers", serde_json::json!([]));
     let stranger = || Firing {
-        parent: None,
-        delivery: None,
-        occurrence: None,
-        model: None,
         thread: "webhook:github".into(),
         from: "webhook:github".into(),
         text: "A push.".into(),
         answer: AnswerTo::Nowhere,
         hops: 0,
-        tools: None,
         standing: link_connection_contract::access::Standing::Owner,
+        ..Firing::default()
     };
     // None by default: its conversation is narrowed to nothing.
     fake.runtime.block_on(fake.way_in.fire(stranger())).unwrap();
@@ -276,6 +208,7 @@ fn a_recovered_answer_goes_where_its_turn_was_to_go() {
         answer,
         standing: link_connection_contract::access::Standing::Owner,
         sent: false,
+        number: None,
     };
     way_in.owe("telegram:43", &owed(AnswerTo::Nowhere)).unwrap();
     way_in
@@ -308,13 +241,23 @@ fn a_recovered_answer_goes_where_its_turn_was_to_go() {
 }
 
 /// A chat on `link` thread `thread` of the fake's agent.
-fn chat_on(fake: &Fake, thread: &str) -> crate::chat::Chat {
+pub(super) fn chat_on(fake: &Fake, thread: &str) -> crate::chat::Chat {
     crate::chat::Chat::with(
         Fake::way_in_at(&fake.dir, &fake.endpoint),
         thread.into(),
         crate::chat::Held::at(&fake.dir.join("held.jsonl")),
         true,
     )
+}
+
+/// What `chat` is handed, shown at once.
+pub(super) fn handed(fake: &Fake, chat: &crate::chat::Chat) -> Vec<String> {
+    fake.runtime.block_on(async {
+        let handed = chat.handed().await.unwrap();
+        let answers = handed.answers.clone();
+        chat.shown(handed).await.unwrap();
+        answers
+    })
 }
 
 #[test]
@@ -346,17 +289,13 @@ fn owner_messages_and_scheduled_answers_choose_a_connection() {
     );
     fake.runtime
         .block_on(fake.way_in.fire(link_connection_contract::Firing {
-            parent: None,
-            delivery: None,
-            occurrence: None,
-            thread: "link:scheduling".into(),
+            thread: "chat:schedulingsc".into(),
             from: "schedule:abcdef123456".into(),
             text: "a joke".into(),
             answer: link_connection_contract::AnswerTo::Connection("discord".into()),
             hops: 1,
-            tools: None,
-            model: None,
             standing: link_connection_contract::access::Standing::Owner,
+            ..link_connection_contract::Firing::default()
         }))
         .unwrap();
     let sent: serde_json::Value = serde_json::from_slice(&std::fs::read(&output).unwrap()).unwrap();
@@ -364,12 +303,9 @@ fn owner_messages_and_scheduled_answers_choose_a_connection() {
     fake.way_in
         .send_connection("cli", "Your name is Mika")
         .unwrap();
-    let cli = chat_on(&fake, "link:fresh-session");
-    assert_eq!(
-        fake.runtime.block_on(cli.handed()).unwrap(),
-        ["Your name is Mika"]
-    );
-    assert!(fake.runtime.block_on(cli.handed()).unwrap().is_empty());
+    let cli = chat_on(&fake, "chat:freshsession");
+    assert_eq!(handed(&fake, &cli), ["Your name is Mika"]);
+    assert!(handed(&fake, &cli).is_empty());
 }
 
 #[test]
@@ -385,7 +321,7 @@ fn a_schedule_that_already_sent_its_message_does_not_send_its_acknowledgement() 
         .connections
         .insert("discord".into(), (program.clone(), Default::default()));
     let firing = || Firing {
-        thread: "link:reminder".into(),
+        thread: "chat:reminderremi".into(),
         from: "schedule:abcdef123456".into(),
         text: "I sent the joke.".into(),
         answer: AnswerTo::Connection("discord".into()),
@@ -401,12 +337,12 @@ fn a_schedule_that_already_sent_its_message_does_not_send_its_acknowledgement() 
         ("schedule:abcdef123456", "telegram"),
     ] {
         fake.way_in
-            .sent_in_schedule("link:reminder", from, connection)
+            .sent_in_schedule("chat:reminderremi", from, connection)
             .unwrap();
-        assert!(!fake.way_in.owed("link:reminder").sent);
+        assert!(!fake.way_in.owed("chat:reminderremi").sent);
     }
     fake.way_in
-        .sent_in_schedule("link:reminder", "schedule:abcdef123456", "discord")
+        .sent_in_schedule("chat:reminderremi", "schedule:abcdef123456", "discord")
         .unwrap();
     // The marker survives rebuilding the bridge while the turn finishes.
     let mut rebuilt = Fake::way_in_at(&fake.dir, &fake.endpoint);
@@ -429,6 +365,139 @@ fn a_schedule_that_already_sent_its_message_does_not_send_its_acknowledgement() 
     assert_eq!(messages()[1]["text"], "On I sent the joke.");
 }
 
+/// A reminder set in a chat of Link's that sent its words to the terminal
+/// is shown once: what its turn then says of it stays in its conversation.
+#[test]
+fn a_reminder_sent_to_the_terminal_is_shown_once() {
+    use link_connection_contract::{AnswerTo, Firing};
+    let fake = Fake::new("reminder-once", serde_json::json!([]));
+    let firing = Firing {
+        thread: "chat:mainmainmain".into(),
+        from: "schedule:abcdef123456".into(),
+        text: "I sent it to your owner chat.".into(),
+        answer: AnswerTo::Chat,
+        ..Default::default()
+    };
+    let taken = fake.runtime.block_on(fake.way_in.take(firing)).unwrap();
+    fake.way_in
+        .send_connection("cli", "Feed your sourdough starter.")
+        .unwrap();
+    fake.way_in
+        .sent_in_schedule("chat:mainmainmain", "schedule:abcdef123456", "cli")
+        .unwrap();
+    fake.runtime.block_on(fake.way_in.finish(taken)).unwrap();
+    let chat = chat_on(&fake, "chat:mainmainmain");
+    assert_eq!(handed(&fake, &chat), ["Feed your sourdough starter."]);
+}
+
+/// A chat says as it opens that a message waits in another of its owner's
+/// chats, and which: a reminder is never seen only by who opens the chat
+/// it was set in. One that comes while a chat is open isn't said to have
+/// come while its owner was away.
+#[test]
+fn a_chat_says_what_waits_in_another_and_not_that_its_owner_was_away() {
+    let fake = Fake::new("chat-elsewhere", serde_json::json!([]));
+    let held = crate::chat::Held::at(&fake.dir.join("held.jsonl"));
+    held.keep("chat:reminderremi", "Stretch and fold.").unwrap();
+    held.keep("hook:a1b2c3d4e5f6", "A webhook's own.").unwrap();
+    let mut chat = chat_on(&fake, "chat:mainmainmain");
+    let (typing, mut lines) = tokio::sync::mpsc::channel(1);
+    let (_interrupt, mut interrupts) = tokio::sync::mpsc::channel(1);
+    let mut out = link_test_kit::io::ObservedOutput::default();
+    let written = out.written();
+    let talking = async {
+        let mut prompt = crate::chat::Plain;
+        let talk = crate::chat::converse(
+            &mut chat,
+            None,
+            &mut lines,
+            &mut interrupts,
+            &mut prompt,
+            &mut out,
+        );
+        let comes = async {
+            let wait = Duration::from_secs(10);
+            link_test_kit::eventually_async("the prompt", wait, || *written.borrow() > 0).await;
+            let before = *written.borrow();
+            held.keep("chat:mainmainmain", "Feed your starter.")
+                .unwrap();
+            link_test_kit::eventually_async("the reminder", wait, || {
+                *written.borrow() > before + 20
+            })
+            .await;
+            drop(typing);
+        };
+        tokio::join!(talk, comes).0
+    };
+    fake.runtime.block_on(talking).unwrap();
+    let said = String::from_utf8(out.into_bytes()).unwrap();
+    assert_eq!(
+        said.matches("lnk agent chat --agent main --chat chat:reminderremi")
+            .count(),
+        1,
+        "{said}"
+    );
+    assert!(said.contains("Feed your starter."), "{said}");
+    assert!(!said.contains("While you were away"), "{said}");
+    assert!(!said.contains("hook:"), "{said}");
+}
+
+/// A firing its harness took before, and may have acted on, is refused for
+/// good, and the owner told where its answer was to go. A subagent's answer
+/// its parent took before is delivered, not queued for good.
+#[test]
+fn a_firing_that_may_have_run_is_said_and_never_run_again() {
+    use link_connection_contract::acp::fake;
+    use link_connection_contract::{AnswerTo, Firing};
+    let fake = Fake::new("may-have-run", serde_json::json!([]));
+    let harness = fake.runtime.block_on(fake::serve_script(
+        |asked| match asked.thread.starts_with("task-") {
+            true => fake::Turn::Answer(Box::pin(futures_util::stream::once(std::future::ready(
+                "Found.".to_string(),
+            )))),
+            false => fake::Turn::Repeated,
+        },
+        |_| Vec::new(),
+        |_| {},
+    ));
+    let way_in = Fake::way_in_at(&fake.dir, &harness.endpoint);
+    let firing = Firing {
+        thread: "schedule-a1b2c3d4e5f6-60".into(),
+        from: "schedule:a1b2c3d4e5f6".into(),
+        text: "Send the invoice.\nThen file it.".into(),
+        answer: AnswerTo::OwnerThread("telegram:42".into()),
+        ..Default::default()
+    };
+    let err = fake.runtime.block_on(way_in.fire(firing)).unwrap_err();
+    let failure = err
+        .downcast_ref::<link_sandbox_binding::Failure>()
+        .unwrap_or_else(|| panic!("{err:#}"));
+    assert_eq!(failure.why, link_sandbox_binding::Why::Refused);
+    let sent = fake.wait_sent(1);
+    assert_eq!(sent[0].0, "42");
+    assert!(
+        sent[0].1.contains("isn't known to have finished"),
+        "{sent:?}"
+    );
+    assert!(sent[0].1.contains("Send the invoice."), "{sent:?}");
+
+    let answer = fake.runtime.block_on(way_in.fire(Firing {
+        thread: "task-a1b2c3d4e5f6".into(),
+        from: "task:a1b2c3d4e5f6".into(),
+        text: "Find it.".into(),
+        answer: AnswerTo::Thread("telegram:42".into()),
+        ..Default::default()
+    }));
+    assert_eq!(answer.unwrap().answer, "Found.");
+    let queued = std::fs::read_dir(fake.dir.join("owed/pending"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().ends_with(".json"))
+        .count();
+    assert_eq!(queued, 0);
+    assert_eq!(fake.sent().len(), 1, "a parent's repeat is no schedule's");
+}
+
 /// A schedule's answer in a `link` thread goes to no connection: it's
 /// held, and handed over at the next chat on that thread alone.
 #[test]
@@ -438,23 +507,41 @@ fn a_link_answer_nobody_waits_for_is_held_for_the_next_chat() {
     let answer = fake
         .runtime
         .block_on(fake.way_in.fire(Firing {
-            thread: "link:main".into(),
+            thread: "chat:mainmainmain".into(),
             from: "schedule:abcdef123456".into(),
             text: "Remind me to stretch.".into(),
             answer: AnswerTo::Chat,
             ..Default::default()
         }))
         .unwrap();
-    assert_eq!(answer, "On Remind me to stretch.");
+    assert_eq!(answer.answer, "On Remind me to stretch.");
     assert!(fake.sent().is_empty());
-    let other = chat_on(&fake, "link:qa");
-    assert!(fake.runtime.block_on(other.handed()).unwrap().is_empty());
-    let chat = chat_on(&fake, "link:main");
-    assert_eq!(
-        fake.runtime.block_on(chat.handed()).unwrap(),
-        ["On Remind me to stretch."]
-    );
-    assert!(fake.runtime.block_on(chat.handed()).unwrap().is_empty());
+    let other = chat_on(&fake, "chat:qaqaqaqaqaqa");
+    assert!(handed(&fake, &other).is_empty());
+    let chat = chat_on(&fake, "chat:mainmainmain");
+    assert_eq!(handed(&fake, &chat), ["On Remind me to stretch."]);
+    assert!(handed(&fake, &chat).is_empty());
+}
+
+/// A background command's ending, a firing from `run:<id>` answered to its
+/// chat, is held for the next chat on its thread like a schedule's.
+#[test]
+fn a_background_commands_ending_is_held_for_the_next_chat() {
+    use link_connection_contract::{AnswerTo, Firing};
+    let fake = Fake::new("run-held", serde_json::json!([]));
+    fake.runtime
+        .block_on(fake.way_in.fire(Firing {
+            thread: "chat:mainmainmain".into(),
+            from: "run:abcdef123456".into(),
+            text: "The command ended.".into(),
+            answer: AnswerTo::Chat,
+            hops: 1,
+            standing: link_connection_contract::access::standing_from(Some("run:abcdef123456")),
+            ..Default::default()
+        }))
+        .unwrap();
+    let chat = chat_on(&fake, "chat:mainmainmain");
+    assert_eq!(handed(&fake, &chat), ["On The command ended."]);
 }
 
 /// The bridge sends a connection's answer its harness kept to its chat,
@@ -466,23 +553,23 @@ fn a_chat_takes_its_threads_kept_answers_and_leaves_the_rest() {
     let fake = Fake::new(
         "chat-recovered",
         serde_json::json!([
-            {"thread": "link:main", "text": "Mine.", "id": "1"},
-            {"thread": "link:qa", "text": "Theirs.", "id": "2"},
+            {"thread": "chat:mainmainmain", "text": "Mine.", "id": "1"},
+            {"thread": "chat:qaqaqaqaqaqa", "text": "Theirs.", "id": "2"},
             {"thread": "telegram:42", "text": "Owner's.", "id": "3"},
-            {"thread": "link:other", "text": "Once."},
+            {"thread": "chat:otherotherot", "text": "Once."},
         ]),
     );
     fake.runtime.block_on(fake.way_in.recover()).unwrap();
     let done = fake.done.lock().unwrap().clone();
     assert!(done.contains(&serde_json::json!({"done": ["3"]})));
-    let chat = chat_on(&fake, "link:main");
-    assert_eq!(fake.runtime.block_on(chat.handed()).unwrap(), ["Mine."]);
+    let chat = chat_on(&fake, "chat:mainmainmain");
+    assert_eq!(handed(&fake, &chat), ["Mine."]);
     let done = fake.done.lock().unwrap().clone();
     assert!(done.contains(&serde_json::json!({"done": ["1"]})));
     // The connection's answer went once, by the bridge.
     assert_eq!(fake.sent(), [("42".into(), "Owner's.".into())]);
     let held = crate::chat::Held::at(&fake.dir.join("held.jsonl"));
-    assert_eq!(held.take("link:other").unwrap(), ["Once.", "Once."]);
+    assert_eq!(held.take("chat:otherotherot").unwrap(), ["Once.", "Once."]);
 }
 
 /// "While you were away" shows only what the owner hasn't seen: what a
@@ -502,8 +589,9 @@ fn while_away_shows_only_answers_the_owner_has_not_seen() {
                 &chat,
                 text,
                 Some(&mut out),
-                std::future::pending(),
+                &mut tokio::sync::mpsc::channel(1).1,
             ))
+            .unwrap()
             .unwrap();
         String::from_utf8(out).unwrap()
     };
@@ -527,192 +615,54 @@ fn while_away_shows_only_answers_the_owner_has_not_seen() {
     );
 }
 
-/// A conversation: what was held shows first, each line typed is
-/// answered after a prompt, and the end of the lines ends it.
+/// What's held for a chat stays held until the chat has shown it: a harness
+/// that can't be reached, or a chat that ends before it prints, loses none.
 #[test]
-fn a_conversation_answers_each_line() {
-    let fake = Fake::new("chat-converse", serde_json::json!([]));
-    crate::chat::Held::at(&fake.dir.join("held.jsonl"))
-        .keep("link:main", "Stretch!")
-        .unwrap();
-    let chat = chat_on(&fake, "link:main");
-    let (typed, mut lines) = tokio::sync::mpsc::channel(4);
-    let (_interrupt, mut interrupts) = tokio::sync::mpsc::channel(1);
-    typed.try_send("Hello".to_string()).unwrap();
-    typed.try_send("  ".to_string()).unwrap();
-    typed.try_send("Again".to_string()).unwrap();
-    drop(typed);
-    let mut out = Vec::new();
-    fake.runtime
-        .block_on(crate::chat::converse(
-            &chat,
-            None,
-            &mut lines,
-            &mut interrupts,
-            &mut crate::chat::Plain,
-            &mut out,
-        ))
-        .unwrap();
-    assert_eq!(
-        String::from_utf8(out).unwrap(),
-        "While you were away:\nStretch!\n\n> On Hello\n> > On Again\n> \n"
+fn an_answer_is_held_until_a_chat_has_shown_it() {
+    let fake = Fake::new(
+        "chat-kept-unshown",
+        serde_json::json!([{"thread": "chat:mainmainmain", "text": "Finished.", "id": "1"}]),
     );
-    let asked: Vec<String> = fake
-        .asked
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|a| a.0.clone())
-        .collect();
-    assert_eq!(asked, ["link:main", "link:main"]);
-}
-
-/// A line editor writes its own prompt: the chat writes no `> ` and asks
-/// it once for each line it reads, so arrow keys edit the line and never
-/// print `^[[A`.
-#[test]
-fn a_line_editor_writes_its_own_prompt() {
-    struct Editor(usize);
-    impl crate::chat::Prompting for Editor {
-        fn ask(&mut self) -> bool {
-            self.0 += 1;
-            true
-        }
-        fn above(&mut self, _text: &str) -> bool {
-            true
-        }
-    }
-    let fake = Fake::new("chat-edited", serde_json::json!([]));
-    let chat = chat_on(&fake, "link:main");
-    let (typed, mut lines) = tokio::sync::mpsc::channel(4);
-    let (_interrupt, mut interrupts) = tokio::sync::mpsc::channel(1);
-    typed.try_send("Hello".to_string()).unwrap();
-    drop(typed);
-    let mut out = Vec::new();
-    let mut editor = Editor(0);
-    fake.runtime
-        .block_on(crate::chat::converse(
-            &chat,
-            None,
-            &mut lines,
-            &mut interrupts,
-            &mut editor,
-            &mut out,
-        ))
-        .unwrap();
-    assert_eq!(String::from_utf8(out).unwrap(), "On Hello\n\n");
-    assert_eq!(editor.0, 2);
-}
-
-/// A conversation opened with a first message shows it after the first
-/// prompt, as though typed, and answers it before any line typed.
-#[test]
-fn a_conversation_opens_with_its_first_message() {
-    let fake = Fake::new("chat-seeded", serde_json::json!([]));
-    let chat = chat_on(&fake, "link:main");
-    let (typed, mut lines) = tokio::sync::mpsc::channel(4);
-    let (_interrupt, mut interrupts) = tokio::sync::mpsc::channel(1);
-    typed.try_send("Again".to_string()).unwrap();
-    drop(typed);
-    let mut out = Vec::new();
-    fake.runtime
-        .block_on(crate::chat::converse(
-            &chat,
-            Some("What can you do?".to_string()),
-            &mut lines,
-            &mut interrupts,
-            &mut crate::chat::Plain,
-            &mut out,
-        ))
-        .unwrap();
-    assert_eq!(
-        String::from_utf8(out).unwrap(),
-        "> What can you do?\nOn What can you do?\n> On Again\n> \n"
-    );
-}
-
-/// A harness that streams `slow` without end, joins a message sent
-/// meanwhile to that turn, and keeps the turn's answer for a chat
-/// once it's asked for (its caller went): `Both.`, as id 9.
-fn slow_harness(
-    runtime: &tokio::runtime::Runtime,
-    kept: Vec<(&'static str, &'static str)>,
-) -> String {
-    use link_connection_contract::acp::fake::{self, Turn};
-    let kept = std::sync::Arc::new(std::sync::Mutex::new(kept));
-    let joined = kept.clone();
-    runtime
-        .block_on(fake::serve_script(
-            move |asked| {
-                if asked.text != "slow" {
-                    joined.lock().unwrap().push(("9", "Both."));
-                    return Turn::Steered;
-                }
-                // The first piece, then nothing: a turn going on.
-                Turn::Answer(Box::pin(futures_util::StreamExt::chain(
-                    futures_util::stream::once(std::future::ready("Thinking".to_string())),
-                    futures_util::stream::pending(),
-                )))
-            },
-            move |asked| {
-                let mut kept = kept.lock().unwrap();
-                kept.retain(|(id, _)| !asked.done.iter().any(|done| done == id));
-                kept.iter()
-                    .map(|(id, text)| link_connection_contract::Recovered {
-                        thread: "link:main".into(),
-                        text: text.to_string(),
-                        id: Some(id.to_string()),
-                    })
-                    .collect()
-            },
-            |_| {},
-        ))
-        .endpoint
-}
-
-/// The testing kit's output, observed while a chat writes to it, shows
-/// an answer as a pipe does.
-impl crate::chat::Screen for link_test_kit::io::ObservedOutput {}
-
-/// Ctrl-C stops waiting for an answer, as much of it shown as came;
-/// the next message, joining the turn still running, is answered by
-/// that turn's answer once its harness keeps it.
-#[test]
-fn ctrl_c_stops_waiting_and_the_next_message_is_answered() {
-    let fake = Fake::new("chat-stop", serde_json::json!([]));
-    // An answer kept before: not the joined turn's.
-    let endpoint = slow_harness(&fake.runtime, vec![("8", "Old.")]);
-    let chat = crate::chat::Chat::with(
+    let held = crate::chat::Held::at(&fake.dir.join("held.jsonl"));
+    held.keep("chat:mainmainmain", "Stretch!").unwrap();
+    // Nothing answers there: a harness restarting.
+    let gone = link_test_kit::net::HeldNumber::port();
+    let endpoint = format!("http://127.0.0.1:{}", gone.port_number());
+    let down = crate::chat::Chat::with(
         Fake::way_in_at(&fake.dir, &endpoint),
-        "link:main".into(),
-        crate::chat::Held::at(&fake.dir.join("held.jsonl")),
+        "chat:mainmainmain".into(),
+        held,
         true,
     );
-    let mut out = link_test_kit::io::ObservedOutput::default();
-    let written = out.written();
-    let said = fake
-        .runtime
-        .block_on(async {
-            let stop = link_test_kit::eventually_async(
-                "the first streamed fragment is displayed",
-                std::time::Duration::from_secs(10),
-                || *written.borrow() > 0,
-            );
-            chat.turn("slow", &mut out, stop).await
-        })
-        .unwrap();
-    assert_eq!(said, crate::chat::Said::Stopped);
-    assert_eq!(String::from_utf8(out.into_bytes()).unwrap(), "Thinking\n");
+    assert!(fake.runtime.block_on(down.handed()).is_err());
+    let chat = chat_on(&fake, "chat:mainmainmain");
+    // Handed over, and ended before it was shown.
+    drop(fake.runtime.block_on(chat.handed()).unwrap());
+    let done = fake.done.lock().unwrap().clone();
+    assert!(!done.contains(&serde_json::json!({"done": ["1"]})));
+    assert_eq!(handed(&fake, &chat), ["Stretch!", "Finished."]);
+    let done = fake.done.lock().unwrap().clone();
+    assert!(done.contains(&serde_json::json!({"done": ["1"]})));
+    assert!(
+        crate::chat::Held::at(&fake.dir.join("held.jsonl"))
+            .take("chat:mainmainmain")
+            .unwrap()
+            .is_empty()
+    );
+}
+
+/// A conversation says once that its harness can't be asked for what came
+/// while its owner was away.
+#[test]
+fn a_harness_that_cant_be_asked_is_said_once() {
     let mut out = Vec::new();
-    let said = fake
-        .runtime
-        .block_on(chat.turn("Next", &mut out, std::future::pending()))
-        .unwrap();
-    assert_eq!(said, crate::chat::Said::Answered("Both.".into()));
-    assert_eq!(String::from_utf8(out).unwrap(), "Both.\n");
-    // The one kept before comes at the next chat, once.
-    assert_eq!(fake.runtime.block_on(chat.handed()).unwrap(), ["Old."]);
-    assert!(fake.runtime.block_on(chat.handed()).unwrap().is_empty());
+    let mut said = None;
+    let down = anyhow::anyhow!("nothing answers");
+    for _ in 0..3 {
+        crate::chat::say_unasked(&mut out, &down, &mut said).unwrap();
+    }
+    let out = String::from_utf8(out).unwrap();
+    assert_eq!(out.matches("nothing answers").count(), 1, "{out}");
 }
 
 /// A `link` thread's answer kept for somewhere other than its chat (a
@@ -723,7 +673,7 @@ fn a_chat_leaves_an_answer_not_owed_to_it() {
     use link_connection_contract::AnswerTo;
     let fake = Fake::new(
         "chat-not-owed",
-        serde_json::json!([{"thread": "link:main", "text": "Nobody's.", "id": "1"}]),
+        serde_json::json!([{"thread": "chat:mainmainmain", "text": "Nobody's.", "id": "1"}]),
     );
     let owed = Owed {
         from: "schedule:abcdef123456".into(),
@@ -731,11 +681,182 @@ fn a_chat_leaves_an_answer_not_owed_to_it() {
         answer: AnswerTo::Nowhere,
         standing: link_connection_contract::access::Standing::Owner,
         sent: false,
+        number: None,
     };
-    fake.way_in.owe("link:main", &owed).unwrap();
-    let chat = chat_on(&fake, "link:main");
-    assert!(fake.runtime.block_on(chat.handed()).unwrap().is_empty());
+    fake.way_in.owe("chat:mainmainmain", &owed).unwrap();
+    let chat = chat_on(&fake, "chat:mainmainmain");
+    assert!(handed(&fake, &chat).is_empty());
     fake.runtime.block_on(fake.way_in.recover()).unwrap();
     let done = fake.done.lock().unwrap().clone();
     assert_eq!(done.last().unwrap(), &serde_json::json!({"done": ["1"]}));
+}
+
+/// A harness that calls one tool, `run command ls`, then answers `test-ok`.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the answer comes after the call is seen, as a model's does"
+)]
+fn calling_harness(runtime: &tokio::runtime::Runtime) -> String {
+    use link_connection_contract::acp::fake::{self, Turn};
+    runtime
+        .block_on(fake::serve_script(
+            |_| {
+                Turn::Working(
+                    vec![("task__run".into(), "run command ls".into())],
+                    // The answer comes after the call is seen, as a model's does.
+                    Box::pin(futures_util::stream::once(async {
+                        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+                        "test-ok".to_string()
+                    })),
+                )
+            },
+            |_| Vec::new(),
+            |_| {},
+        ))
+        .endpoint
+}
+
+/// Has a chat take one turn, with one tool call, under `activity`, its
+/// words written to `screen`.
+fn written_for_a_call(
+    activity: link_connection_contract::policy::Activity,
+    screen: &mut dyn crate::chat::Screen,
+) {
+    let fake = Fake::new("chat-call", serde_json::json!([]));
+    let endpoint = calling_harness(&fake.runtime);
+    let mut way_in = Fake::way_in_at(&fake.dir, &endpoint);
+    way_in.endpoint.spec = Some(link_connection_contract::policy::Connection {
+        activity: Some(activity),
+        activity_mark: Some("›".into()),
+        activity_separator: Some(": ".into()),
+        ..Default::default()
+    });
+    let chat = crate::chat::Chat::with(
+        way_in,
+        "link:main".into(),
+        crate::chat::Held::at(&fake.dir.join("held.jsonl")),
+        true,
+    );
+    let said = fake
+        .runtime
+        .block_on(chat.turn("hello", screen, std::future::pending()))
+        .unwrap();
+    let crate::chat::Said::Answered(answer) = said else {
+        panic!("{said:?}");
+    };
+    assert!(answer.ends_with("test-ok"), "{answer:?}");
+}
+
+/// `lnk agent chat send` piped to a program prints the answer alone under
+/// Link's default activity (`replace`): a pipe can't take back a line
+/// once it's written, so the call's line never goes to it. Kept lines
+/// are the answer's log.
+#[test]
+fn a_piped_answer_is_the_answer_alone_where_calls_are_replaced() {
+    use link_connection_contract::policy::Activity;
+    let mut piped = Vec::new();
+    written_for_a_call(Activity::Replace, &mut piped);
+    assert_eq!(String::from_utf8(piped).unwrap(), "test-ok\n");
+    let mut kept = Vec::new();
+    written_for_a_call(Activity::Keep, &mut kept);
+    assert_eq!(
+        String::from_utf8(kept).unwrap(),
+        "› run command ls\n\ntest-ok\n"
+    );
+}
+
+/// A terminal shows each call above the answer as it's made, and the
+/// finished answer then stands alone: what it wrote of the call is its
+/// own to take back.
+#[test]
+fn a_terminal_shows_a_replaced_call_above_the_answer() {
+    use link_connection_contract::policy::Activity;
+    struct Terminal(Vec<u8>);
+    impl std::io::Write for Terminal {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.write(bytes)
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl crate::chat::Screen for Terminal {
+        fn takes_back(&self) -> bool {
+            true
+        }
+    }
+    let mut terminal = Terminal(Vec::new());
+    written_for_a_call(Activity::Replace, &mut terminal);
+    assert_eq!(
+        String::from_utf8(terminal.0).unwrap(),
+        "› run command ls\n\ntest-ok\n"
+    );
+}
+
+/// A script's `lnk agent chat send` reads nothing typed, so a question of
+/// its turn is shown beside the answer with the command that answers it.
+/// What else is held stays for a chat someone reads.
+#[test]
+fn a_scripts_message_shows_its_turns_question() {
+    use link_interactions::{DomainId, approval::Effect, sources};
+    struct Script(Vec<String>, tokio::sync::watch::Sender<usize>);
+    impl std::io::Write for Script {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    impl crate::chat::Screen for Script {
+        fn ask(&mut self, asked: &crate::chat::Asked) -> std::io::Result<()> {
+            self.0.push(asked.text.clone());
+            self.1.send_replace(self.0.len());
+            Ok(())
+        }
+    }
+    let fake = Fake::new("chat-script-asks", serde_json::json!([]));
+    let mut way_in = Fake::way_in_at(
+        &fake.dir,
+        &super::stopping::slow_harness(&fake.runtime, Vec::new()),
+    );
+    way_in.endpoint.identity.agent = AGENT.into();
+    let approvals = fake.dir.join("approvals");
+    let questions = link_interactions::questions::Questions::of(&approvals, AGENT).unwrap();
+    let minutes = std::time::Duration::from_secs(600);
+    let question = sources::question(
+        sources::requester("webhook", "service:m1a2i3n4s5v6", "deploys").unwrap(),
+        sources::owner(),
+        DomainId::new("external.consent").unwrap(),
+        sources::confirmation("send".into(), "Send it?".into(), "send".into(), minutes),
+        Effect::ReplyOnly,
+        None,
+        link_interactions::now(),
+    );
+    let code = questions.post(question.unwrap()).unwrap();
+    let thread = "chat:mainmainmain";
+    let held = crate::chat::Held::at(&fake.dir.join("held.jsonl"));
+    held.keep(thread, "Stretch now.").unwrap();
+    held.keep(thread, &format!("Send it?\nReply {code}"))
+        .unwrap();
+    let chat = crate::chat::Chat::with(way_in, thread.into(), held, true);
+    let (shown, seen) = tokio::sync::watch::channel(0);
+    let mut script = Script(Vec::new(), shown);
+    let said = fake.runtime.block_on(async {
+        let stop = link_test_kit::eventually_async(
+            "the question is shown",
+            std::time::Duration::from_secs(5),
+            || *seen.borrow() > 0,
+        );
+        chat.turn("slow", &mut script, stop).await
+    });
+    let said = said.unwrap();
+    assert!(matches!(said, crate::chat::Said::Stopped(_)), "{said:?}");
+    let [question, ..] = &script.0[..] else {
+        panic!("{:?}", script.0);
+    };
+    assert!(question.contains(&code), "{question}");
+    let command = format!("lnk agent question list {code} --agent main --reply yes");
+    assert!(question.contains(&command), "{question}");
+    assert_eq!(handed(&fake, &chat), ["Stretch now."]);
 }

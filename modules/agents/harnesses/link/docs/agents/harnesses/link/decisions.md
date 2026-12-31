@@ -48,6 +48,13 @@ the window starts, the copy for people, its settings as last read, each
 tool's list of calls) is derived, and made again by a process without
 it. So any process on any machine can take the next turn.
 
+#### What it remembers between turns
+
+Conversations it read lately, so the next turn reads only what was
+added: at most 32 MB of those kept as logs, and 16 MB of those kept
+compact or by a store driver. Each is forgotten once no one has read it
+for 10 minutes, and the next message to it reads it again.
+
 ## Agents
 
 How one process of Link Harness answers for many agents, or starts
@@ -84,8 +91,11 @@ recovery path on restart.
 A turn can still be running once every answer is given, such as a
 summary written after its answer. The stop lets go of that turn's lease
 before it exits. The next process to take the conversation then finishes
-the turn at once, instead of waiting for the lease to lapse (`[turns]
-lapse`, 60 seconds in Link's specification) as it would for a crash.
+the turn at once. A process killed first lets go of nothing, but the
+system frees the lock it held for its lease (`turn.live.<holder>`), so
+the lease lapses then too. Only a process that still runs without
+renewing its lease, or a conversation a store driver keeps, waits for
+`[turns] lapse`, 60 seconds in Link's specification.
 
 #### An agent asleep
 
@@ -144,12 +154,43 @@ The message is never asked again, so no call is made twice.
 
 #### Answered After It Was Told
 
-A turn that summarizes after its answer tells that answer first, and
-its caller goes with it. A message steered in before it summarizes,
+A turn that summarizes after its answer, or asks the scheduler to
+compact its chat once it's quiet, tells that answer first, and its
+caller goes with it. A message steered in before that,
 which its last round didn't read, is still that turn's to answer: its
 sender found the turn running and left the message there. So the turn
-goes on once it has summarized, and keeps the later answer for the
+goes on once that's done, and keeps the later answer for the
 bridge, as an answer nobody took.
+
+#### Steered Just After the Answer
+
+Each answer goes to whoever waits for it as it's written, and a message
+whose sender waits is told the first answer that read it. One that read
+several is shown to their chat once: the other senders are told it came
+along with that one. A message that comes as the turn looks for one last
+time waits until the look ends.
+
+#### Who Keeps an Answer
+
+An answer is in one place at a time: its caller's, a waiting sender's, or
+kept for the chat. It's kept as it's written when nobody hears it, and
+otherwise when whoever has it goes before taking it. Only the bridge,
+saying it was sent, lets it go. Several kept arrive in order, and one can
+arrive after a later answer sent live, since the bridge asks for them
+every half minute.
+
+#### A Turn That Fails Unheard
+
+Where a turn fails and its caller isn't there to be told why, the chat is
+asked to send the message again.
+
+#### Where a Kept Answer Goes
+
+A kept answer names who asked it. One to a person goes to their chat,
+whatever schedule or webhook has the conversation by then, and one that
+read both goes to both. Where the person was shown it and the schedule
+wasn't, it's kept for the schedule alone. The bridge, which knows where a
+schedule answers, then sends it unless that's the same chat.
 
 ### What goes through Link Harness's store?
 
@@ -186,14 +227,11 @@ missing file never falls back to Link's assembly.
 
 #### Link's assembly
 
-From sections, each with an owner and a most, composed in the order of
-how often each changes, least first: Link's base, yours for the model
-it runs on, what its tools say of themselves, the environment (its
-files folder and connections, at its start), the repository's, its
-skills, who it is and who you are, whatever the task
-(`instructions/persona.md` and `owner.md`), your standing instructions
-(`instructions/instruction.md`, read at each turn, a file like any
-other), its notes, and now.
+From sections, each with an owner and a most: your base file if you
+set one, your standing instructions (`instructions/instruction.md`) as
+you wrote them, yours for the model it runs on, what its tools say of
+themselves, its teams, the repository's, its skills, who it is and who
+you are, its notes, and now. Link writes no instruction of its own.
 
 #### Why that order
 
@@ -212,7 +250,7 @@ for the owner, since a message from others already says who, quoted.
 #### Each one's source and size
 
 Each one's source and size are opinions, the specification's `[instructions]`;
-every section can be replaced, the base included. Everything, a file of
+each file section can be replaced. Everything, a file of
 yours too, is read through the store, as conversations are, never
 through a link.
 
@@ -233,7 +271,7 @@ names a file or `link` or `none`, never holds the words.
 #### How a model is named
 
 A model is named as OpenRouter names it, its maker then its name
-(`anthropic/claude-opus-5-5`, `openai/gpt-6-luna`), since it names
+(`anthropic/claude-opus-5-6`, `openai/gpt-6-luna`), since it names
 every hosted model and models through it already are; one on a runtime
 here has no maker Link can know, so it goes under the runtime's name
 (`ollama/qwen3:8b`).
@@ -241,7 +279,7 @@ here has no maker Link can know, so it goes under the runtime's name
 #### Two names for one model
 
 The same model reached two ways can have two names (Anthropic's
-`claude-opus-5-5` and OpenRouter's `anthropic/claude-opus-5.5`): each
+`claude-opus-5-6` and OpenRouter's `openrouter/anthropic/claude-opus-5.6`): each
 is its provider's, never guessed between.
 
 #### Why it comes second
@@ -253,11 +291,10 @@ same.
 
 ### Where does the tools section come from?
 
-From the tools: MCP's `initialize` answer has a server's own
-`instructions`, how its tools work together, which Link's tools write
-(the scheduler's subagents and teammates, memory's notes) and any MCP
-server may. The text comes from the tools you added, as their
-descriptions already did.
+From the MCP servers you added: an `initialize` answer may have a
+server's own `instructions`. Link's tools send none, since Link gives an
+agent no instructions of its own: a fact about using a call is in that
+call's description, and advice is in a file you can edit.
 
 #### How it's listed
 
@@ -282,12 +319,24 @@ The section comes late, so a new note changes the prompt from there on
 and the provider's cache holds up to it. The notes are held small, 4 KB
 by Link's specification, since they're in every prompt: past it, `remember`
 refuses and says to change or forget a note first, as Hermes Agent
-holds its memory file to a limit for the same reason.
+holds its memory file to a limit for the same reason. The headings Link
+puts around them don't count, so every note `remember` took is given.
 
 #### An empty file
 
 The section is the file under "# Your notes", and none when the file is
 empty, so an empty file costs no tokens.
+
+#### What another harness remembered
+
+A switch writes what the last harness remembered into the same file, as
+a block of Link's. The prompt holds the agent's own notes first, then
+the block in the room they leave, under a heading of its own and with
+each line quoted, since anyone may have said what's in it. The block
+takes at most half of the room the notes left when it was written, so
+`remember` goes on working, and it names the folder where the whole is.
+Notes that leave no room for any of it get no block, and the switch says
+so and names that folder.
 
 ### How does Link Harness use a skill?
 
@@ -344,6 +393,15 @@ moves the old ones: each is written the new way in a folder beside it,
 put in its place in one rename, what else it held (its tools, an answer
 still to send) moved along, and the old way's rows forgotten. Never on
 its own: a key changed by mistake shouldn't rewrite every conversation.
+
+#### A move cut off midway
+
+The agent's next start, or the next move, finishes one a crash cut off,
+from the new folder, which is whole before it takes the old one's place,
+so its photos and an answer still to send are back as the agent starts.
+What was written there since stays, and the old folder goes last. One that can't be finished is left
+as it is and named, and the rest are moved. Deleting a conversation
+deletes what a move left of it too.
 
 ### What is a compact conversation?
 
@@ -406,7 +464,7 @@ nor its reads wait for it.
 ### Why no copy for people beside a compact conversation?
 
 A copy grows as the conversation does, and as plain text, so it would
-take most of what compact saves. [`lnk agent chat show <thread>`](../../../../../../agent/docs/agents/chat/README.md#talk-to-it-here)
+take most of what compact saves. [`lnk agent chat show <thread>`](../../../../../../agent/docs/agents/chat/README.md#manage-history)
 prints it from the events instead, and Link Memory makes its own.
 
 ### What is a store driver?
@@ -534,27 +592,30 @@ summary costs little more than what it writes.
 
 The summary is an event of the conversation, written once and never
 changed, and the window starts with it until the next drop point, when
-the next summary covers it and what left after it. Nothing is lost that
-it didn't choose to leave out, and the prompt's start changes only at a
-drop point. The summary never reaches the chat or the copy for people,
-which hold the messages it stands for.
+the next summary covers it and what left after it. The prompt's start
+changes only at a drop point. Link Harness adds the files the agent wrote,
+up to the 40 latest, since a summary that forgot one would leave the agent
+asking for what it wrote down. The summary never reaches the chat or the
+copy for people, which hold the messages it stands for.
 
 #### A window past its room
 
-A window that has outgrown even that room (a long round of calls) is
-summarized first, from what leaves alone, at most the walk's budget of
-it, newest first, so the request never outgrows the window; then it's
-answered.
+A window that has outgrown even that room, as a long turn's does, is
+summarized first, from what leaves alone, and then its model is asked.
+Where more leaves than one request holds, the oldest tools' answers are
+cut to their start for it, so the summary still covers every round.
 
 #### The words asking for it
 
 The words asking for a summary are Link Harness's, not a key: they're
 the mechanism's, as a tool's description is, and what to keep is the
-model's.
+model's. They ask for each decision, what the owner allowed or refused,
+whose words are whose, and all that still holds from the summary before,
+which leaves too.
 
 #### Saving notes first
 
-Where the agent can write notes (`memory__remember`), the model saves
+Where the agent can write notes (`notepad__remember`), the model saves
 what matters to them first (`[window] save_notes`), in the same
 continuation: a summary is for this conversation, and notes are for
 every conversation after. So it saves only from a conversation its
@@ -579,7 +640,9 @@ cache from the notes on, as after any note.
 When and whether it compacts are the specification's, since each summary is a
 call that costs: `compact_at = "never"` lets the oldest turns leave
 unsummarized. A summary that fails, or is cut short, leaves them
-unsummarized too, and the next turn tries again.
+unsummarized too, and the next turn tries again. After two in a row, the
+next waits until the conversation has grown by a quarter of its share of
+the window, since each try is paid for. `/chat:compact` tries at once.
 
 #### A message while it summarizes
 
@@ -599,6 +662,35 @@ fails or crashes after answering loses only the summary: the window's
 mark stays where it was until a summary is written, so the next turn
 answers with the same window and summarizes after it. A note it saved
 before the crash may be saved twice.
+
+### How does a turn larger than its window keep going?
+
+The window may start between two rounds of one turn, never between a call
+and its answer. It then holds the summary, the messages that turn answers
+and the newer rounds, so a turn of any length keeps to `[window] max`.
+About half of it leaves at a time, so the cache holds for the rounds in
+between.
+
+#### What the turn was asked
+
+The messages a turn answers stay whole for all of it, since they say what
+it's for. Those that take more than an eighth of the window are cut to
+their start once their round has left it, and their files go with it: the
+model read them whole, and the summary says what they asked.
+
+#### One round larger than the window
+
+Where the newest round's answers alone are more than the window holds, the
+oldest of them are cut to their start, down to three quarters of it, so
+the next rounds don't cut again. Where many answers' starts alone are
+more, the oldest give those up too. The newest is cut last, only where
+it doesn't fit without the others. Each says what was left out.
+
+#### What left with no summary
+
+Where no summary came, the prompt says that some of the conversation left
+and that its record has it whole, so the model looks there rather than
+guess. With `compact_at = "never"` it's said only within a turn.
 
 ### Where does a model's window come from?
 
@@ -627,14 +719,39 @@ small one, unless you say otherwise.
 How much of it to send is the specification's. Link's `[window] max` is held to
 the model's window; one you or a team set is taken as set, whatever
 Link knows of the model: the window you set always wins, and the only
-limit is the provider refusing a prompt as too long, which the harness
-reports as that, saying the window it sent and where to change it.
+limit is the provider refusing a prompt as too long.
 
 #### The refusal
 
 No provider has a common code for the refusal, so the harness tells it
 by the message: Anthropic's "prompt is too long", OpenAI's and
 OpenRouter's "context length", a runtime's "context window".
+
+#### After a refusal
+
+A prompt refused as too long, by its tokens or by its bytes with no
+photo left in it, is asked again once, after the fallback model where
+there is one, and once more each time a long turn fills up after an answer. The older half of what was sent leaves the
+window, summarized where the agent compacts, with no notes saved, since
+the answer waits on it. The next turns start where that one did. Where
+the summary fails, the older half leaves without one. A turn refused
+twice fails, and the next starts where it got to, so a chat far too long
+is halved at each turn until it's answered.
+
+#### One turn's own answers
+
+Where one turn's tools answered more than the model takes, nothing older
+can leave. The oldest of those answers are cut to their start, each
+saying the rest was left out, and the conversation's record keeps them
+whole. A message larger than the model takes has nothing to leave out,
+so it isn't asked again, and its person is told to send it in parts or
+as a file.
+
+#### A summary refused as too long
+
+A summary is asked once more, of the older half of what it was to cover,
+up to a message, and saves no note twice. The rest is summarized next time, so a chat already
+larger than its model takes can still be compacted by hand.
 
 #### The conversation's share
 
@@ -655,10 +772,12 @@ provider's cache holds.
 ### How does a turn find the window without reading every message?
 
 Each answer records the window's checkpoint: the starting message, its
-time and the tokens before it. A turn reads the latest checkpoint from
-the last 32 messages and resumes counting from there, or from an earlier
-answer or summary when needed. The checkpoint stays with the events that
-determine it.
+time, the tokens before it, and the message its turn answers when it
+starts inside one. A turn reads the latest checkpoint from the last 32
+messages and resumes counting from there, or from an earlier answer,
+summary or question when needed. When a long run of calls put the
+checkpoint further back, the turn looks 8 times further each time until
+it finds one. The checkpoint stays with the events that determine it.
 
 #### Reading the log
 
@@ -676,8 +795,8 @@ last line ends, and the next read parses only the lines added since.
 #### What the store keeps of a log
 
 The store keeps only the events from the first a turn reads by the
-latest window mark: where the window starts, or the last answer or
-summary when either is earlier. It also keeps the last 32 messages,
+latest window mark: where the window starts, or the last answer, the
+summary or the question when any is earlier. It also keeps the last 32 messages,
 which a turn reads to find that mark. Older events are let go once a
 mark passes them. A process's memory then follows its windows, not the
 length of its conversations.
@@ -700,7 +819,41 @@ event comes back as it was, the rest is what was added. When it doesn't
 (the conversation moved, or began again), the store reads from the
 window's start again.
 
-#### A model request records what changed
+#### A held turn reads its conversation once
+
+A driver's conversation may be kept a region away, where each call is a
+round trip. A turn looks at its conversation's tail several times before
+it asks its model, and each look once cost a call or two. So while a
+process holds a conversation's turn, what it holds of it is the
+conversation, once it has read it from the store since taking the turn.
+
+#### Five calls before the model
+
+A held turn's own writes are added to what it holds, and a look at the
+tail or the last number asks the store nothing. A turn then makes five
+calls before its model request: the tail read before the lease, the
+lease, the tail read once under it, the message written, and the
+request's record.
+
+#### When the store is asked again
+
+A write the store refuses, because another process wrote first, makes
+the next read ask the store again. A read that began before a later read
+or write keeps nothing over it. A read that began before the turn was
+taken never stands for the conversation. Every read outside a held turn
+checks with the store as before.
+
+#### Finding a message sent again
+
+A source may send a message again, such as a retried delivery or a task
+given twice. The harness then answers with the message it already
+holds. It finds that message by its delivery or its sender. The store
+keeps, for each log, where the first line naming each one starts. That
+record grows by the lines added since it was last asked, parsing only
+lines that name a delivery or a sender. A new message never reads the
+whole conversation.
+
+### How does a model request record what it sent?
 
 Each model request records the messages it sent, as digests, so what
 the model saw can be checked later. Listing them whole every time would
@@ -736,16 +889,6 @@ however large their images. A request then makes a SHA-256 only of what
 it adds. The keyed hash costs about what SHA-256 does on a processor
 with SHA instructions, and a fraction on one without.
 
-#### Finding a message sent again
-
-A source may send a message again, such as a retried delivery or a task
-given twice. The harness then answers with the message it already
-holds. It finds that message by its delivery or its sender. The store
-keeps, for each log, where the first line naming each one starts. That
-record grows by the lines added since it was last asked, parsing only
-lines that name a delivery or a sender. A new message never reads the
-whole conversation.
-
 ### How does Link Harness find a chat's goal without reading every message?
 
 After each of your answers the harness looks for the chat's goal, which
@@ -761,7 +904,7 @@ that memory.
 So the harness keeps the goal it found, as of the chat's last message,
 and reads on from there through the window. A chat whose last message
 isn't there as it was, one where a conversation began since
-(`/chat:create`, a fork, or a resume), and one a new process meets are
+(`/chat:reset`, a fork, or a resume), and one a new process meets are
 read whole once.
 
 ## The prompt cache
@@ -776,7 +919,7 @@ conversation is compacted, are chosen by what they cost.
 Because the cheapest lifetime depends on the conversation. Writing to
 Anthropic's cache costs 1.25 times the input price for five minutes, or
 2 times for an hour, and reading from it about a tenth, a twentieth on
-Claude Opus 5.5. A message that comes after the cache ended writes the
+Claude Opus 5.6. A message that comes after the cache ended writes the
 whole prompt again. So each lifetime costs, for a request and the next:
 
 ```text
@@ -793,6 +936,15 @@ that adds 1,500 tokens a turn, an hour wins once more than about one
 pause in fifty falls between five minutes and an hour. Losing the bet
 costs the dearer write of 1,500 tokens, while winning it saves writing
 40,000 again.
+
+#### Changing it writes the prompt again
+
+A prompt cached for five minutes isn't read by a request asking for an
+hour, so a conversation whose cache still holds its prompt at one
+lifetime pays to write all of it again at another. That rewrite,
+`(prompt − written) × (write − read)`, is added to every lifetime but the one the
+cache holds, so a conversation changes its lifetime only when the
+change pays for itself.
 
 #### Learned from the conversation
 
@@ -835,7 +987,7 @@ compact when (history − summary) × (cold × (write + (turns − 1) × read)
 
 #### What that comes to
 
-On Claude Opus 5.5 with a 2,000-token summary, an hour's cache and a
+On Claude Opus 5.6 with a 2,000-token summary, an hour's cache and a
 night's silence, it pays from about ten exchanges, whether they took
 nine minutes or three hours. Below that, reading the conversation again
 is cheaper. A conversation that comes back within the hour finds its
@@ -866,8 +1018,8 @@ so the agent can say when it compacted if asked.
 
 #### Woken by the scheduler
 
-An idle agent holds nothing after `[run] idle_after`, so a timer of the
-harness's own would be gone by then. The agent's scheduler keeps it, as
+An idle agent's harness stops after `[run] idle_after`, so a timer of
+its own would be gone by then. The agent's scheduler keeps it, as
 a job of the conversation's whose ID comes from the conversation's
 name. Each turn's end moves the one job, or takes it away when a
 summary wouldn't pay. The harness knows its firing by that ID. An agent
@@ -976,11 +1128,19 @@ with its turn.
 #### Memory's session
 
 Memory's is kept for the turns after, and ended once none has used it
-for 10 minutes, or an hour after it started, so what it started without
-(its model, not up yet) is tried again: ending it with each turn
-started its process again with every message that called it (its
-sandbox, its model server and its index), and its embedding ran only
-inside turns.
+for a minute, or an hour after it started, so what it started without
+(its model, not up yet) is tried again. Its processes and the others'
+hold about 15 MB of the 38 that one agent's hold of their own, so none
+waits long for a next message. The first call after they ended takes
+about 130 ms more, and a turn that calls no tool starts none. Ending
+them with each turn would start them again with every message that calls
+one.
+
+#### What memory was indexing
+
+The memory service that agents share finishes what it was indexing before
+it ends. One of a single session's stops with it, and indexes the rest at
+the next.
 
 #### `run`'s and `file`'s
 
@@ -989,7 +1149,8 @@ reads a file doesn't start a server and list its tools first. So are
 the `task` and `file` namespaces, which reach them, and the scheduler,
 through Link's namespace server. Retaining those sessions avoids starting
 and listing the same providers on every warm turn. Their configured idle
-and maximum-age limits bound their lifetime.
+and maximum-age limits bound their lifetime. `code`'s waits for its
+sandbox's `tool_idle` instead, since its servers index a project.
 
 #### One process for every conversation
 
@@ -1025,7 +1186,8 @@ answered as unavailable.
 
 #### Waiting for the grant
 
-A process's first ask for a tool waits for its sandbox to grant it.
+A process's first ask for a tool, or first call of it, waits for its
+sandbox to grant it.
 Right after a restart, the sandbox can refuse a tool (HTTP 403) before
 it answers for the agent's grant. Link asks again every half second,
 within the start's time, rather than warn and offer an old list.
@@ -1038,6 +1200,11 @@ A server's tools are offered in order of name, whatever order it lists
 them in. So the tools, and the prompt they start, stay the same, and
 the provider's cache holds.
 
+### Does a start ask every tool what it offers?
+
+Only a tool that may offer something else since. What each listed is kept,
+so the rest are offered without a process of theirs.
+
 #### `tool-lists.json`
 
 The lists are kept beside its settings too (`tool-lists.json` in its
@@ -1045,9 +1212,19 @@ home), so a new process does the same with a tool that fails to list
 its calls when it starts, rather than leaving it out. A restart with
 one tool down doesn't change the prompt, then change it back.
 
+#### Starting none to list it
+
+Opening every tool only to list it cost a start more than half its own
+memory for two minutes. So a new process offers one of Link's own tools as
+it was kept, and starts it at its first call, while its host's mark of what
+decides the list is the same (`tool_marks`). A tool you added yourself is
+asked at each start, since only it knows what it would list. A list
+that says it's incomplete, as a namespace's does when a tool behind it
+didn't answer, isn't kept.
+
 #### Asked again each turn
 
-A saved list stands in only until the tool answers. Each turn asks the
+Any other saved list stands in only until the tool answers. Each turn asks the
 tool again, and what it lists then replaces the saved list, in the
 process and in the file. So a call added to a tool since the file was
 written appears at the first turn the tool answers.
@@ -1057,9 +1234,8 @@ written appears at the first turn the tool answers.
 The file is derived: it's read once a process, written only when a list
 changes, holds only the agent's tools now (a tool taken away, or moved,
 isn't offered from it), and a process without it lists the tools as
-before. It holds each tool's name, a hash of its address (which carries
-the proxy's secret), and its calls, and each agent a process serves has
-its own. A tool that was never listed and failed to start is left out until
+before. It holds each tool's name, its host's mark, and its calls, and
+each agent a process serves has its own. A tool that was never listed and failed to start is left out until
 its retry window opens. Link retries after five minutes. One still
 starting isn't a failure, and is offered once its start is done.
 
@@ -1069,6 +1245,7 @@ The specification’s `[turns] rounds` bounds tool-call rounds, eight in Link’
 defaults. The model is then asked once more, offered no call, with an
 unkept note saying why and asking for an answer in words. Told nothing,
 a model can answer with nothing, and a teammate waiting never hears back.
+One that calls all the same has its turn ended with a line saying why.
 `[tools] answer`, or the tool’s own `answer`, bounds retained tool text,
 32 KiB by default. A message that steers a running turn is answered
 even past the last tool round.
@@ -1079,7 +1256,9 @@ A round is one model answer, and it may ask for several calls. Link
 Harness runs them in the order asked, except that calls side by side
 that only read run at once. A call that changes something starts only
 after every call before it has ended, and the calls after it start only
-once it has ended. A model that deletes two schedules and then lists
+once it has ended. At most `[turns] calls` of them, 16 by default, run
+at once, and the rest start as those end, since a call the model asked
+for and never got an answer to would look made. A model that deletes two schedules and then lists
 them in one round sees the list after the deletes.
 
 #### How a Tool Says a Call Only Reads

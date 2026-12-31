@@ -22,7 +22,10 @@ fn open_in(dir: &Dir, name: &str, flags: libc::c_int) -> anyhow::Result<File> {
 }
 
 fn remove_in(dir: &Dir, name: &str) {
-    let _ = dir.remove_file(OsStr::new(name));
+    link_format::Reported::reported(
+        dir.remove_file(OsStr::new(name)),
+        "remove the call's output file",
+    );
 }
 
 pub(super) fn file_name(id: &str) -> String {
@@ -238,8 +241,9 @@ mod tests {
         let ending = record.ending();
         assert!(
             ending.contains(
-                "cargo is the rust toolchain's, which this sandbox doesn't grant: your owner \
-                 grants it with lnk agent permission add --commands.toolchains rust"
+                "What it printed says cargo was refused or not found. Where this sandbox lacks \
+                 the rust toolchain, your owner grants it with lnk agent permission add \
+                 --commands.toolchains rust"
             ),
             "{ending}"
         );

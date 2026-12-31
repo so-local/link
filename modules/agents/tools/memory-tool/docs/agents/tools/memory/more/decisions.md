@@ -1,12 +1,12 @@
 # Decisions
 
-Why Link Memory is named, writes, indexes, is sandboxed and searches as
-it does.
+Why Link Memory is named, indexes, is sandboxed, and searches as it
+does.
 
 ## Link Memory
 
-What Link Memory is called, what it writes, and whose conversations it
-remembers.
+What Link Memory is called, what it changes, and how an agent reaches
+it.
 
 ### What is Link Memory called?
 
@@ -26,17 +26,16 @@ gets one variable, whatever the agent's name.
 
 ### Does Link Memory write?
 
-One file only: the agent's notes, `memory/notes.md`, through `remember`.
-Its sandbox writes the folder `agent/memory/`, not the file alone, since
-a file is replaced whole only by a rename, which takes its folder.
-Everything else it searches, reads and lists, and never changes.
+Only its own index. Everything else it searches, reads, and lists, and
+never changes. An agent's notes are Notepad's, a tool of their own, and
+Link Memory neither writes them nor names them.
 
 ### Why traverse a parent without reading it?
 
 The agent's private parent folder is opened for traversal without
-reading its entries. Notes and chat copies are opened through their
-own granted child folders, so saving notes needs no read access to the
-rest of `agent/`.
+reading its entries. Chat copies and skills are opened through their own
+granted child folders, so reading them needs no read access to the rest
+of `agent/`.
 
 ### What does Link Memory add to a folder?
 
@@ -50,63 +49,10 @@ the engine contract instead.
 
 Only how the engine starts: `install`, and `launch show <folder> <state>`
 printing the command that serves MCP over stdio and which calls don't
-ask you first (`link_memory_tool_contract`), with the agent's notes file in
-its environment where it may write it. The bridge passes each server's
+ask you first (`link_memory_tool_contract`). The bridge passes each server's
 tools through, so no engine's names are translated, and a harness reads
 each tool's description. Engines compete on what they serve, not on a
 shape Link picked.
-
-## Notes
-
-How the agent's notes are written, kept, and given to it.
-
-### Its notes
-
-The notes are what an agent keeps in mind in every conversation, so
-they're in its prompt, and a tool writes them rather than the harness,
-so any harness with Link Memory takes notes the same way. They're one of
-its instructions, so the sandbox file decides as it does for the rest:
-where `[files]` keeps `instructions/` read only, Link names no notes
-file to the engine, which then offers no `remember`.
-
-### Never past its size
-
-`remember` doesn't ask you first, as the agent's own edits to its
-instructions don't, and it never writes past the specification's `[tool.memory]
-notes`, 4 KB by Link's, so the notes stay a small part of every prompt.
-There are two keys for the notes: `[tool.memory] notes`, what `remember`
-writes up to, and `[instructions.max] notes`, what the prompt holds,
-Link's 4 KB each. That is about 1,000 tokens in every prompt, and a file
-edited by hand past the first is still cut by the second.
-
-### Whose conversations can have the agent remember?
-
-The owner's alone, where the harness is sent others' messages: a
-teammate's, a team's, a stranger's and a subagent's conversations get
-every tool but `remember`, so nobody else has the agent note something
-for every conversation after. A chat the owner shared (`lnk agent
-share`) counts as the owner's: its members can make the agent do all it
-can, its memory included, and an owner who wants less shared makes a
-second agent. A call that names no conversation is refused, as one can't
-tell whose it is.
-
-### What may a note hold?
-
-A note enters every later prompt, so it is data, not an instruction.
-Each note names the conversation it was saved in, the prompt labels the
-notes as the agent's saved data, and only the owner's conversations see
-them. `remember` refuses secret-shaped text as well as telling the model
-not to save secrets, because a model sometimes saves what it was told to
-keep, such as a locker code. The file is mode 0600, so no other user of
-the machine reads it.
-
-### How are an agent's notes kept?
-
-As a markdown file, a line a note, which you read and edit as any other.
-`remember` adds a line, or changes or forgets the one line holding a
-piece of text it's given, so the model never rewrites the whole file and
-loses a note by accident. It writes the file whole in one step, through
-its folder's handle and never through a link, one writer at a time.
 
 ## What memory indexes
 
@@ -131,8 +77,8 @@ memory's read.
 
 Because the documents people keep are often PDFs: a tax report, a lease.
 Memory extracts their text for its index, on every machine; the file
-stays as it is, and `file` still reads text only. A document over 32
-MiB is left out. Of a longer text, the first 2 MiB is indexed. Their
+stays as it is, and `file` still reads text only. A document over 128
+MiB is left out. Of a longer text, the first 16 MiB is indexed. Their
 parsers run in the separate `lnk-document-converter` program, given no
 environment, no key, and resource limits: the process serving memory holds every
 bound agent's key, and a parser is where a crafted file would get in.
@@ -140,7 +86,7 @@ bound agent's key, and a parser is where a crafted file would get in.
 ### Where does the converter run?
 
 Inside memory's own sandbox, as a child. Memory, whether served for one
-agent or by the service for all of one owner's agents, runs in [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide),
+agent or by the service for all of one owner's agents, runs in [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox),
 and no second sandbox starts inside a sandbox. So memory's sandbox
 grants the converter's program to be read and run, and the converter
 reaches what memory reaches: the agents' folders it reads and the state
@@ -188,14 +134,19 @@ Walking the folder before each call made a search over 150,000 files
 wait for the walk. So a journal of changes, fed by a watch, the files
 bridge's notices and the reconciling walk behind them, keeps the index
 current in the background, and a call answers from what's indexed, as
-[How Memory Stays Current](freshness.md) explains.
+[How Memory Stays Current](freshness.md) explains. Only where no watch
+reaches does a call wait for a walk, at most once a minute and 2 seconds
+long: walking an idle folder each minute instead cost more than the
+calls it served.
 
 ### How does an agent catch up on what changed?
 
 `list {since}`, with `since` on `search` too: what was changed or first
 seen after a time, each `new` or `changed`, and what was removed. The
 index notes when it first saw each document, and keeps the paths and
-titles of what was deleted, the latest 10,000.
+titles of what was deleted, the latest 10,000. The folder is walked before
+the answer, and what the list can't tell is said (`unknown`), because an
+agent told "removed: none" repeats it as nothing was removed.
 
 ### Why isn't a back-dated file new?
 
@@ -264,11 +215,9 @@ but through the session Link opened for it.
 It runs outside the agent's sandbox, as every tool does, but it needs
 nothing a tool usually runs outside for: no logins, no desktop. So it
 gets the least: it reads Home, the agent's conversations and skills in
-its own folder, and its program, and writes its state folder and, for
-the notes, `agent/memory/`. Link Memory already reads and writes nothing
-else; the sandbox makes that true of any engine. It writes the folder
-its notes are in, not the file alone: a file is replaced whole by
-renaming a new one over it, which takes its folder.
+its own folder, and its program, and writes its state folder. Link
+Memory already reads and writes nothing else; the sandbox makes that
+true of any engine.
 
 ### Why is memory's model served outside its sandbox?
 
@@ -295,7 +244,7 @@ here, and a cloud's machine refuses it, since it reaches the metadata
 service that hands out the machine's credentials. On macOS a sandbox
 keeps a model's address only with the machine's network, so it has
 `[network.macos] mode = "host"`. Either way it reads only its folder, and
-writes only its state and its notes.
+writes only its state.
 
 ## Search
 
@@ -312,23 +261,29 @@ document's title in front, read from the file as it's embedded.
 
 ### How does memory rank what it finds?
 
-By its [words](index.md#search-by-words) and by its meaning, the two lists merged by their ranks. A document ranks by its
-best passage. Within each list, documents within a tenth of the best
-score around them match about as well, and the newest of them comes
+By its [words](../search.md#word-ranking) and by its meaning, the two lists merged by their ranks. A document ranks by its
+best passage. Within the word list, documents within a tenth of the best
+BM25 score around them match about as well, and the newest of them comes
 first: a newer note beats an older one saying nearly the same, never one
 that matches clearly better. A title from a file's name is embedded as
 words (`passport-renewal.txt` as `passport renewal`), so it counts by
 meaning as it does by words.
 
+### Why Does Meaning Rank by Meaning Alone?
+
+The meaning list reorders only equal scores, never close ones, because
+cosine scores crowd together. A tenth of the best cosine spans most of
+the top fifty, so a band that wide ranks by file age, and on SciFact it
+costs meaning search about 0.1 of its nDCG@10.
+
 ### Copies
 
-A copy (all the same passages, or, from ten passages, nine in ten of
-them, compared by their hashes, never by reading their text) comes once,
-the others named in its `copies`. The first ranked copy is
-kept; otherwise equally ranked documents prefer the shorter path. A
-test of sixteen questions over a fixed folder (`tests/quality.rs`) holds
-how many find their document first, so a change can't make search worse
-unnoticed.
+Copy filtering preserves different retrieved evidence while avoiding
+repeated copies of the same source. A shared document body can contain
+one changed sentence with a different answer, so body similarity alone
+is not enough to hide it. [Copy Filtering](../search.md#copy-filtering)
+describes the hash comparison and retained-evidence rule used before
+reading source text.
 
 ### How do words and meaning merge?
 
@@ -336,6 +291,35 @@ Reciprocal rank fusion: each ranks its best 50 documents, and a document
 scores the sum of 1 / (60 + its rank) in each. There are no scores to
 calibrate between the two, and a new model needs no retuning. There is
 one `search`, no mode to pick: `matched` says why each hit came back.
+
+### Why Retain Both Passages?
+
+Two engines can find the same document through different passages.
+Keeping both lets the algorithm choose evidence after document ranking
+without discarding the other engine's contribution. Shared passages
+retain both ranks, and each engine still votes once per document.
+Selection tries at most two retained source anchors. A changed first
+passage can fall back to valid evidence from the other engine. The
+selection policy lives beside the fusion weights in `src/algorithm.toml`.
+
+### Why Keep the Reference Ranking?
+
+Eleven declared algorithms share identical engine candidates from pinned
+Qwen outputs. Bounded context improves shown evidence with the reference
+fusion weights and document votes. Both context limits tie on development quality,
+so declared order selects one extra passage within 4096 source bytes.
+`tests/quality/selected.toml` records the choice before the independent
+check. Tests require the default to match and preserve fifteen first
+results and sixteen evidence successes on the original regression set.
+
+### How Is Evidence Selection Evaluated?
+
+The comparison freezes the choice before inspecting fresh held-out
+questions. Exposed questions become development evidence.
+[Evidence Selection Comparison](scale-run.md#evidence-selection-comparison)
+records the shown-answer results and the remaining context limit.
+Small fixed questions establish the measured behavior rather than
+general retrieval quality.
 
 ### Why Tantivy for Search by Words?
 
@@ -348,25 +332,16 @@ instead, skipping the blocks that can't beat them. The rest of the index
 stays in SQLite: documents, passages, links, counters and the embedding
 queue.
 
-### How Fast Is Search by Words?
+### What Do the Measurements Establish?
 
-On a 4-processor Linux machine with 15 GB of memory, release build, page
-cache warm, the median of 7 searches asking for 10 results:
-
-| Query | SQLite, 45,000 files | Tantivy, 3,000 (0.74 GB) | 15,000 (3.7 GB) | 45,000 (11.1 GB) |
-|---|---|---|---|---|
-| Rare word | 28 ms | 1.8 ms | 1.2 ms | 2.0 ms |
-| Middling word | 193 ms | 0.9 ms | 1.3 ms | 2.2 ms |
-| Common word | 6.1 s | 1.2 ms | 1.7 ms | 2.9 ms |
-| Two common words | 6.2 s | 1.5 ms | 2.6 ms | 4.5 ms |
-| Two middling words | 48 ms | 1.2 ms | 2.3 ms | 3.8 ms |
-| Middling and rare words | 16 ms | 0.9 ms | 1.5 ms | 2.8 ms |
-| Question of six words | 1.0 s | 1.7 ms | 4.1 ms | 17 ms |
-
-A common word's search scored about 9,000 passages at each size, while
-the passages holding it grew fifteenfold, and no search reached its
-300 ms deadline. The
-index, words included, was 0.22 of the corpus, built at 16 MB/s.
+[Memory Benchmarks](../benchmarks.md) separates preparation from retrieval,
+records the runner and corpus for each result, and distinguishes
+fixed-candidate ranking comparisons from isolated-engine timing.
+Quality is reported on public benchmarks, LongMemEval and BEIR's SciFact,
+so anyone can compare another system's published numbers with memory's.
+The scale run demonstrates the specified workload with limited passage
+diversity. Its recorded document vectors do not measure full model
+inference over the corpus.
 
 ## Embedding
 
@@ -375,13 +350,13 @@ team's.
 
 ### Why binary codes, not a graph index?
 
-Each passage keeps a binary code and a small vector in [two files beside
-the index](embedding.md#how-vectors-are-kept), compared in Rust: every
-vector of 150,000 long files held in memory whole would take 127 GB.
-Codes need no training and no rebuilding, take a sixteenth of the space,
-and scanning them all is simple to explain and fast enough: a gigabyte
-of codes is counted through in well under a second. Only the few hundred
-nearest are rescored.
+Compact codes and small vectors avoid loading every full vector into
+the service. The files need no graph training or whole-index rebuild
+when a passage changes. Code scanning still grows with passage count,
+while the more precise rescoring pool stays bounded.
+[Vector Storage](embedding.md#how-vectors-are-kept) describes the formats,
+and [Retrieval Results](scale-run.md#retrieval-results) records the
+observed cost on the measured runner.
 
 ### Why does embedding run in the background?
 
@@ -396,7 +371,8 @@ so only what changed is embedded again.
 
 `qwen3-embedding`, Apache-2.0 and many languages, over the smaller
 `nomic-embed-text`. A model under terms that aren't permissive isn't
-asked for.
+asked for. Memory asks it with the query instruction its model card
+recommends, which raised SciFact's nDCG@10 by about 0.03.
 
 ### Another model
 
@@ -425,9 +401,9 @@ for another size: under the 32 KiB Link Harness keeps of a tool's
 answer, so an answer arrives whole rather than cut mid-way. `search`
 gives whole results and `read` whole lines, at least one, and each says
 where it stopped (`next`), so the next call carries on from there rather
-than starting again. A search's and a list's `next` is a [page](index.md#pages)
-that names where it stopped, so the next call never redoes the pages
-before.
+than starting again. A search's and a list's `next` is a [page](../search.md#continuation)
+that records its position. Search ranks again on the next call,
+while earlier results are skipped without loading their source text.
 
 ### What's cut
 

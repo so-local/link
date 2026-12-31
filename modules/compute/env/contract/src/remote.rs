@@ -4,12 +4,14 @@
 //! (`lnk box run`).
 
 use std::io::{BufRead, BufReader, Write};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::{Child, Stdio};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use anyhow::ensure;
+use link_files::nofollow::Dir;
 use link_format::clean;
 use link_format::{
     Done, Exit, Name, Out, Path as Shown, Prose, Question, Refuser, Report, Sentence, WithinExt,
@@ -19,12 +21,14 @@ use link_secretive::Duplicate;
 use serde::Deserialize;
 
 use crate::file::{self, Named, Read};
-use crate::here::{self, Action, Request};
+use crate::here::{self, Action, Owner, Request};
 use crate::values::{Blank, Given};
 
 mod image;
 mod session;
-pub use image::{build_image, ensure_image, image, image_here, image_lifetime, root_stage, setup};
+pub use image::{
+    build_image, ensure_image, image, image_here, image_lifetime, root_stage, root_stages, setup,
+};
 pub use session::{Ended, Log, Said, Session, random_hex, said};
 
 /// `lnk <args>`, its output this one's; an error naming it when it fails.
@@ -39,6 +43,39 @@ pub fn lnk(args: &[&str]) -> anyhow::Result<()> {
         "lnk {} failed ({status})",
         clean(&args.join(" "))
     );
+    Ok(())
+}
+
+/// [`lnk`] in a group of its own, so a Ctrl-C at the terminal, which
+/// every program in the foreground gets, doesn't cut it off: it's waited
+/// for, or ended once `done_with` says it's no longer wanted.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "polls a child until it ends or isn't wanted"
+)]
+fn lnk_apart(args: &[&str], done_with: &dyn Fn() -> bool) -> anyhow::Result<()> {
+    let named = || format!("lnk {}", clean(&args.join(" ")));
+    let mut command = link_core::lnk();
+    command.args(args).stdin(Stdio::null());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command.spawn().within(format!("running {}", named()))?;
+    let status = loop {
+        if let Some(status) = child.try_wait()? {
+            break status;
+        }
+        if done_with() {
+            #[cfg(unix)]
+            // SAFETY: a plain signal to the group this child leads, which
+            // isn't waited for yet, so its ID is still its own.
+            unsafe {
+                libc::kill(-(child.id() as i32), libc::SIGTERM)
+            };
+            break child.wait().within(format!("stopping {}", named()))?;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    ensure!(status.success(), "{} failed ({status})", named());
     Ok(())
 }
 
@@ -90,16 +127,34 @@ pub fn list_boxes(here: bool) -> anyhow::Result<Vec<link_box_contract::Listed>> 
 /// Whether `place` is a box (else it's a cloud account). Either is the box
 /// module's, installed first if it's missing.
 pub fn is_box(place: &str) -> anyhow::Result<bool> {
-    link_core::modules::ensure("box", &format!("--on {place}"))?;
-    Ok(boxes()?.iter().any(|b| b.name == place))
+    Ok(box_named(place)?.is_some())
 }
 
-/// Whether `account` has a ready image with `hash`.
-pub fn has_image(account: &str, hash: &str) -> anyhow::Result<bool> {
-    let images: Vec<serde_json::Value> = lnk_json(&[
+/// The box here named `name`, as [`is_box`] finds it.
+pub fn box_named(name: &str) -> anyhow::Result<Option<link_box_contract::Listed>> {
+    link_core::modules::ensure("box", &format!("--on {name}"))?;
+    Ok(boxes()?.into_iter().find(|b| b.name == name))
+}
+
+/// An image, as `lnk box image list --json` lists it.
+#[derive(Debug, Deserialize)]
+struct Image {
+    name: String,
+    /// `ready`, `pending` while it's saved, `failed`, or the cloud's word.
+    state: String,
+}
+
+/// The images in `account` saved with `hash`, whatever their state.
+fn images(account: &str, hash: &str) -> anyhow::Result<Vec<Image>> {
+    lnk_json(&[
         "box", "image", "list", "--cloud", account, "--hash", hash, "--json",
-    ])?;
-    Ok(!images.is_empty())
+    ])
+}
+
+/// Whether `account` has a ready image with `hash`: one still being saved,
+/// or whose save failed, starts no box.
+pub fn has_image(account: &str, hash: &str) -> anyhow::Result<bool> {
+    Ok(images(account, hash)?.iter().any(|i| i.state == "ready"))
 }
 
 /// `name` cut so `-<suffix>` after it is a box's name (at most 30).
@@ -131,6 +186,8 @@ pub struct NewBox<'a> {
     pub self_remove: bool,
     /// A region or zone of the cloud (`--zone`).
     pub place: Option<&'a str>,
+    /// Link's own tag on it (`--link_tags`), `KEY=VALUE`.
+    pub tag: Option<&'a str>,
 }
 
 /// The slot that names `account`: an account that is one machine is
@@ -169,6 +226,16 @@ pub fn billed(
 /// was handed, and a box signed in would hand that code a token of the
 /// account's.
 pub fn create(account: &str, machine: &str, new: NewBox) -> anyhow::Result<()> {
+    create_by(account, machine, new, &lnk)
+}
+
+/// [`create`], its `lnk box create` run by `run`.
+fn create_by(
+    account: &str,
+    machine: &str,
+    new: NewBox,
+    run: &dyn Fn(&[&str]) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
     let slot = slot_of(&crate::cli::accounts(), account);
     let mut args = vec!["box", "create", slot, account, "--name", machine, "--yes"];
     let spec = new.spec.map(|p| p.display().to_string());
@@ -184,6 +251,9 @@ pub fn create(account: &str, machine: &str, new: NewBox) -> anyhow::Result<()> {
     if let Some(hash) = new.hash {
         args.extend(["--image-hash", hash]);
     }
+    if let Some(tag) = new.tag {
+        args.extend(["--link_tags", tag]);
+    }
     let deadline = new.deadline.map(|secs| format!("{secs}s"));
     if let Some(deadline) = &deadline {
         args.extend(["--deadline", deadline]);
@@ -195,7 +265,7 @@ pub fn create(account: &str, machine: &str, new: NewBox) -> anyhow::Result<()> {
         args.push("--self_remove");
     }
     args.push("--lnk.login=false");
-    lnk(&args)
+    run(&args)
 }
 
 /// Readies box `machine` for an environment: this module and the sandbox
@@ -213,13 +283,28 @@ pub fn ready(machine: &str) -> anyhow::Result<()> {
 /// place from the file's folder, in Link's settings there: the file as it
 /// was read and checked, never read again.
 pub fn copy(read: &Read, machine: &str) -> anyhow::Result<()> {
-    let base = here::files_dir_from_home(&read.file.name);
+    copy_there(read, machine, &here::files_dir_from_home(&read.file.name))
+}
+
+/// [`copy`], for the run `id` alone, on box `machine` or, with none, this
+/// one: another run of an environment of that name changes nothing under
+/// it. `lnk env here` removes it with the run.
+pub fn copy_for_run(read: &Read, machine: Option<&str>, id: &str) -> anyhow::Result<()> {
+    here::check_run(id)?;
+    match machine {
+        Some(machine) => copy_there(read, machine, &here::run_dir_from_home(id)),
+        None => copy_into(read, &here::run_dir(id)),
+    }
+}
+
+/// [`copy`], to `base` from the box's home folder.
+fn copy_there(read: &Read, machine: &str, base: &str) -> anyhow::Result<()> {
     let staged = link_files::private_temp_dir("env-file").within("staging the file")?;
     let file = staged.join(read.path.file_name().within("its name")?);
     let copied = std::fs::write(&file, &read.text)
         .within("staging the file")
-        .and_then(|()| copy_named(read, machine, &base, &file));
-    let _ = std::fs::remove_dir_all(&staged);
+        .and_then(|()| copy_named(read, machine, base, &file));
+    link_format::aside_unless_missing(&staged, std::fs::remove_dir_all(&staged));
     copied
 }
 
@@ -343,69 +428,131 @@ fn copy_named(read: &Read, machine: &str, base: &str, file: &Path) -> anyhow::Re
 /// checked; a file there already, the one an agent's job names, stays as
 /// it is.
 pub fn copy_here(read: &Read) -> anyhow::Result<()> {
-    let base = here::files_dir(&read.file.name);
+    copy_for(read, &Owner::Machine)
+}
+
+/// [`copy_here`], to `owner`'s own copy.
+fn copy_for(read: &Read, owner: &Owner) -> anyhow::Result<()> {
+    copy_into(read, &files_of(read, owner))
+}
+
+/// `read`'s file and every file it names, copied into folder `base` here.
+fn copy_into(read: &Read, base: &Path) -> anyhow::Result<()> {
     let to = base.join(read.path.file_name().within("its name")?);
     if std::fs::canonicalize(&to).ok().as_ref() != Some(&read.path) {
-        link_files::create_private_dir(&base).within(format!("making {}", base.display()))?;
+        link_files::create_private_dir(base).within(format!("making {}", base.display()))?;
         std::fs::write(&to, &read.text).within(format!("writing {}", to.display()))?;
     }
-    let mut files = Vec::new();
-    for path in read.file.named_files() {
-        files.push((read.dir.join(&path), base.join(&path)));
+    // Read from there already: each file is where it goes.
+    let real = std::fs::canonicalize(base).within(format!("finding {}", base.display()))?;
+    if real == read.dir {
+        return Ok(());
     }
-    for (from, to) in files {
-        let same = matches!(
-            (std::fs::canonicalize(&from), std::fs::canonicalize(&to)),
-            (Ok(a), Ok(b)) if a == b
-        );
-        if same {
-            continue;
-        }
+    // Opened from the folder holding each, never through a link, and put
+    // in its place whole, since an earlier copy may be read-only.
+    let origin = Dir::open_unlinked(&read.dir).within(format!("opening {}", read.dir.display()))?;
+    for path in read.file.named_files() {
+        let to = base.join(&path);
+        let copying = || format!("copying {} to {}", path.display(), to.display());
         let folder = to.parent().within("its folder")?;
         link_files::create_private_dir(folder).within(format!("making {}", folder.display()))?;
-        std::fs::copy(&from, &to).within(format!(
-            "copying {} to {}",
-            from.display(),
-            to.display()
-        ))?;
+        let (mut input, mode) =
+            crate::environment::opened_input(&origin, &path).within(copying())?;
+        let name = to.file_name().within("its name")?;
+        Dir::open(folder)
+            .and_then(|folder| folder.copy_whole(name, &mut input, mode.mode()))
+            .within(copying())?;
     }
     Ok(())
 }
 
-/// Environment `read` set up on this machine itself, as `lnk env setup
-/// --here` does: the stages an image would save, each in its sandbox, or
-/// `direct`ly in none. Nothing runs as root, and no image is saved.
-pub fn set_up_here(read: &Read, direct: bool) -> Result<(), Report> {
-    copy_here(read)?;
+/// Where `owner`'s copy of environment `read` is on this machine.
+fn files_of(read: &Read, owner: &Owner) -> std::path::PathBuf {
+    here::files_dir(&here::key(&read.file.name, owner))
+}
+
+/// Refused when `read` has root work, which happens only on a box made
+/// for it: an agent or a box made here with it shares the machine, whose
+/// other agents and boxes root could reach.
+pub fn check_shared(read: &Read) -> Result<(), Report> {
+    let stage = root_stage(&read.file).map(|name| ("stage", name));
+    let service = read
+        .file
+        .root_service()
+        .map(|service| ("service", service.name.as_str()));
+    let Some((noun, name)) = stage.or(service) else {
+        return Ok(());
+    };
+    Err(Report::refusal(
+        Refuser::Policy("root work".into()),
+        sentence!(
+            "Couldn't run {} on this machine, since its {} {} runs as root.",
+            Name::new("environment", &read.file.name),
+            noun,
+            Name::new(noun, name)
+        ),
+    )
+    .why(prose!(
+        "Root work happens only on a box made for the environment, never on a machine that may hold more."
+    ))
+    .next(
+        cmd!("lnk env create --cloud <cloud> --spec <file>"),
+        "make a box of its own for it",
+    ))
+}
+
+/// Environment `read` set up on this machine for `owner`, as `lnk env
+/// setup --here` does: the stages an image would save, each in its
+/// sandbox, or `direct`ly in none. Nothing runs as root
+/// ([`check_shared`]), and no image is saved.
+pub fn set_up_here(read: &Read, owner: &Owner, direct: bool) -> Result<(), Report> {
+    check_shared(read)?;
+    copy_for(read, owner)?;
     let given = crate::values::of_build();
-    run_here(read, Action::Setup, given, direct, "set up")
+    run_here(read, owner, Action::Setup, given, direct, "set up")
 }
 
-/// Environment `read` started on this machine itself: its stages at
+/// Environment `read` started on this machine for `owner`: its stages at
 /// every start, then its services as background services, which outlive
-/// this until [`stop_here`].
-pub fn start_here(read: &Read, direct: bool) -> Result<(), Report> {
-    copy_here(read)?;
+/// this until [`stop_here`]. Nothing runs as root ([`check_shared`]).
+pub fn start_here(read: &Read, owner: &Owner, direct: bool) -> Result<(), Report> {
+    check_shared(read)?;
+    copy_for(read, owner)?;
     let given = crate::values::of_yours(read)?;
-    run_here(read, Action::Start, given, direct, "start")
+    run_here(read, owner, Action::Start, given, direct, "start")
 }
 
-/// The services [`start_here`] started, stopped.
-pub fn stop_here(read: &Read) -> Result<(), Report> {
-    copy_here(read)?;
-    run_here(read, Action::Stop, Given::default(), false, "stop")
+/// The services [`start_here`] started for `owner`, stopped.
+pub fn stop_here(read: &Read, owner: &Owner) -> Result<(), Report> {
+    copy_for(read, owner)?;
+    run_here(read, owner, Action::Stop, Given::default(), false, "stop")
 }
 
-/// `action` of environment `read` run on this machine, its steps said as
-/// they're done; `what` names it when it fails.
+/// What `owner`, being deleted, had of environment `read` here: its
+/// services stopped, then their logs and its copy of the files removed.
+pub fn remove_here(read: &Read, owner: &Owner) -> Result<(), Report> {
+    copy_for(read, owner)?;
+    run_here(
+        read,
+        owner,
+        Action::Remove,
+        Given::default(),
+        false,
+        "remove",
+    )
+}
+
+/// `action` of `owner`'s environment `read` run on this machine, its
+/// steps said as they're done; `what` names it when it fails.
 fn run_here(
     read: &Read,
+    owner: &Owner,
     action: Action,
     given: Given,
     direct: bool,
     what: &str,
 ) -> Result<(), Report> {
-    let mut session = Session::here(read, action, given, direct)?;
+    let mut session = Session::here(read, owner, action, given, direct)?;
     let ended = session.wait(None, &|| false)?;
     if ended.code != Some(0) {
         let at = ended
@@ -436,7 +583,9 @@ pub fn start(
     spec: Option<&Path>,
     yes: bool,
 ) -> Result<Done, Report> {
-    let read = read.clone();
+    let (_staged, read) = crate::environment::captured(read)?;
+    let boxed = spec.map(crate::environment::captured_box).transpose()?;
+    let spec = boxed.as_ref().map(|(_staged, file)| file.as_path());
     // The environment's workload, minted the first time a box is made
     // from its file, and the same at every later one.
     crate::workloads::of("env", &read.path)?;

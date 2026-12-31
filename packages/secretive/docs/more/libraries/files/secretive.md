@@ -71,6 +71,23 @@ but each signing or public-key operation creates a temporary `aws-lc-rs` key
 pair whose memory aws-lc-rs does not promise to zero on drop. These types cannot
 erase copies made before wrapping a value or after explicitly exposing it.
 
+## `openssh`
+
+An OpenSSH private key held as a `Secret`, whatever happened to its
+line breaks. A variable often holds such a key on one line, its breaks
+lost as spaces or not at all, and `ssh-keygen` reads only OpenSSH's own
+form: its body wrapped at 70 characters between its `BEGIN` and `END`
+lines. `Key::read` puts the key back in that form and refuses what
+isn't one, saying nothing of what it was given.
+
+### Its Public Half and Its File
+
+`Key::public` reads the key's public half, `<type> <base64>`, from the
+key's own unencrypted public part. `Key::write` writes the key to a file
+only its owner reads, in a folder of its own, both removed when the
+returned `Written` is dropped, whether the program reading it succeeded
+or not.
+
 ## `hmac`
 
 Shared HMAC-SHA256 signing and verification on `aws-lc-rs`, with one hex
@@ -133,6 +150,14 @@ programs: the same, and every secret this one holds handed to it on a
 pipe, where its `Secret::from_env` finds them, so a key you set for
 `lnk` reaches the module that reads it.
 
+#### `program`
+
+Where this process's program is installed. Installing a module or an
+upgrade puts another file there while this one runs, and Linux then
+calls the old path deleted. `program` still gives the installed path, so
+every program of Link's asks it, never `std::env::current_exe`, which
+Clippy refuses.
+
 ### The pipe
 
 It goes to that child alone: every child started here closes it, so it
@@ -183,6 +208,10 @@ ownership. Its child borrow is for pipes and identity only, never
 `wait` or `try_wait`. `release` transfers the complete cleanup obligation
 to a separate owner, as a durable service controller does. Descendants
 must remain in the owned group for group cleanup to cover them.
+
+### Adopted Children
+
+`adopt_children` prepares Linux orphan adoption before a managed program starts and returns setup failures. `end_left` ends and reaps only this process's children whose system name matches its argument. Task lists are used when present. The fallback verifies the procfs PID view and reads exact parent IDs from numeric records. Read failures are returned. `Reaper::finish` stops and joins background reaping and returns its I/O result. Implicit drops use the caller's required error reporter. The proxy reports cleanup failures without replacing the original error.
 
 ## Derive Explicit Copies
 

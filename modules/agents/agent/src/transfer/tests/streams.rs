@@ -1,6 +1,7 @@
 //! A stream refused where it would reach out of its folder, and each
 //! linked connection carried without its install.
 
+use super::switches::{an_agent, manifest_for, stream_of};
 use super::*;
 
 /// A tar entry written as a hostile sender would: any name, any
@@ -49,7 +50,8 @@ fn a_stream_sets_no_setuid_bit() {
     };
     assert_eq!(mode("tool"), 0o755);
     assert_eq!(mode("group"), 0o750);
-    assert_eq!(mode("shared"), 0o777);
+    // A backup's homes: none of them its group's or others' to write.
+    assert_eq!(mode("shared"), 0o755);
     assert_eq!(mode("mine"), 0o600);
 }
 
@@ -120,7 +122,12 @@ fn a_hostile_stream_stays_in_its_folder() {
     // it, and what it points to is left alone.
     let files = dir.join("files");
     std::fs::create_dir_all(&files).unwrap();
-    merge(&dir.join("staging-2/harness"), &files).unwrap();
+    merge(
+        &dir.join("staging-2/harness"),
+        &Dir::open(&files).unwrap(),
+        &files,
+    )
+    .unwrap();
     assert!(files.join("out").symlink_metadata().unwrap().is_symlink());
     assert_eq!(
         std::fs::read_to_string(outside.join("secret")).unwrap(),
@@ -294,4 +301,50 @@ fn a_hostile_connection_stays_in_its_folder() {
         "secret"
     );
     assert!(!dir.join("to-link/signal/.signal-cli").exists());
+}
+
+/// A move holds one conversation at a time, not every one, and sends each
+/// whole; one the other end holds the same isn't sent.
+#[test]
+fn a_move_never_holds_every_conversation_at_once() {
+    const EACH: usize = 1 << 20;
+    const COUNT: usize = 24;
+    let dir = temp("holds-one");
+    let parts = an_agent(&dir.join("from"));
+    for n in 0..COUNT {
+        let chat = parts.folder.data.join(format!("chats/long{n}"));
+        std::fs::create_dir_all(&chat).unwrap();
+        let text = "x".repeat(EACH);
+        std::fs::write(
+            chat.join("events.jsonl"),
+            format!("{{\"seq\":1,\"event\":\"{text}\"}}\n"),
+        )
+        .unwrap();
+    }
+    for phase in [Phase::Copy, Phase::Switch] {
+        let most = link_test_kit::allocated::most_held(|| {
+            write_tar(
+                std::io::sink(),
+                manifest_for(phase),
+                &parts,
+                &Have::new(),
+                None,
+            )
+            .unwrap();
+        });
+        assert!(
+            most < EACH * COUNT / 2,
+            "{phase:?} held {most} bytes of {}",
+            EACH * COUNT
+        );
+    }
+    let moving = dir.join("moving");
+    let sent = stream_of(Phase::Copy, &parts, &Have::new());
+    assert!(sent.len() > EACH * COUNT);
+    let Received::Copied { have, .. } =
+        receive_in(&moving, sent.as_slice(), None, |_| Ok(()), false).unwrap()
+    else {
+        panic!("a copy is received as one");
+    };
+    assert!(stream_of(Phase::Copy, &parts, &have).len() < EACH);
 }

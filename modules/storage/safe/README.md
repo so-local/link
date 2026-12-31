@@ -9,7 +9,14 @@ run is ever given one.
 
 ## Docs
 
-- [Link Safe](docs/config/safe/README.md): Link Safe holds the control files that steer Local Link, such as a sandbox's grants, a module's settings, and Link Models' settings, and the `safe` module is how they're listed, read, and written
+### Pages
+
+- [Link Safe](docs/config/safe/README.md): Link Safe holds the control files that steer Local Link
+
+### More
+
+- [Decisions](docs/config/safe/decisions.md): Why Link Safe keeps control files where the folders are and guards the folders as described
+- [Security](docs/config/safe/security.md): What Link Safe's guards promise, how each one works, and where the protection ends
 
 <!-- docs-tree:end -->
 

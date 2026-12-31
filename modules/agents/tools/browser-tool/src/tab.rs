@@ -15,7 +15,9 @@ use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
 use crate::cdp::Cdp;
-use crate::fencing::{PAGE, refused_download};
+use crate::fencing::refused_download;
+use crate::keys::pressed;
+use crate::startup::Last;
 use crate::{Reading, by_page};
 
 /// What the tool's world is named in each page.
@@ -27,15 +29,27 @@ pub(crate) struct Answer {
     pub accept: bool,
     /// What a prompt is answered with.
     pub text: Option<String>,
+    /// The site ([`site`]) whose question it answers: the one that asked
+    /// what the model was last shown. Another's drops it.
+    pub site: String,
 }
 
-/// Each page's next answer, by its session.
+/// How each page answers its next question, by its session.
 pub(crate) type Answers = Arc<Mutex<HashMap<String, Answer>>>;
+
+/// The site of the page at `address`: its scheme, host and port, or the
+/// address itself where it has none, as a blank page's.
+pub(crate) fn site(address: &str) -> String {
+    match url::Url::parse(address).map(|url| url.origin()) {
+        Ok(origin @ url::Origin::Tuple(..)) => origin.ascii_serialization(),
+        _ => address.to_string(),
+    }
+}
 
 /// How the connection answers a page's dialog as it opens, before
 /// anything waits on the page: an alert with OK, which is all it offers;
 /// a confirm, prompt, or leave-page question as `dialog` last said for
-/// that page, once, and otherwise dismissed.
+/// that page and its site, once, and otherwise dismissed.
 pub(crate) fn answering(answers: Answers) -> crate::cdp::Answering {
     Box::new(move |event| {
         if event["method"] != "Page.javascriptDialogOpening" {
@@ -45,12 +59,14 @@ pub(crate) fn answering(answers: Answers) -> crate::cdp::Answering {
             Some("alert") => json!({"accept": true}),
             _ => {
                 let session = event["sessionId"].as_str().unwrap_or_default();
+                let from = site(event["params"]["url"].as_str().unwrap_or_default());
                 let answer = answers
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .remove(session);
+                    .remove(session)
+                    .filter(|answer| answer.site == from);
                 match answer {
-                    Some(Answer { accept, text }) => {
+                    Some(Answer { accept, text, .. }) => {
                         json!({"accept": accept, "promptText": text.unwrap_or_default()})
                     }
                     None => json!({"accept": false}),
@@ -85,11 +101,42 @@ pub(crate) struct Tab {
     pub target: String,
     pub session: String,
     world: Option<i64>,
+    /// The site of the question the model was last shown, if any.
+    pub asked: Option<String>,
+    /// Whether the call answered now is what shows it.
+    pub asked_now: bool,
+    /// The site of the page the model was last shown.
+    pub shown: Option<String>,
+    /// The text it copied last, which it alone may paste.
+    pub copied: Option<String>,
+    /// The watch for what the input being sent copies.
+    pub watching: Option<crate::clipboard::Watch>,
     /// When a call last used it.
     pub used: Instant,
+    /// Whether it holds what its address doesn't tell: something was
+    /// clicked, typed or chosen on it since it loaded, or a form was sent
+    /// to it.
+    pub touched: bool,
+    /// Whether something done on a page led here, and not an address
+    /// opened: opening it again could do that again.
+    pub reached: bool,
+    /// Whether the browser sent it no pointer when last tried
+    /// ([`Page::takes_input`]).
+    pub unheard: bool,
+    /// Whether a page loaded since [`Page::forget_loading`].
+    loaded: std::cell::Cell<bool>,
+    /// Whether a person is being asked about a call on it.
+    pub waits: bool,
+    /// Said with its next notes: that it came back ([`Page::come_back`]).
+    back: Option<String>,
 }
 
 impl Tab {
+    /// Something is about to be done on it.
+    pub fn touch(&mut self) {
+        (self.touched, self.reached) = (true, true);
+    }
+
     /// A new page: in the profile's context for an `owner`, else in a
     /// context of its own.
     pub fn new(cdp: &Cdp, owner: bool) -> Result<Tab> {
@@ -107,6 +154,7 @@ impl Tab {
                     .context("the browser made no context")?
                     .to_string();
                 deny_downloads(cdp, Some(&context))?;
+                crate::clipboard::deny(cdp, Some(&context))?;
                 Some(context)
             }
         };
@@ -128,12 +176,28 @@ impl Tab {
             target: String::new(),
             session: String::new(),
             world: None,
+            asked: None,
+            asked_now: false,
+            shown: None,
+            copied: None,
+            watching: None,
             used: Instant::now(),
+            touched: false,
+            reached: false,
+            unheard: false,
+            loaded: std::cell::Cell::new(false),
+            waits: false,
+            back: None,
+        };
+        // No sandbox: the browser has only its own page yet.
+        static NONE: Last = Last {
+            sandbox: String::new(),
+            before: Vec::new(),
         };
         Page {
             cdp,
             tab: &mut tab,
-            sandbox: "",
+            sandbox: &NONE,
             internet: &[],
             way_out: None,
         }
@@ -141,32 +205,50 @@ impl Tab {
         Ok(tab)
     }
 
-    /// Closes the page, and its context when it has one of its own.
-    pub fn close(&self, cdp: &Cdp) {
+    /// Closes the page, and its context when it has one of its own: in the
+    /// profile's, each page no conversation has too, `kept` being those
+    /// the others do and the browser's own. A page opens a tab when it
+    /// likes, and one opened after its call answered is no conversation's.
+    pub fn close(&self, cdp: &Cdp, kept: &[&str]) {
         cdp.unwatch(&self.target);
-        let _ = cdp.call(
-            "Target.closeTarget",
-            json!({"targetId": self.target}),
-            None,
-            crate::settings::get().call(),
-        );
-        if let Some(context) = &self.context {
-            let _ = cdp.call(
-                "Target.disposeBrowserContext",
-                json!({"browserContextId": context}),
+        link_format::Reported::reported(
+            cdp.call(
+                "Target.closeTarget",
+                json!({"targetId": self.target}),
                 None,
                 crate::settings::get().call(),
-            );
+            ),
+            "close the browser tab",
+        );
+        match &self.context {
+            // After the page, which would open more.
+            None => {
+                link_format::Reported::reported(
+                    crate::leaving::close_strays(cdp, kept),
+                    "close the tabs a page left open",
+                );
+            }
+            Some(context) => {
+                link_format::Reported::reported(
+                    cdp.call(
+                        "Target.disposeBrowserContext",
+                        json!({"browserContextId": context}),
+                        None,
+                        crate::settings::get().call(),
+                    ),
+                    "dispose the tab's browser context",
+                );
+            }
         }
     }
 }
 
-/// A conversation's page, on the browser running it, in the sandbox
-/// named `sandbox`.
+/// A conversation's page, on the browser running it, in
+/// `sandbox`.
 pub(crate) struct Page<'a> {
     pub cdp: &'a Cdp,
     pub tab: &'a mut Tab,
-    pub sandbox: &'a str,
+    pub sandbox: &'a Last,
     /// The internet's hosts the agent reaches, as its `[internet] hosts`
     /// name them (`*` any): what tells a refusal of its own grants from
     /// one past them.
@@ -212,11 +294,50 @@ impl Page<'_> {
         self.tab.target = target.to_string();
         self.tab.session = session;
         self.tab.world = None;
+        self.tab.unheard = false;
         Ok(())
     }
 
     /// Opens `url`, waits for it to load, and reads it.
     pub fn go(&mut self, url: &url::Url) -> Result<(Reading, Vec<String>)> {
+        let mut notes = Vec::new();
+        (self.tab.touched, self.tab.reached) = (false, false);
+        self.navigate(url, &mut notes)?;
+        self.notes(&mut notes)?;
+        Ok((self.read()?, notes))
+    }
+
+    /// Opens `address`, where the page was as it was closed for being
+    /// unused, and has its next notes say so. One something done on a page
+    /// led to, `reached`, is only named: opening it may do that again.
+    pub fn come_back(&mut self, address: &str, reached: bool) -> Result<()> {
+        const CLOSED: &str = "The page was closed while nobody used it ([tool.browser] idle says \
+                              after how long)";
+        if reached {
+            self.tab.back = Some(format!(
+                "{CLOSED}. It's blank now. A click or a sent form led to the address below, so \
+                 opening it may do that again: 'open' it only if that's right.\n{}",
+                by_page(link_untrusted::Kind::Page, &site(address), address)?
+            ));
+            return Ok(());
+        }
+        let mut notes = vec![format!(
+            "{CLOSED}. It's open again at its address: what was typed or chosen on it is gone, \
+             and its numbers are a new read's."
+        )];
+        let opened = url::Url::parse(address)
+            .map_err(anyhow::Error::from)
+            .and_then(|url| self.navigate(&url, &mut notes));
+        if let Err(why) = opened {
+            notes.push(format!("But it didn't open: {why:#}"));
+        }
+        self.tab.back = Some(notes.join("\n"));
+        Ok(())
+    }
+
+    /// Opens `url` and waits for it to load, what came of it in `notes`.
+    fn navigate(&mut self, url: &url::Url, notes: &mut Vec<String>) -> Result<()> {
+        let left = self.leave_dialog(notes)?;
         self.forget_loading();
         let navigated = self.cdp.call(
             "Page.navigate",
@@ -227,9 +348,11 @@ impl Page<'_> {
         if let Some(error) = navigated["errorText"].as_str().filter(|e| !e.is_empty()) {
             bail!("{}", self.unreached(url.as_str(), error));
         }
-        let mut notes = Vec::new();
         if navigated["loaderId"].is_string() {
-            self.loaded(Instant::now() + crate::settings::get().load(), &mut notes)?;
+            self.loaded(Instant::now() + crate::settings::get().load(), notes)?;
+        }
+        if left {
+            self.forget_blank();
         }
         // A browser that ended meanwhile is said, never a blank page
         // read from the one started in its place.
@@ -237,24 +360,31 @@ impl Page<'_> {
             bail!("the browser ended while {url} loaded: open it again to start it anew");
         }
         self.forget_loading();
-        self.notes(&mut notes)?;
-        Ok((self.read()?, notes))
+        Ok(())
     }
 
-    /// Clicks part `n` of the last read.
-    pub fn click(&mut self, n: u64) -> Result<Vec<String>> {
-        let (x, y) = self.place(n)?;
-        self.click_at(x, y)?;
-        let mut notes = vec![format!("Clicked [{n}].")];
+    /// Clicks part `n` of the last read, as the `asked` question said.
+    pub fn click(&mut self, n: u64, asked: Option<&str>) -> Result<Vec<String>> {
+        let ended = self.click_on(n, "click", false, asked)?;
+        let mut notes = vec![ended.unwrap_or_else(|| format!("Clicked [{n}]."))];
         self.after_input(&mut notes);
         Ok(notes)
     }
 
     /// Types `text` into part `n`, what it held replaced, and presses
-    /// Enter after with `submit`.
-    pub fn type_into(&mut self, n: u64, text: &str, submit: bool) -> Result<Vec<String>> {
-        let (x, y) = self.place(n)?;
-        self.click_at(x, y)?;
+    /// Enter after with `submit`, as the `asked` question said.
+    pub fn type_into(
+        &mut self,
+        n: u64,
+        text: &str,
+        submit: bool,
+        asked: Option<&str>,
+    ) -> Result<Vec<String>> {
+        if let Some(ended) = self.click_on(n, "type", submit, asked)? {
+            let mut notes = vec![ended, "Nothing was typed.".into()];
+            self.after_input(&mut notes);
+            return Ok(notes);
+        }
         // Clicked, the page may have changed: a later failure is a note,
         // so the model reads before typing again.
         match self.type_after_click(n, text, submit) {
@@ -273,8 +403,9 @@ impl Page<'_> {
     fn type_after_click(&mut self, n: u64, text: &str, submit: bool) -> Result<Vec<String>> {
         self.evaluate(&format!(
             "(() => {{ const e = (globalThis.__linkParts || [])[{n}]; if (!e) return; \
-             e.focus(); if (e.isContentEditable) {{ e.ownerDocument.execCommand('selectAll'); }} \
-             else if ('value' in e && e.tagName !== 'SELECT') {{ e.select ? e.select() : (e.value = ''); }} }})()"
+             const of = globalThis.__linkOf; of(e, 'focus'); \
+             if (of(e, 'isContentEditable')) {{ of(e, 'ownerDocument').execCommand('selectAll'); }} \
+             else if (/^(INPUT|TEXTAREA)$/.test(of(e, 'tagName'))) {{ e.select(); }} }})()"
         ))?;
         if !text.is_empty() {
             self.cdp.call(
@@ -286,7 +417,7 @@ impl Page<'_> {
         }
         let mut notes = vec![format!("Typed into [{n}].")];
         if submit {
-            self.key("Enter")?;
+            self.key_heard("Enter")?;
             notes.push("Pressed Enter.".into());
         }
         Ok(notes)
@@ -295,7 +426,7 @@ impl Page<'_> {
     /// Presses key `name` where the page's focus is.
     pub fn press(&mut self, name: &str) -> Result<Vec<String>> {
         self.forget_loading();
-        self.key(name)?;
+        self.key_heard(name)?;
         let mut notes = vec![format!("Pressed {name}.")];
         self.after_input(&mut notes);
         Ok(notes)
@@ -303,12 +434,26 @@ impl Page<'_> {
 
     /// Goes back to the page before this one.
     pub fn back(&mut self) -> Result<Vec<String>> {
-        let history = self.cdp.call(
+        let history = match self.cdp.call(
             "Page.getNavigationHistory",
             json!({}),
             Some(&self.tab.session),
             crate::settings::get().call(),
-        )?;
+        ) {
+            // Addresses longer than one message: the page goes back by
+            // itself.
+            Err(err) if err.is::<crate::cdp::TooLong>() => {
+                self.forget_loading();
+                self.evaluate("history.back()")?;
+                let mut notes = vec![
+                    "Went back, if a page came before this one: its history is too long to tell."
+                        .to_string(),
+                ];
+                self.after_input(&mut notes);
+                return Ok(notes);
+            }
+            history => history?,
+        };
         let at = history["currentIndex"].as_u64().unwrap_or(0) as usize;
         let Some(before) = at
             .checked_sub(1)
@@ -331,80 +476,9 @@ impl Page<'_> {
 
     /// Moves the pointer over part `n`.
     pub fn hover(&mut self, n: u64) -> Result<Vec<String>> {
-        let (x, y) = self.place(n)?;
-        self.cdp.call(
-            "Input.dispatchMouseEvent",
-            json!({"type": "mouseMoved", "x": x, "y": y}),
-            Some(&self.tab.session),
-            crate::settings::get().call(),
-        )?;
+        self.point_at(n)?;
         let mut notes = vec![format!("The pointer is over [{n}].")];
         self.notes(&mut notes)?;
-        Ok(notes)
-    }
-
-    /// Chooses `values` (each an option's text or value) in choice `n`:
-    /// the one value of a choice of one, each value of a choice of many,
-    /// its other options unchosen, as Playwright's `selectOption` does.
-    pub fn select(&mut self, n: u64, values: &[String]) -> Result<Vec<String>> {
-        self.forget_loading();
-        let chosen = self.evaluate(&format!(
-            "(() => {{ const e = (globalThis.__linkParts || [])[{n}]; \
-             if (!e || !e.isConnected) return null; \
-             if (e.tagName !== 'SELECT') return {{error: 'not a choice'}}; \
-             const want = {}; const norm = (t) => t.replace(/\\s+/g, ' ').trim().toLowerCase(); \
-             if (!e.multiple && want.length !== 1) return {{one: true}}; \
-             const found = want.map((w) => [...e.options].find((o) => o.value === w) || \
-               [...e.options].find((o) => norm(o.text) === norm(w))); \
-             const missing = want.filter((w, i) => !found[i]); \
-             if (missing.length) return {{error: 'no such option', missing, options: [...e.options].map((o) => o.text.trim())}}; \
-             for (const o of e.options) o.selected = found.includes(o); \
-             e.dispatchEvent(new Event('input', {{bubbles: true}})); \
-             e.dispatchEvent(new Event('change', {{bubbles: true}})); \
-             return {{chose: found.map((o) => o.text.trim())}}; }})()",
-            serde_json::to_string(values)?
-        ))?;
-        if chosen.is_null() {
-            bail!("{}", gone(n));
-        }
-        if chosen["one"] == true {
-            bail!(
-                "[{n}] is a choice of one: give one value, not {}",
-                values.len()
-            );
-        }
-        if let Some(error) = chosen["error"].as_str() {
-            match chosen["options"].as_array() {
-                Some(options) => {
-                    let texts = |list: &Value| -> Vec<String> {
-                        list.as_array()
-                            .into_iter()
-                            .flatten()
-                            .filter_map(Value::as_str)
-                            .map(String::from)
-                            .collect()
-                    };
-                    let missing = texts(&chosen["missing"]);
-                    let options: Vec<&str> = options.iter().filter_map(Value::as_str).collect();
-                    bail!(
-                        "[{n}] has no option {missing:?}: it has these\n{}",
-                        by_page(link_untrusted::Kind::Page, PAGE, &options.join(", "))?
-                    )
-                }
-                None => bail!("[{n}] is {error}: 'click' or 'type' it"),
-            }
-        }
-        let chose: Vec<&str> = chosen["chose"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str)
-            .collect();
-        let mut notes = vec![format!(
-            "Chose this in [{n}]:\n{}",
-            by_page(link_untrusted::Kind::Page, PAGE, &chose.join(", "))?
-        )];
-        self.after_input(&mut notes);
         Ok(notes)
     }
 
@@ -417,12 +491,14 @@ impl Page<'_> {
     pub fn scroll(&mut self, n: Option<u64>, down: bool) -> Result<Vec<String>> {
         match n {
             Some(n) => {
-                self.place(n)?;
+                self.forget_loading();
+                self.show(n)?;
             }
             None => {
                 let settings = crate::settings::get();
                 let by = (settings.height as f64 * settings.scroll_share)
                     * if down { 1.0 } else { -1.0 };
+                let was = self.evaluate("Math.round(scrollY)")?;
                 self.cdp.call(
                     "Input.dispatchMouseEvent",
                     json!({"type": "mouseWheel", "x": crate::settings::get().width / 2, "y": crate::settings::get().height / 2,
@@ -432,6 +508,9 @@ impl Page<'_> {
                 )?;
                 // The wheel scrolls once the page has drawn.
                 std::thread::sleep(settings.scroll());
+                if self.evaluate("Math.round(scrollY)")? == was && !self.takes_input()? {
+                    self.evaluate(&format!("scrollBy({{top: {by}, behavior: 'instant'}})"))?;
+                }
             }
         }
         let at = self.evaluate(
@@ -475,8 +554,17 @@ impl Page<'_> {
     /// After input was sent: what came of it, and a failure while
     /// waiting on it said as a note, never as the call's error, so the
     /// input isn't sent again.
-    fn after_input(&mut self, notes: &mut Vec<String>) {
-        if let Err(err) = self.settle(notes) {
+    pub(crate) fn after_input(&mut self, notes: &mut Vec<String>) {
+        let settled = self.settle(notes);
+        // What was done on the page before is gone with it, unless it's a
+        // form's answer, which its address may not bring back.
+        if self.tab.loaded.get() && !self.sent() {
+            self.tab.touched = false;
+        }
+        if self.tab.unheard {
+            notes.push(crate::unheard::INSIDE.into());
+        }
+        if let Err(err) = settled {
             notes.push(format!(
                 "It was sent, but then: {err:#}. Read the page before doing it again."
             ));
@@ -539,10 +627,14 @@ impl Page<'_> {
             }
         }
         self.notes(notes)?;
-        let at = self.evaluate("({title: document.title, url: location.href})")?;
+        let most = crate::settings::get().note_bytes;
+        let at = self.evaluate(&format!(
+            "({{title: document.title.slice(0, {most}), url: location.href.slice(0, {most})}})"
+        ))?;
         // The address and the title are the page's to set: fenced.
         let url = at["url"].as_str().unwrap_or("");
         let (url, _) = crate::capped(url, crate::settings::get().note_bytes);
+        self.shows(url);
         notes.push(format!(
             "Now at this page, its title:\n{}",
             by_page(
@@ -554,20 +646,41 @@ impl Page<'_> {
         Ok(())
     }
 
+    /// Whether a sent form led to the page, or that can't be told.
+    fn sent(&self) -> bool {
+        let history = self.cdp.call(
+            "Page.getNavigationHistory",
+            json!({}),
+            Some(&self.tab.session),
+            crate::settings::get().call(),
+        );
+        let Ok(history) = history else {
+            // Kept longer, as one that was: never an answer's error.
+            return true;
+        };
+        let at = history["currentIndex"].as_u64().unwrap_or(0) as usize;
+        history["entries"][at]["transitionType"]
+            .as_str()
+            .is_none_or(|how| how == "form_submit")
+    }
+
     /// Closes tab `target`, its events no longer kept.
     fn close_target(&self, target: &str) {
         self.cdp.unwatch(target);
-        let _ = self.cdp.call(
-            "Target.closeTarget",
-            json!({"targetId": target}),
-            None,
-            crate::settings::get().call(),
+        link_format::Reported::reported(
+            self.cdp.call(
+                "Target.closeTarget",
+                json!({"targetId": target}),
+                None,
+                crate::settings::get().call(),
+            ),
+            "close the browser tab",
         );
     }
 
     /// Waits until the page has loaded or stopped loading, or
     /// `deadline`, its dialogs told meanwhile.
-    fn loaded(&self, deadline: Instant, notes: &mut Vec<String>) -> Result<()> {
+    pub(crate) fn loaded(&mut self, deadline: Instant, notes: &mut Vec<String>) -> Result<()> {
         let session = self.tab.session.clone();
         while Instant::now() < deadline && !self.cdp.ended() {
             self.dialogs(notes)?;
@@ -580,7 +693,10 @@ impl Page<'_> {
             });
             match event {
                 None => continue,
-                Some(e) if e["method"] == "Page.loadEventFired" => return Ok(()),
+                Some(e) if e["method"] == "Page.loadEventFired" => {
+                    self.tab.loaded.set(true);
+                    return Ok(());
+                }
                 Some(_) => {
                     // Stopped without loading a page: a download, maybe,
                     // which the browser tells a moment later.
@@ -607,7 +723,7 @@ impl Page<'_> {
 
     /// Tells each dialog the page opened, as the connection answered it
     /// ([`answering`]).
-    fn dialogs(&self, notes: &mut Vec<String>) -> Result<()> {
+    fn dialogs(&mut self, notes: &mut Vec<String>) -> Result<()> {
         let session = self.tab.session.clone();
         let dialogs = self.cdp.take(|e| {
             e["method"] == "Page.javascriptDialogOpening" && e["sessionId"] == session.as_str()
@@ -624,23 +740,39 @@ impl Page<'_> {
                 ("alert", _) => "answered OK".to_string(),
                 (_, true) => "answered OK, as 'dialog' said".to_string(),
                 (_, false) => {
-                    "dismissed. To answer it OK, call 'dialog' with answer ok, then do again what \
+                    "dismissed. To answer it OK, call 'dialog' with accept true, then do again what \
                      asked it"
                         .to_string()
                 }
             };
             let message = params["message"].as_str().unwrap_or("");
+            let from = site(params["url"].as_str().unwrap_or_default());
             notes.push(format!(
                 "The page's {kind} said this, {how}:\n{}",
-                by_page(link_untrusted::Kind::Dialog, PAGE, message)?
+                by_page(link_untrusted::Kind::Dialog, &from, message)?
             ));
+            if kind != "alert" {
+                self.tab.asked = Some(from);
+                self.tab.asked_now = true;
+            }
         }
         Ok(())
+    }
+
+    /// The model is shown the page at `url`. A question it was shown
+    /// before, on a page of another site, is over.
+    fn shows(&mut self, url: &str) {
+        let shown = Some(site(url));
+        if self.tab.shown != shown && !self.tab.asked_now {
+            self.tab.asked = None;
+        }
+        self.tab.shown = shown;
     }
 
     /// What came of the last call: dialogs answered, downloads and file
     /// choosers refused.
     pub fn notes(&mut self, notes: &mut Vec<String>) -> Result<()> {
+        notes.extend(self.tab.back.take());
         self.dialogs(notes)?;
         let target = self.tab.target.clone();
         for download in self.cdp.take(|e| {
@@ -661,7 +793,7 @@ impl Page<'_> {
 
     /// The tool's world in the page, made when the page has none: a new
     /// page (a navigation) ends the last.
-    fn world(&mut self) -> Result<i64> {
+    pub(crate) fn world(&mut self) -> Result<i64> {
         if let Some(world) = self.tab.world {
             return Ok(world);
         }
@@ -679,7 +811,7 @@ impl Page<'_> {
     }
 
     /// The value of JavaScript `expression`, in the tool's world.
-    fn evaluate(&mut self, expression: &str) -> Result<Value> {
+    pub(crate) fn evaluate(&mut self, expression: &str) -> Result<Value> {
         let world = self.world()?;
         let mut evaluated = self.evaluate_in(world, expression);
         // The page changed since: a new world, in the new page.
@@ -715,8 +847,10 @@ impl Page<'_> {
     }
 
     pub fn read(&mut self) -> Result<Reading> {
-        let read = self.evaluate(include_str!("page.js"))?;
+        let most = crate::settings::get().page_chars;
+        let read = self.evaluate(&format!("{}({most})", include_str!("page.js").trim()))?;
         let note = crate::settings::get().note_bytes;
+        self.shows(read["url"].as_str().unwrap_or(""));
         Ok(Reading {
             title: crate::capped(read["title"].as_str().unwrap_or(""), note)
                 .0
@@ -725,12 +859,23 @@ impl Page<'_> {
                 .0
                 .to_string(),
             text: read["text"].as_str().unwrap_or("").to_string(),
+            cut: read["cut"] == true,
         })
+    }
+
+    /// The page's address.
+    pub fn address(&mut self) -> Result<String> {
+        let at = self.evaluate("location.href")?;
+        Ok(at
+            .as_str()
+            .context("the page named no address")?
+            .to_string())
     }
 
     /// Drops the page's loading said before now, so what an action
     /// starts is told apart from what came before it.
-    fn forget_loading(&self) {
+    pub(crate) fn forget_loading(&self) {
+        self.tab.loaded.set(false);
         let session = self.tab.session.clone();
         self.cdp.take(|e| {
             e["sessionId"] == session.as_str()
@@ -745,39 +890,8 @@ impl Page<'_> {
         });
     }
 
-    /// Where part `n` is in the window, scrolled into view: refused
-    /// when something else is on top of it there, which a click would
-    /// land on instead.
-    fn place(&mut self, n: u64) -> Result<(f64, f64)> {
-        self.forget_loading();
-        let at = self.evaluate(&format!("({})({n})", include_str!("place.js").trim()))?;
-        let (Some(x), Some(y)) = (at["x"].as_f64(), at["y"].as_f64()) else {
-            bail!("{}", gone(n));
-        };
-        if let Some(covered) = at["covered"].as_str() {
-            bail!(
-                "[{n}] is under another part of the page, which a click would land on \
-                 instead; it's this:\n{}\nClose or scroll past what covers it, then try again",
-                by_page(link_untrusted::Kind::Page, PAGE, covered)?
-            );
-        }
-        Ok((x, y))
-    }
-
-    fn click_at(&self, x: f64, y: f64) -> Result<()> {
-        for kind in ["mouseMoved", "mousePressed", "mouseReleased"] {
-            self.cdp.call(
-                "Input.dispatchMouseEvent",
-                json!({"type": kind, "x": x, "y": y, "button": "left", "clickCount": 1}),
-                Some(&self.tab.session),
-                crate::settings::get().call(),
-            )?;
-        }
-        Ok(())
-    }
-
     /// Presses `name`, a key `browser.toml` names.
-    fn key(&self, combo: &str) -> Result<()> {
+    pub(crate) fn key(&self, combo: &str) -> Result<()> {
         let press = pressed(combo)?;
         let call = |event: Value| {
             self.cdp.call(
@@ -818,10 +932,10 @@ impl Page<'_> {
     /// Why `url` wasn't reached, in our words: Chromium's `error`, and
     /// the browser's way out paused when it is.
     fn unreached(&self, url: &str, error: &str) -> String {
-        if let Some(why) = crate::paused(self.sandbox) {
+        if let Some((sandbox, why)) = self.sandbox.paused() {
             return format!(
                 "{url} wasn't opened: {}",
-                crate::paused_note(self.sandbox, &why)
+                crate::paused_note(&sandbox, &why)
             );
         }
         let host = url::Url::parse(url)
@@ -835,110 +949,8 @@ impl Page<'_> {
     }
 }
 
-/// A key `key` presses, with the modifiers held for it, as DevTools'
-/// `Input.dispatchKeyEvent` takes them.
-#[derive(Debug, PartialEq)]
-pub(crate) struct Press {
-    pub modifiers: Vec<Held>,
-    /// The key as DevTools names it: the character it types, or its name.
-    pub key: String,
-    pub code: String,
-    pub virtual_key: u32,
-    /// What it types: none while Control, Alt or Meta is held.
-    pub text: String,
-}
-
-/// A modifier held for a [`Press`].
-#[derive(Debug, PartialEq)]
-pub(crate) struct Held {
-    pub name: String,
-    pub code: String,
-    pub virtual_key: u32,
-    pub bit: u32,
-}
-
-/// `combo` as Playwright's `press` reads it: a key (`Enter`) or one
-/// character (`a`), after any modifiers each joined by `+` (`Control+a`,
-/// `Shift++`). A name it doesn't know is refused, saying what it takes.
-pub(crate) fn pressed(combo: &str) -> Result<Press> {
-    let settings = crate::settings::get();
-    // `+` itself is a key: the last of `Shift++`, or the whole of `+`.
-    let (modifiers, last) = match combo {
-        "+" => ("", "+"),
-        _ if combo.ends_with("++") => (&combo[..combo.len() - 2], "+"),
-        _ => combo.rsplit_once('+').unwrap_or(("", combo)),
-    };
-    let mut held: Vec<Held> = Vec::new();
-    for name in modifiers.split('+').filter(|_| !modifiers.is_empty()) {
-        let modifier = settings.modifiers.get(name).with_context(|| {
-            format!(
-                "{name:?} in {combo:?} isn't a modifier: {}, each before + and the key",
-                settings
-                    .modifiers
-                    .keys()
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            )
-        })?;
-        if held.iter().all(|h| h.name != name) {
-            held.push(Held {
-                name: name.to_string(),
-                code: modifier.code.clone(),
-                virtual_key: modifier.virtual_key,
-                bit: modifier.bit,
-            });
-        }
-    }
-    let shifted = held.iter().any(|h| h.name == "Shift");
-    let typing = held.iter().all(|h| h.name == "Shift");
-    let mut chars = last.chars();
-    let press = match (chars.next(), chars.next(), settings.keys.get(last)) {
-        (_, _, Some(key)) => Press {
-            modifiers: held,
-            // DevTools names the space bar's key by the character it types.
-            key: if key.text == " " {
-                " ".into()
-            } else {
-                last.into()
-            },
-            code: key.code.clone(),
-            virtual_key: key.virtual_key,
-            text: if typing {
-                key.text.clone()
-            } else {
-                String::new()
-            },
-        },
-        (Some(c), None, None) if !c.is_control() => {
-            let c = match shifted {
-                true => c.to_ascii_uppercase(),
-                false => c,
-            };
-            let upper = c.to_ascii_uppercase();
-            let (code, virtual_key) = match upper {
-                'A'..='Z' => (format!("Key{upper}"), u32::from(upper)),
-                '0'..='9' => (format!("Digit{upper}"), u32::from(upper)),
-                _ => (String::new(), 0),
-            };
-            Press {
-                modifiers: held,
-                key: c.to_string(),
-                code,
-                virtual_key,
-                text: if typing { c.to_string() } else { String::new() },
-            }
-        }
-        _ => bail!(
-            "{last:?} isn't a key: one character, or {}",
-            settings.keys.keys().cloned().collect::<Vec<_>>().join(", ")
-        ),
-    };
-    Ok(press)
-}
-
 /// Part `n` isn't on the page: the numbers are a read's.
-fn gone(n: u64) -> String {
+pub(crate) fn gone(n: u64) -> String {
     format!("there's no [{n}] on the page now: 'read' it again for its numbers")
 }
 

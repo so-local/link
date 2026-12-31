@@ -1,6 +1,6 @@
 # Files and Variables
 
-The files and environment variables every `lnk` program reads, and those of the core and its installer.
+**Look up the files and environment variables every `lnk` program reads.** The core and its installer read a few more.
 
 ## Every `lnk` program
 
@@ -73,6 +73,23 @@ installation's `bin`, it installs them with `--root` into that
 installation, building in the first workspace's target directory.
 Anywhere else it refuses before changing anything. It installs only
 module binary targets and does not restart agents.
+
+#### Source core rebuild
+
+A source-built `lnk` whose checkout is among the workspaces rebuilds
+itself first. `source.toml` names the Cargo configuration file it reads
+(`cargo_configuration`) and the build variable (`components`). From each
+workspace's folder upward, the nearest configuration whose `[env]` sets
+`LNK_COMPONENTS` gives its folders, a plain value as written and one
+marked `relative = true` from the folder holding the configuration. The
+rebuild's Cargo gets their union, each folder once, and nothing else.
+
+#### Source modules matching core
+
+Before the rebuild, each `lnk-<name>` beside `lnk` is asked `--link-describe`
+for its sources: each built from source must match the new build, so a workspace
+building it rebuilds it with `--stale`'s freshness check, and one none
+builds is named in a refusal that changes nothing.
 
 ### Source module selection
 

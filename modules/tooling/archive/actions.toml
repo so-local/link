@@ -13,18 +13,23 @@ One thing goes to `~/Link/Archive/<name>.tar.gz`, several to
 thing is refused, naming the command that stops it. --from writes an
 archive kept as a folder, such as one in a Git repository, instead of
 things here. Give exactly one of --select, --all and --from.
+
+To keep a private file out of the archive, give --without <path> for each:
+it changes nothing here, so never edit or delete a file to keep it out.
+It leaves out whole files and folders, not lines.
 """
 role = "primary"
 docs = "/tooling/archive#export"
 output = "core.report"
 checks = ["export_one_source"]
-next = ["archive.archive.import"]
-fail = ["archive.archive.import"]
+next = ["archive.archive.import", "archive.archive.export"]
+fail = ["archive.archive.import", "archive.archive.export"]
 
 [actions."archive.archive.export".args]
 all = { type = "boolean", description = "Every thing here of every kind that exports", x-link-cli = { conflicts = ["from"] } }
 from = { type = "string", x-link-path = true, description = "An archive kept as a folder, archive.toml at its top, to write as one .tar.gz [default name: the folder's]" }
 select = { type = "string", description = "The things to export, comma-separated, each as <kind>.<name>: agent.vibe-coder,agent.work", x-link-cli = { conflicts = ["all", "from"] } }
+without = { type = "array", items = { type = "string" }, description = "A file or folder of a thing's to leave out, by its path in the thing's folder or files folder: repeat it for each. What's here stays as it is", x-link-cli = { conflicts = ["from"] } }
 to = { type = "string", x-link-path = true, description = "The archive to write, a new .tar.gz file [default: in `~/Link/Archive`]" }
 
 [actions."archive.archive.import"]

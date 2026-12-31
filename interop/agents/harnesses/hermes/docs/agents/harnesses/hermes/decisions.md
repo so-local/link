@@ -9,7 +9,7 @@ page.
 
 Hermes keeps its own sessions and memory files, and its hub reads and
 writes them where Hermes does: its storage interface and its home's files.
-Using Hermes’s native interfaces lets imported conversations appear in its session list and continue there. Exact portable records remain available alongside the native projection, with unsupported content retained as described in the [switching guide](guide.md#imported-sessions).
+Using Hermes’s native interfaces lets imported conversations appear in its session list and continue there. Exact portable records remain available alongside the native projection, with unsupported content retained as described in the [switching guide](README.md#conversations-coming-in).
 
 ## When does Hermes get its packages?
 
@@ -42,6 +42,9 @@ bridge holds.
 The gateway owns execution and MCP discovery; the frontend is a separate ACP
 client process. Link starts the private profile's gateway in the foreground
 and retains ownership of that child. Readiness must name that same child.
+The client stays up with the gateway, unless the agent [rests
+it](README.md#free-memory-while-idle). A gateway that stops by itself is started
+again with its client.
 On shutdown, ACP closes first, then the gateway receives its native planned
 stop signal so it can drain work and close its databases. A gateway that
 cannot close cleanly remains a failure.
@@ -63,6 +66,14 @@ The upstream reproducer runs `hermes gateway run` in a process group where
 detached process anyway. A gateway whose supervisor owns its process group
 should be able to turn the diagnostic off. Remove the substitution when
 the pinned upstream offers that.
+
+### A Lost Turn
+
+Hermes keeps a turn that was cut off by a restart as unknown, and refuses
+every later message until someone sends `/discard` with its ID. A person who
+writes from a phone never sees that ID. Link's workaround closes the turn as
+`/discard` does when the next message comes: the turn stays recorded as
+unknown, is never run again, and the message goes through.
 
 ### Its Database Guard
 
@@ -97,6 +108,23 @@ Link sets its ACP's toolset (`platform_toolsets.acp`) to
 `hermes-api-server`, the tools its gateway's agent had, so it keeps
 them, its MCP servers with them.
 
+### One chat at a time
+
+A tool call must say which chat it's from. Hermes takes tools for each
+ACP session too, but it registers every server once for the whole
+process and keeps its connection until the process ends. Hermes also
+pings each one every three minutes, and Link keeps eight sessions of a
+tool for a sandbox. With 50 chats, those pings would start 42 servers of
+each tool again every three minutes.
+
+### One set of tools
+
+So Hermes has one set of tools at
+[the hub](../../../../../../../../modules/agents/harnesses/portability/hub/docs/agents/harnesses/more/protocol/hub/tools.md#one-address-for-the-agent),
+which answers one chat at a time and gives a call that chat's name. Once
+anyone but you talks to the agent, a call gets the name only when Hermes
+says on that chat's session that it makes it.
+
 ## Who runs its scheduled jobs?
 
 Link's scheduler, as for every harness whose contract says `from`: a
@@ -104,10 +132,13 @@ schedule's message reaches Hermes over ACP, said as the schedule's, and
 its answer goes where the schedule says. Hermes's native gateway also
 has a scheduler. Link disables its cron tools
 (`agent.disabled_toolsets: [cronjob]`) so new portable jobs have one owner.
+You make schedules with
+[`lnk agent cron create`](../../../../../../../../modules/agents/tools/scheduler-tool/docs/agents/tools/scheduler/cron/README.md#schedule-a-prompt),
+and the agent makes its own with Link's scheduler.
 
 ## Why use cached catalogues when a session opens?
 
-Hermes 0.23.0 through 0.23.6 build a model picker during ACP `session/new`. On an empty
+Hermes 0.23.0 through 1.0.8 build a model picker during ACP `session/new`. On an empty
 cache, that path downloads the public `models.dev` registry synchronously,
 even for a local model. A slow registry can delay the session by its
 15-second download deadline before any inference starts.
@@ -167,6 +198,15 @@ fails, inference included. The same guarded substitutions skip those
 probes for the address Link handed Hermes. Another local server keeps its
 discovery.
 
+### An Anthropic Model's Address
+
+Hermes asks `api.anthropic.com` instead of a configured Anthropic address
+unless the host is Anthropic's or Azure's, or the path ends in
+`/anthropic`. Link's relay is neither, so every message would have failed
+there. A guarded substitution lets that check accept the relay, for the
+provider's own route and a gateway's. Any other address keeps Hermes's
+check.
+
 ### Auxiliary Model Features
 
 The same narrowly recognized relay remains eligible for Hermes's Anthropic
@@ -193,9 +233,14 @@ Hermes reads as it loads its settings; so `hermes config set` never has a
 secret on its command line, where every user of the machine sees it.
 Hermes leaves a variable that isn't set as it's written, so nothing
 waits on the order `.env` and its `config.yaml` change in. Its tools'
-addresses are written into `config.yaml` itself (600).
+addresses, the hub's, are written into `config.yaml` itself (600).
 
-## How does a hosted model keep its context window?
+## What does Link tell Hermes of its model?
+
+A hosted model's window, and how hard to think where its owner hasn't
+said.
+
+### A Hosted Model's Context Window
 
 Link passes the selected model's known window as Hermes's
 `model.context_length`. A protected relay hides the provider hostname that
@@ -210,6 +255,13 @@ Facts for another model are ignored. Unknown hosted windows and local model
 runtimes keep native context discovery, and switching away from a known
 window removes the previous override.
 
+### How Hard It Thinks
+
+As an installed Hermes does. Its installer writes `agent.reasoning_effort:
+medium`, and without a value its ACP asks an Anthropic model for no
+thinking, so configuring writes `medium` where `config.yaml` holds none. A
+value of the owner's stays, `none` included.
+
 ## Why refresh tool routes separately?
 
-The hermes adapter follows the [native tool-route refresh](../../../../../../../../modules/agents/harnesses/docs/agents/harnesses/guide.md#refresh-native-tool-routes) policy, keeping changing endpoint addresses separate from structural model and provider configuration.
+The agent's proxy can give its tools and memory a new address at any start, so the Hermes adapter writes those addresses each time it configures. A change of address alone doesn't run Hermes's slower setup commands again.

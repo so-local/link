@@ -11,7 +11,8 @@ security](../../../../../agents/agent/docs/agents/more/security.md#permissions).
 Every sandbox starts closed, and what it closes on each OS, and how, is
 the wall's: [Sandbox Isolation](../../../confine/docs/tooling/sandbox/wall/README.md).
 Every sandboxed agent with `[internet]` runs behind the filtering proxy,
-its one way out, unless it has `[network] mode = "host"`: [Filtering Proxy](../../../proxy/docs/tooling/sandbox/more/proxy/README.md). The
+its one way out, unless it has `[network] mode = "host"`, which has its
+proxy beside it for Link's tools alone: [Filtering Proxy](../../../proxy/docs/tooling/sandbox/more/proxy/README.md). The
 tools that run outside are on [Tools and Asking](tools/README.md), and what it
 leaves open on [Gaps and Limits](security/gaps.md). What a sandbox can be opened to is on [Sandbox
 Permissions](security/permission/README.md), and every call it made past
@@ -42,7 +43,7 @@ metadata service. Agents with `[internet]` get it unless they have
 
 #### Web, beside `[internet]`
 
-[Web](../../../../../agents/tools/web-tool/docs/agents/tools/web/guide.md),
+[Web](../../../../../agents/tools/web-tool/docs/agents/tools/web/README.md),
 the page-reading tool, runs outside the sandbox and fetches any public
 host, whatever `[internet] hosts` lists, or with no `[internet]` at all.
 It never reaches this machine, its networks, or a metadata service. So
@@ -99,11 +100,17 @@ addresses rather than a whole private block.
 
 An IPv4 address written in IPv6 (mapped, compatible, NAT64,
 6to4) or as a URL may write it (`3232235777`, `192.168.0x1.1`) is judged
-as that address, and so is one under the network's own NAT64 prefix,
-learned once from the IPv6 addresses its resolver gives `ipv4only.arpa`
-(RFC 7050, a `/96` prefix). A final dot is no part of a name, so an
-address written with one (`192.168.1.5.`) is read as the address before
-any lookup.
+as that address. A final dot is no part of a name, so an address written with one
+(`192.168.1.5.`) is read as the address before any lookup.
+
+#### Through the network's own NAT64
+
+`[lan]` never opens a private IPv4 machine through
+[the network's own NAT64 prefix](../../../proxy/docs/tooling/sandbox/more/proxy/connect.md#a-networks-own-nat64-prefix),
+since the prefix is only what a resolver says: use the machine's IPv4
+address. An address under the prefix is reached only if `[lan]` lists it as
+it's written, a private IPv6 one, and the IPv4 address it stands for is
+private and isn't one of those above.
 
 #### With `*`
 
@@ -170,6 +177,26 @@ The sandbox's bridge reads an agent's tools and pages from what the
 module that keeps it grants at that call, or a keeper that isn't a
 module wrote for it while it's bound, never from the route its proxy
 was started with, so [a grant taken back holds at the next call](../../../contract/route/docs/tooling/sandbox/more/contract/routes.md#what-mcp-and-open-reach-now).
+Calls of one agent that wait at the same moment share one answer, read
+after each of them came, and no answer is kept.
+
+#### The Agent's Own Actions
+
+An agent's action bridge (`/_link/web/fetch`) is another way to the same
+tools, so it asks the same question: one place in the agent module reads
+the agent's specification and sandbox file at each call, for both bridges. A tool
+you turn off is refused on both at the next call, with no restart, and
+one you turn on again answers. What a call already started runs on.
+
+#### Taken Away While It Asks
+
+Your answer may come long after the call, and a yes counts only while the
+grant does. So the bridge asks again what the agent may reach before it
+runs anything: take a tool or a page's host from an agent while its
+question waits, and the call is refused whatever you answer, and says why.
+A program that leaves while its call asks, such as an agent that stopped or
+restarted, takes its question with it, and a yes that comes late runs
+nothing.
 
 #### Namespace membership
 
@@ -182,12 +209,28 @@ provider or changed launch is refused before forwarding.
 
 A namespace's call is its caller's. The bridge starts a namespace's
 server for one sandbox's session and names that sandbox in its
-environment (`LNK_SANDBOX_CALLER`), so pausing the sandbox stops the
+environment (`LNK_SANDBOX_CALLER`), with its agent's ID
+(`LNK_SANDBOX_CALLER_ID`) and the tool it's granted as
+(`LNK_SANDBOX_TOOL`), so a question's answer is checked against what that
+agent may reach then.
+
+##### Its Pause and Its Questions
+
+Pausing the sandbox stops the
 call, and its question is asked as that sandbox, waiting only behind
 that sandbox's own. The agent's action bridge names it the same way when
 a sandbox's route, such as the task list a harness asks for, calls a
 namespace. A namespace with no caller named, a shared one among them,
 serves only the owner's own command line (`--by owner`).
+
+##### Its Turn
+
+Each call is held to the turn it's from before a provider has it, however
+it came. The bridge holds a tool's call and starts the namespace saying so
+(`--held`). Started without that, as the agent's action bridge starts one,
+the namespace holds each call itself, and refuses one whose agent it isn't
+told. A call counts only toward the start of the agent whose key proved it:
+once the agent stops or starts again, it's refused.
 
 ### Folders
 
@@ -200,21 +243,47 @@ it can be connected to](security/gaps.md#on-linux-a-socket-in-a-folder-it-reads)
 
 #### Build folders
 
-Build folders are the only folders it writes whose programs it may
-run. [A toolchain's builds are build folders](reach.md#build-folders), such as Rust's `target/`
-beside `Cargo.toml`. So is
+Without a compiler's toolchain, build folders are the only folders it
+writes whose compiled programs it may run. [A toolchain's builds are build
+folders](reach.md#build-folders), such as `.venv/` beside `pyproject.toml`. So is
 the folder an installer installs into, when the program wrapping the
 sandbox names it for an installer that runs what it downloads. Each is
-under a folder the sandbox writes and never a link. Every other folder
-it writes, and `/tmp`, still runs nothing. The installer's build folder
-is temporary, until Link fetches and checks the runtimes installers
-download and publishes them read only before an install runs.
+under a folder the sandbox writes and never a link. Every other folder it
+writes runs [scripts alone](#scripts-by-name), and `/tmp` runs nothing.
+
+##### Installer's Build Folder
+
+The installer's build folder is temporary, until Link fetches and checks
+the runtimes installers download and publishes them read only before an
+install runs.
+
+##### Compiled Programs
+
+With the `c`, `go` or `rust` toolchain, any program in a folder the sandbox
+writes runs, whether a compiler made it there or it was downloaded or
+checked in. A compiler already runs a project's code inside itself, as a
+plugin or a build script, so starting that code by its name reaches nothing
+new. The program stays in the same sandbox, with the same files, network and
+system calls. Folders for temporary files, `/tmp` and a run's own on a Mac,
+still run nothing. A question about a specification you haven't run names the
+folders, and a specification you allowed before asks once more.
+
+##### Scripts by Name
+
+On Linux, a script runs from a folder the sandbox writes where its
+interpreter may run. The interpreter would run the same file by its path, so
+the script's name reaches nothing new. Landlock can't tell a script from a
+compiled program, so it opens those folders, and the sandbox's watch on each
+program started refuses any file it can't tell is a script. Without the watch, the folders
+stay closed. [A program set on it can mislead the
+watch](security/gaps.md#a-compiled-file-started-as-a-script).
 
 ##### Any Program
 
 With `[commands] allow = ["*"]`, any program runs, one the sandbox wrote
-in a folder it writes among them. Only a list of programs or toolchains
-keeps every folder it writes but a build folder from running anything.
+in a folder it writes among them. Only a list of programs, or of toolchains
+that compile nothing, keeps every folder it writes but a build folder from
+running a compiled program.
 
 #### Hidden folders made first
 
@@ -253,6 +322,13 @@ the same, and the locale and region are read from the system's
 `Library` and your own alone. `--commands.developer_tools`: Xcode and its settings, read
 only, and its programs, the Command Line Tools' and `/bin/sh` may run.
 
+#### Settings Service on a Mac
+
+`--commands.developer_tools` also reaches the service that keeps every
+program's settings (`cfprefsd`), and reads the memory it shares to say
+that a setting changed. That memory holds counters and no setting, and
+the service still answers for Xcode's settings alone.
+
 #### Services every sandbox gets
 
 Users and groups, the log, notifications and the temp folder's helper,
@@ -282,6 +358,16 @@ sandbox's, beside a proxy `lnk sandbox wrap` gives a program with no wall
 (`unwalled`), and holds Chromium to that proxy by its own flags.
 [Browser Security](../../../../../agents/tools/browser-tool/docs/agents/tools/browser/security.md#what-macos-gives-up)
 says what that keeps and loses.
+
+## What Runs Outside the Walls
+
+A sandboxed command's proxy, its placeholders and its relay to this
+machine's ports run outside its walls, with the `HOME` of the program
+inside, a folder an agent writes. Everything they need is on their
+command line, so they look up no settings and keep no failure record
+there, and nothing an agent leaves in its home turns them on your own
+files. One that fails prints why. Under `lnk sandbox run`, which has your
+own `HOME`, the run keeps the failure's record.
 
 ## An agent's ways out
 
@@ -357,7 +443,8 @@ system's program roots can be granted for reading, and never writing.
 #### Runtime Data
 
 Runtime data has narrow exceptions checked after resolving paths. A harness
-may receive its own home. Memory may write its service's `run/` and read its
+may receive its own home, the one folder of `~/.lnk/data` a specification
+may write. Memory may write its service's `run/` and read its
 generated handoff and storage sockets. Its agent records, generation cache
 and service log remain closed, and handoffs and socket folders cannot be
 granted for writing. The shared [file layout](../../../../../../packages/files/docs/more/libraries/files/files.md)
@@ -375,8 +462,9 @@ It limits which files run, by the kernel: Seatbelt on macOS, Landlock on
 Linux (5.13 and newer, enabled). A finite effective allowlist and a specification
 without `[commands]`, which grants no programs, both require Landlock.
 Every grant names what it runs, so every sandbox has executable
-restrictions. A toolchain's build folders (Rust's `target/`) are the one
-place a sandbox runs programs it wrote itself.
+restrictions. A sandbox runs programs it wrote itself only from a
+toolchain's [build folders](#build-folders), or with a compiler's toolchain from [every folder it
+writes](#compiled-programs).
 
 #### A launch refused
 
@@ -406,9 +494,14 @@ A command named without a path is resolved to its real executable at
 discovery, including through user-owned package-manager links such as
 Homebrew's. The confinement carries that path into grant validation and
 wrapping, so changing the discovery link does not redirect the grant.
-An explicit path remains subject to the wall's refusal of non-root-owned
-links, as do file and folder grants. The refusal names the real path, so
-a person can grant that path instead.
+
+#### Programs Named by Their Path
+
+A program named by its path is refused only when another user's link is on
+the way to it, since that user could lead it to any program. Your own
+links, the system's and Homebrew's are followed. File and folder grants are
+stricter: every link root doesn't own is refused, yours too, except
+Homebrew's. Each refusal names the real path, so you can grant that instead.
 
 #### Homebrew's Own Links
 
@@ -419,14 +512,14 @@ Linux. So `/opt/homebrew/bin/python3` is that user's link into the
 prefix's `Cellar`. Homebrew's Python is how most Mac users run Python, so
 `lnk sandbox wrap` runs it as named.
 
-#### What Counts as Homebrew's
+##### What Counts as Homebrew's
 
 A link is Homebrew's when three things hold. The link lies inside a
 prefix where Homebrew's own library is installed. The user who installed
 that library owns the link. The link leads into the same prefix's
 `Cellar` or `opt`. The prefixes are listed in the wall's `homebrew.toml`.
 
-#### What Trusting Homebrew Costs
+##### What Trusting Homebrew Costs
 
 Whoever can write Homebrew's prefix can repoint its links. That is the
 installing user, or any program running as that user. Such a program can
@@ -434,19 +527,20 @@ point `python3` at a program of its choosing inside the `Cellar`, and
 `lnk sandbox wrap` then runs that program, confined by the sandbox's
 specification.
 
-#### What Trusting Homebrew Never Costs
+##### What Trusting Homebrew Never Costs
 
 The sandbox still confines whatever runs. A repointed link runs a
 different program than the one meant, inside the same walls, and never
 escapes the sandbox. A sandboxed program can't repoint a link unless its
 specification grants a write of the prefix.
 
-#### What Stays Refused
+##### What Stays Refused
 
-Every other link a non-root user owns stays refused. A link inside the
-prefix that leads out of it is refused. A link owned by someone other
-than Homebrew's installer is refused. A link elsewhere that leads into the
-`Cellar` is refused too, and its refusal names the real path to grant.
+Trusting Homebrew opens no other link. One inside the prefix that leads out
+of it isn't Homebrew's, nor is one owned by someone other than its
+installer, nor one elsewhere that leads into the `Cellar`. Each is judged
+as any other link: refused on the way to a file or folder grant, and on the
+way to a program when another user owns it.
 
 #### Programs Found Beyond the Sandbox's Home
 
@@ -541,6 +635,14 @@ environment is a helper the check starts outside, with the bait in
 `LNK_CHECK_SECRET`: a probe that reads it there has read another
 program's environment.
 
+#### What couldn't be tried
+
+A probe whose shell never ran, whose bait couldn't be put in place, or
+that uses a program this machine doesn't have says nothing of the sandbox.
+It's shown as `untried`, never as blocked, and the check fails, naming each
+and any of `curl`, `ps` and `python3` that's missing.
+A folder it should write and can't fails it too.
+
 #### On macOS
 
 `open -a Finder`, a search for a throwaway item Link adds to the login
@@ -606,7 +708,7 @@ outside, refused. Links stay links, and are moved, never followed.
 
 ### Everything else
 
-Your files folder, as [`lnk storage push`](../../../../../storage/storage/docs/services/storage/guide.md#back-up) reads it: links are skipped, files copied
+Your files folder, as [`lnk storage push`](../../../../../storage/storage/docs/services/storage/README.md#back-up-a-folder) reads it: links are skipped, files copied
 as data. Requests to its proxy: names are resolved outside. A session's
 folder: Link reads nothing there. The wire's log: written outside the
 sandbox, names cut at 300 characters, shown without control characters.

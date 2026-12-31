@@ -22,6 +22,16 @@ use serde::{Deserialize, Serialize};
 /// `lnk-<module> --link-answer <question>`, outside its command space.
 pub const LINK_ANSWER: &str = "--link-answer";
 
+/// The question this program was run to answer, where its command line is
+/// [`LINK_ANSWER`] and a question alone: found with no command of its own
+/// made, since a tool call waits for the answer. The names in what it
+/// reads follow the release's history, as a parsed command's do.
+pub fn asked() -> Option<&'static str> {
+    let question = link_spec::entry::alone(LINK_ANSWER)?;
+    link_spec::follow::provide(crate::descriptor::release);
+    Some(question)
+}
+
 /// A question, by its name (`<module>.<what>`: the module that asks it,
 /// and what it asks): asked with an `I` and answered with an `O`, each in
 /// its envelope, in the protocol its declaration states.
@@ -119,10 +129,37 @@ impl<I, O> Question<I, O> {
         I: Serialize,
         O: DeserializeOwned,
     {
+        self.ask_by(input, Answerer::command)
+    }
+
+    /// [`Question::ask`] by a program that runs on and asks at each call it
+    /// serves: a failed answerer leaves its report nowhere, since no report
+    /// of the asker's takes it up, and each would stay as a file.
+    pub fn ask_leaving_nothing(&self, input: &I) -> Vec<Answer<O>>
+    where
+        I: Serialize,
+        O: DeserializeOwned,
+    {
+        self.ask_by(input, |answerer| {
+            let mut command = answerer.command();
+            command.env(link_format::INNER, "1");
+            command
+        })
+    }
+
+    fn ask_by(
+        &self,
+        input: &I,
+        command: impl Fn(&Answerer) -> std::process::Command,
+    ) -> Vec<Answer<O>>
+    where
+        I: Serialize,
+        O: DeserializeOwned,
+    {
         self.answerers()
             .into_iter()
             .map(|answerer| Answer {
-                reply: answerer.reply(self, input, Stdio::piped()),
+                reply: answerer.reply_by(command(&answerer), self, input, Stdio::piped()),
                 module: answerer.module,
             })
             .collect()
@@ -189,10 +226,21 @@ impl Answerer {
         input: &I,
         stderr: Stdio,
     ) -> anyhow::Result<O> {
+        self.reply_by(self.command(), question, input, stderr)
+    }
+
+    /// [`Answerer::reply`], given by `command`, one [`Answerer::command`]
+    /// made.
+    fn reply_by<I: Serialize, O: DeserializeOwned>(
+        &self,
+        mut command: std::process::Command,
+        question: &Question<I, O>,
+        input: &I,
+        stderr: Stdio,
+    ) -> anyhow::Result<O> {
         use std::io::Write;
         let asking = format!("asking the {} module {}", self.module, question.name);
-        let mut child = self
-            .command()
+        let mut child = command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(stderr)
@@ -286,9 +334,12 @@ impl Said {
             pipe.read_to_end(&mut stdout)?;
         }
         let status = child.wait()?;
-        let stderr = stderr
-            .and_then(|reader| reader.join().ok())
-            .unwrap_or_default();
+        let stderr = match stderr {
+            Some(reader) => reader
+                .join()
+                .map_err(|_| std::io::Error::other("reading what the program said stopped"))?,
+            None => Vec::new(),
+        };
         Ok(std::process::Output {
             status,
             stdout,
@@ -322,8 +373,12 @@ impl Said {
 fn read_at_most(mut pipe: impl std::io::Read, bytes: u64) -> Vec<u8> {
     use std::io::Read;
     let mut said = Vec::new();
-    let _ = pipe.by_ref().take(bytes).read_to_end(&mut said);
-    let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+    if let Err(why) = pipe.by_ref().take(bytes).read_to_end(&mut said) {
+        link_format::aside_failed("read what an answerer said", &why);
+    }
+    if let Err(why) = std::io::copy(&mut pipe, &mut std::io::sink()) {
+        link_format::aside_failed("drain what an answerer said", &why);
+    }
     said
 }
 

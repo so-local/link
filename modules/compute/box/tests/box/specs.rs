@@ -110,8 +110,8 @@ fn run(case: &Case, clouds: &BTreeMap<String, Cloud>) -> Outcome {
         .map(Into::into);
     let binding = link_spec::Binding::of::<BoxSpec>();
     let spec = link_spec::split(args, Some(&binding), None).and_then(|(flags, _)| {
-        let zone = case.run.zone.as_deref().map(|zone| (kind, zone));
-        BoxSpec::made(file.as_deref(), &flags, zone).map(|made| made.spec)
+        let cloud = Some((kind, case.run.zone.as_deref()));
+        BoxSpec::made(file.as_deref(), &flags, cloud).map(|made| made.spec)
     });
     let spec = match spec {
         Ok(spec) => spec,
@@ -342,7 +342,10 @@ fn every_box_spec_flag_is_its_file_key() {
         ("deadline = \"4h\"\n", &["--deadline", "4h"]),
         ("name = \"web\"\n", &["--spec.name", "web"]),
         ("version = 3\n", &["--spec.version", "3"]),
-        ("[lnk]\nversion = \"0.0.0\"\n", &["--lnk.version", "0.0.0"]),
+        (
+            "[lnk]\nversion = \"100.0.0\"\n",
+            &["--lnk.version", "100.0.0"],
+        ),
         (
             "[isolation]\nno_sandbox = true\n",
             &["--isolation.no_sandbox", "true"],

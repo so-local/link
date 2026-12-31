@@ -104,6 +104,7 @@ role = "plumbing"
 output = "prepared"
 
 [actions."env.env.prepare"]
+fail = ["env.env.prepare"]
 description = "Prepare a reviewed environment and print its file and workdir as JSON"
 role = "plumbing"
 spec = "env"
@@ -112,6 +113,7 @@ output = "prepared"
 
 [actions."env.env.prepare".args]
 spec = { type = "string", x-link-path = true, description = "The environment file (env.toml)", required = true }
+yes = { x-link-cli = { shared = "yes" } }
 
 [actions."env.env.reset"]
 description = """
@@ -122,7 +124,7 @@ For a fresh test run without a new box.
 role = "primary"
 spec = "env"
 checks = ["input"]
-docs = "/services/environments/guide#reset-a-service"
+docs = "/services/environments#reset-a-service"
 output = "ended"
 fail = ["env.env.create"]
 
@@ -145,18 +147,19 @@ spec = { type = "string", x-link-path = true, description = "The environment fil
 no-sandbox = { type = "boolean", description = "Run it with no sandbox, as its environment was started; refused where trusted machine policy forbids it (`unsandboxed = false` in agents.toml)" }
 
 [actions."env.env.setup"]
-fail = ["env.env.check"]
+fail = ["env.env.check", "env.env.setup"]
 description = """
 Set a box or this machine up as an environment says, saving no image
 
 The stages an image would save, run there in order, each in its
 sandbox. On your computer a root stage is refused before anything
-runs: only a box runs one (`/etc/lnk/kind.toml`).
+runs: only a box runs one (`/etc/lnk/kind.toml`), and it asks first,
+each time. `--yes` answers.
 """
 role = "primary"
 spec = "env"
 checks = ["input"]
-docs = "/services/environments/guide#set-a-machine-up-without-an-image"
+docs = "/services/environments#set-a-machine-up-without-an-image"
 output = "ended"
 next = ["env.env.check"]
 
@@ -169,6 +172,7 @@ timeout = { type = "string", format = "duration", description = """
 How long it may run, as 30m or 2h; reaching it fails the setup
 [default: none, only each stage's own]
 """ }
+yes = { x-link-cli = { shared = "yes" } }
 
 [actions."env.approval.add"]
 fail = ["env.env.check"]

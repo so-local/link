@@ -9,8 +9,7 @@ Telegram. Your agent runs as a bot of its own, and the bot answers you and the c
 
 ### Pages
 
-- [Telegram](docs/agents/connections/telegram/README.md): Text your agent on Telegram
-  - [Telegram Guide](docs/agents/connections/telegram/guide.md): Pair a Telegram bot with your account, then choose which groups may reach your agent
+- [Telegram](docs/agents/connections/telegram/README.md): Text your agent on Telegram, from your phone or your computer
   - [Delivery Protocol](docs/agents/connections/telegram/more/delivery.md): The Telegram adapter’s delivery commands connect a shared hosting process to its native service
 
 ### More

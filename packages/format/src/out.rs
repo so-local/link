@@ -99,19 +99,9 @@ pub struct Out {
     /// A block shown at once ended last, with the blank line after it, so
     /// the next one opens without another: blocks sit one apart, never two.
     at_gap: bool,
+    /// What [`Out::nexts_as`] makes of each Next.
+    pub(crate) nexts_as: Option<crate::nexts::As>,
 }
-
-/// Set on a command another runs for its own (`link_core::lnk()`): an
-/// inner run shows no Next and no report's footer, which are the outer
-/// command's. Its value is the folder an inner run that fails leaves its
-/// trace in, for the outer report ([`crate::inner`]).
-pub const INNER: &str = "LNK_INNER";
-
-/// Set by `lnk box run`, run for another command's own, on the command
-/// it runs on a box: the folder there where that command, failing, leaves
-/// what it said ([`crate::inner`]) for `lnk box run` to hand up. Unlike
-/// [`INNER`], its Next and report stay its own.
-pub const HAND_UP: &str = "LNK_HAND_UP";
 
 impl Out {
     /// For this process: its arguments, its streams and the variables.
@@ -152,9 +142,10 @@ impl Out {
             lines: false,
             records: machine.records,
             prepare_records: machine.prepare_records,
-            inner: std::env::var_os(INNER).is_some_and(|v| !v.is_empty()),
+            inner: std::env::var_os(crate::INNER).is_some_and(|v| !v.is_empty()),
             process: true,
             at_gap: false,
+            nexts_as: None,
         }
     }
 
@@ -185,6 +176,7 @@ impl Out {
             inner: false,
             process: false,
             at_gap: false,
+            nexts_as: None,
         };
         (o, Captured { out, err })
     }
@@ -200,6 +192,12 @@ impl Out {
     /// each shows as `<secret>` in its record and in a retry.
     pub fn secret(&mut self, flags: &[&str]) {
         self.typed = self.typed.hiding(flags);
+    }
+
+    /// This command was run by `path`, with its own arguments after the word
+    /// `own`: a retry is that command, which a person types.
+    pub fn run_by(&mut self, own: &str, path: &[&str]) {
+        self.typed = self.typed.standing_for(own, path);
     }
 
     /// The command as the person typed it: what a retry suggests.
@@ -220,6 +218,12 @@ impl Out {
 
     fn write_out(&mut self, text: &str) {
         let _ = self.out.lock().map(|mut o| o.write_all(text.as_bytes()));
+    }
+
+    /// `json`, a document or a line of one, as every `--json` prints it:
+    /// [`crate::escaped`], on a line of its own.
+    fn write_json(&mut self, json: &str) {
+        self.write_out(&format!("{}\n", crate::escaped(json)));
     }
 
     /// What `--json` prints on success, in place of the blocks: the typed
@@ -255,27 +259,15 @@ impl Out {
             return;
         }
         if let Ok(line) = serde_json::to_string(item) {
-            self.write_out(&format!("{}\n", escaped(&line)));
+            self.write_json(&line);
             let _ = self.out.lock().map(|mut o| o.flush());
         }
         self.lines = true;
     }
 
-    /// What `--json` prints on success, when it holds a credential (an
-    /// access token): never to a terminal, where scrollback or a shared
-    /// screen would keep it, so a terminal is refused.
-    pub fn reply_private(&mut self, reply: &impl serde::Serialize) -> Result<(), Report> {
-        if self.out_tty {
-            return Err(Report::refusal(
-                crate::Refuser::Policy("credentials".into()),
-                crate::sentence!(
-                    "This prints a credential, so only to another program, never to a terminal."
-                ),
-            ));
-        }
-        self.json = true;
-        self.reply(reply);
-        Ok(())
+    /// Whether what it prints on stdout is a person's terminal.
+    pub fn shown(&self) -> bool {
+        self.out_tty
     }
 
     /// A block a person needs while the command runs, such as a code to
@@ -299,7 +291,7 @@ impl Out {
     /// A block: the result is held for the end, a report (a warning)
     /// shows at once.
     pub fn block(&mut self, block: impl Into<Block>) {
-        let block = block.into();
+        let block = self.with_nexts_as(block.into());
         // Stopped: the work's progress is over, only what undoing it says.
         if crate::stop::stopping() && matches!(block, Block::Progress(_)) {
             return;
@@ -352,7 +344,7 @@ impl Out {
         self.activity_at(None, what)
     }
 
-    /// A step of a counted flow that waits: `[2/4] Waiting for qa-1 ⠹ 0:42`.
+    /// A step of a counted flow that waits: `[2/4] Waiting for test-1 ⠹ 0:42`.
     pub fn wait_step(&mut self, steps: &mut Steps, what: Phrase) -> Activity {
         steps.at += 1;
         self.stoppable(steps, &what);
@@ -443,6 +435,12 @@ impl Out {
         }
     }
 
+    /// Text another program printed for a person, such as a chat its
+    /// harness shows: as [`Out::data`], each line cleaned.
+    pub fn text(&mut self, printed: &[u8]) {
+        self.data(crate::clean_lines(&String::from_utf8_lossy(printed)).as_bytes());
+    }
+
     /// Output that runs as long as the person keeps it open: `logs
     /// --live`, a chat. Each line shows at once; `--json` writes one JSON
     /// object a line.
@@ -498,7 +496,7 @@ impl Out {
             Ok(done) => crate::nexts::check(&done.next, false, &self.typed),
             Err(r) => crate::nexts::check(&r.next, true, &self.typed),
         }
-        let result = self.carry(result);
+        let result = self.carry(self.ended_as(result));
         if self.is_json() {
             return self.finish_json(result);
         }
@@ -559,7 +557,9 @@ impl Out {
         if let Some(prepare) = self.prepare_records {
             prepare(dir).ok()?;
         }
-        crate::Record::new(r, self.typed.clone()).write(dir).ok()
+        crate::Record::new(r, self.typed.clone().told())
+            .write(dir)
+            .ok()
     }
 
     /// The report across module calls ([`crate::inner::carry`]).
@@ -582,7 +582,7 @@ impl Out {
             Err(_) => 0,
         };
         if let (Ok(_), Some(reply)) = (&result, self.reply.take()) {
-            self.write_out(&format!("{}\n", escaped(&reply.to_string())));
+            self.write_json(&reply.to_string());
             return passed;
         }
         // A command that doesn't print blocks prints its own JSON, and one
@@ -615,8 +615,7 @@ impl Out {
             }
         };
         let doc = serde_json::json!({ "blocks": self.record, "exit": exit });
-        let text = format!("{doc}\n");
-        self.write_out(&text);
+        self.write_json(&doc.to_string());
         exit
     }
 }
@@ -658,25 +657,6 @@ pub fn set_invocation(arguments: &[std::ffi::OsString]) {
 /// arguments.
 pub fn select_json(json: bool) {
     let _ = SELECTED.set(json);
-}
-
-/// JSON as a reply prints it: C1 controls and characters that hide or
-/// turn text around them written as `\uXXXX`, so a terminal shown the
-/// line draws what's in it.
-fn escaped(json: &str) -> String {
-    let mut out = String::with_capacity(json.len());
-    for c in json.chars() {
-        match ('\u{80}'..='\u{9f}').contains(&c) || crate::invisible(c) {
-            true => {
-                let mut units = [0u16; 2];
-                for u in c.encode_utf16(&mut units) {
-                    out += &format!("\\u{u:04x}");
-                }
-            }
-            false => out.push(c),
-        }
-    }
-    out
 }
 
 /// The command as typed, and its path: `lnk-agent start --x` is `lnk
@@ -842,7 +822,7 @@ impl Drop for Activity {
                 Stop::Spinner(stop) => stop.store(true, std::sync::atomic::Ordering::Relaxed),
                 Stop::Still(stop) => drop(stop),
             }
-            let _ = handle.join();
+            crate::Reported::reported(handle.join().map_err(|_| "panicked"), "stop drawing");
         }
     }
 }
@@ -933,8 +913,7 @@ impl Live<'_> {
             if let Some(s) = source {
                 line["source"] = serde_json::to_value(Value::Name(s.clone())).unwrap_or_default();
             }
-            let doc = format!("{line}\n");
-            self.out.write_out(&doc);
+            self.out.write_json(&line.to_string());
             return;
         }
         let shown = render::value(&text, &self.out.out_ctx);
@@ -952,7 +931,7 @@ impl Live<'_> {
         if self.out.is_json() {
             let doc = serde_json::to_string(&shown.entry).unwrap_or_default();
             for _ in 0..shown.times {
-                self.out.write_out(&format!("{doc}\n"));
+                self.out.write_json(&doc);
             }
             return;
         }
@@ -963,11 +942,7 @@ impl Live<'_> {
     /// A piece of a line as it streams in (a model's answer): shown and
     /// flushed at once, cleaned but for its newlines and tabs.
     pub fn piece(&mut self, piece: &str) {
-        let piece: String = piece
-            .chars()
-            .filter(|c| matches!(c, '\n' | '\t') || (!c.is_control() && !crate::invisible(*c)))
-            .collect();
-        self.out.write_out(&piece);
+        self.out.write_out(&crate::clean_lines(piece));
         let _ = self.out.out.lock().map(|mut o| o.flush());
     }
 
@@ -986,8 +961,11 @@ impl Live<'_> {
 
 pub use crate::ask::{Answer, Question};
 
+mod document;
 pub(crate) mod lent;
 mod notes;
+mod private;
+mod terminal;
 pub use lent::{HandOver, hand_over};
 mod stopping;
 pub use notes::Notes;

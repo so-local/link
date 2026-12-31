@@ -122,7 +122,6 @@ ids!(
     BatchId,
     HoldId,
     OperationId,
-    ClaimId,
     TransportEventId,
     SourceId
 );
@@ -196,6 +195,5 @@ pub struct Requester {
     pub label: String,
     /// Host-selected owner route; it never identifies the continuation.
     pub routing_agent: Option<String>,
-    pub work: Option<WorkRef>,
     pub tool_call: Option<String>,
 }

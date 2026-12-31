@@ -93,7 +93,7 @@
       "type": "array"
     },
     "out": {
-      "description": "Where the bundle goes, `~/.lnk/data/bundles/<name>/<version>` when none is\ngiven.",
+      "description": "Where the bundle goes, `~/.lnk/data/bundles/<name>/<version>-g<commit>`\nwhen none is given, a dev or staging build's version, which names its\ncommit, alone.",
       "examples": [
         "dist"
       ],
@@ -116,7 +116,7 @@
       "type": "array"
     },
     "program": {
-      "description": "A program to build, by its file name, such as `lnk-measure` or a program\nof your own, repeated for more. It's `lnk` and every module of the first\nsource when none is given.",
+      "description": "A program to build, by its file name, such as `lnk-measure` or a program\nof your own, repeated for more. It's `lnk` and every module of the first\nsource and the named components when none is given.",
       "examples": [
         [
           "lnk",
@@ -127,6 +127,13 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "releases": {
+      "description": "The release download source this bundle's installed programs follow for their modules and updates. Supports the same locations as `LNK_RELEASES_URL`. Its installer installs this build's own version, and so does any lookup of the latest release there. Local release copies and an explicit `LNK_RELEASES_URL` take precedence. When unset, programs follow Local Link's public releases.",
+      "examples": [
+        "github://example/builds"
+      ],
+      "type": "string"
     },
     "signer": {
       "description": "Who signs it: `link`, `staging`, a signer of your own by name, kept in\n`~/.lnk/safe/bundles/signers` and made on first use, or an\nallowed-signers file. Dev and prod require a signer, including unsigned\nparts that must embed its trust. Staging may omit it for unsigned parts.",

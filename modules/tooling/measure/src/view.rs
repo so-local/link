@@ -39,8 +39,8 @@ pub fn saved_now() -> link_files::upgrade::Saved {
     link_files::upgrade::Saved::shipped::<Value>(&NOW_FORMAT)
 }
 
-/// What a running watcher holds the lock of, named in the measures'
-/// folder: the lock itself is in the runtime folder ([`link_files::lock_path`]).
+/// What a running watcher holds the lock of, `watch.lock` in the measures'
+/// folder ([`link_files::lock_path`]), which holds which process it is.
 pub const WATCH_LOCK: &str = "watch";
 
 /// The watcher's last look ([`NOW`]) in `dir`, when a watcher runs and,
@@ -315,6 +315,18 @@ fn get(unit: &Value, name: &str, when: &str) -> Option<f64> {
     unit["measures"][name][when].as_f64()
 }
 
+/// The day's tokens in and out: out, the whole answer its provider
+/// bills, whose thinking is measured apart.
+fn tokens(unit: &Value) -> String {
+    let answer = get(unit, "link.tokens.output.sum", "day");
+    let thinking = get(unit, "link.tokens.thinking.sum", "day");
+    let out = answer.into_iter().chain(thinking).reduce(|a, b| a + b);
+    match (get(unit, "link.tokens.input.sum", "day"), out) {
+        (None, None) => "-".into(),
+        (i, o) => format!("{} / {}", count(i), count(o)),
+    }
+}
+
 fn label(unit: &Value) -> String {
     let name = unit["name"].as_str().unwrap_or("-");
     let text = match unit["kind"].as_str() {
@@ -383,13 +395,6 @@ fn tree(out: &mut Out, units: &[Value]) -> Done {
             (None, None) => "-".into(),
             (i, o) => format!("{} / {}", bytes(i), bytes(o)),
         };
-        let tokens = match (
-            get(unit, "link.tokens.input.sum", "day"),
-            get(unit, "link.tokens.output.sum", "day"),
-        ) {
-            (None, None) => "-".into(),
-            (i, o) => format!("{} / {}", count(i), count(o)),
-        };
         table.row([
             Cell::from(Foreign::new(&label(unit))),
             Foreign::new(unit["kind"].as_str().unwrap_or("")).into(),
@@ -397,7 +402,7 @@ fn tree(out: &mut Out, units: &[Value]) -> Done {
             seconds(get(unit, "link.cpu.used.sum", "now")).into(),
             count(get(unit, "link.processes.sum", "now")).into(),
             network.into(),
-            tokens.into(),
+            tokens(unit).into(),
             count(get(unit, "link.turns.sum", "day")).into(),
             money(get(unit, "link.cost.sum", "day")).into(),
         ]);
@@ -504,5 +509,21 @@ mod tests {
         let json = unit_json(&unit, None, &BTreeMap::new());
         assert_eq!(json["teams"], json!(["t1"]));
         assert_eq!(unit_of(&json), unit);
+    }
+
+    /// Tokens out are the whole answer its provider bills, its thinking
+    /// among them.
+    #[test]
+    fn tokens_out_hold_the_thinking() {
+        let day = |n: u64| json!({"now": null, "day": n});
+        let mut unit = json!({"measures": {
+            "link.tokens.input.sum": day(4546),
+            "link.tokens.output.sum": day(307),
+            "link.tokens.thinking.sum": day(459),
+        }});
+        assert_eq!(tokens(&unit), "4546 / 766");
+        unit["measures"]["link.tokens.thinking.sum"] = json!(null);
+        assert_eq!(tokens(&unit), "4546 / 307");
+        assert_eq!(tokens(&json!({"measures": {}})), "-");
     }
 }

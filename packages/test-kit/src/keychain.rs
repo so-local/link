@@ -26,6 +26,40 @@ pub fn isolated(home: &Path) -> Option<(&'static str, PathBuf)> {
     }
 }
 
+/// `secret` kept as `account` in the stand-in a child of `home` is given
+/// ([`isolated`]), as a fixture's machine kept it before the test: whether
+/// there is a Keychain to keep it in. Where there's none, a fixture writes
+/// it in Link's private file, as Link does.
+pub fn keep(home: &Path, account: &str, secret: &str) -> bool {
+    let Some(item) = item(home, account) else {
+        return false;
+    };
+    if let Some(folder) = item.parent() {
+        std::fs::create_dir_all(folder)
+            .unwrap_or_else(|err| panic!("making {}: {err}", folder.display()));
+    }
+    std::fs::write(&item, secret).unwrap_or_else(|err| panic!("keeping {account}: {err}"));
+    true
+}
+
+/// What the stand-in a child of `home` is given keeps as `account`: none
+/// where there is no Keychain, or it holds no such item.
+pub fn kept(home: &Path, account: &str) -> Option<String> {
+    let item = item(home, account)?;
+    item.exists().then(|| {
+        std::fs::read_to_string(&item).unwrap_or_else(|err| panic!("reading {account}: {err}"))
+    })
+}
+
+/// The file the stand-in of `home` keeps `account` in.
+fn item(home: &Path, account: &str) -> Option<PathBuf> {
+    let (_, security) = isolated(home)?;
+    Some(security.with_file_name(ITEMS).join(account))
+}
+
+/// The stand-in's folder of items, beside it.
+const ITEMS: &str = "items";
+
 /// A stand-in for `security` in `dir`, keeping items as files in
 /// `dir/items`, made once: its path, for [`SECURITY`]. It answers
 /// `find-generic-password` as `security` does: with `-w`, a secret with
@@ -35,7 +69,7 @@ pub fn isolated(home: &Path) -> Option<(&'static str, PathBuf)> {
 #[cfg(unix)]
 pub fn stand_in(dir: &Path) -> PathBuf {
     let script = dir.join("security");
-    let store = dir.join("items");
+    let store = dir.join(ITEMS);
     std::fs::create_dir_all(&store)
         .unwrap_or_else(|err| panic!("making {}: {err}", store.display()));
     if script.exists() {

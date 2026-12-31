@@ -4,7 +4,15 @@
 
 Inspect model runtime integration, stored configuration, and the shared
 caller boundary. User installation and model selection stay in the
-[model guide](../guide.md).
+[model guide](../README.md).
+
+## Model Facts
+
+[Model Facts](facts.md) explains the sourced facts, such as price, license, and release day, that recommendations read.
+
+## How Link Recommends
+
+[How Models Are Picked](how-link-recommends.md) says why the picker suggests what it does and where we are unsure.
 
 ## Implement a Caller
 
@@ -29,6 +37,8 @@ the interfaces are explained in [Decisions](decisions.md).
 - [Files](files.md): The files `lnk model` keeps, and what each one holds
 - [Model Actions](api.md): An agent's model has one API, whatever serves it
 - [Model Details](details.md): A program in a sandbox asks a model's details in one shape, whatever runs the model
+- [Model Facts](facts.md): Link recommends from facts that each carry a source and a day
+- [How Models Are Picked](how-link-recommends.md): Link offers the cheapest, the best value, and the top score model that is good enough for an agent
 
 ### More
 

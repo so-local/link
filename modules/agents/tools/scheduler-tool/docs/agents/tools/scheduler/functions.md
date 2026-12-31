@@ -5,11 +5,11 @@ Every function the `scheduler-tool` module's program offers a model once an agen
 
 ## Fills and Conditions
 
-A word in braces is a fill, which the program gives when it offers its functions: text in a description, or an argument's choices. This module's fills are `{answers}` and `{teammates}`. A function with a condition is offered only while the program says it holds. This module's conditions are `team`.
+A word in braces is a fill, which the program gives when it offers its functions: text in a description, or an argument's choices. This module's fills are `{answers}`, `{teammates}`, and `{zone}`. A function with a condition is offered only while the program says it holds. This module's conditions are `team`.
 
 ## `cancel`
 
-Cancel a schedule or a subagent by its 'id', as task__list gives it, with every subagent it started and everything waiting on it. A subagent already at work isn't stopped: it finishes its turn and its answer still comes, and where its harness admitted it, cancelling it is refused.
+Cancel a schedule or a subagent by its 'id', as task__list gives it, with every subagent it started and everything waiting on it. A subagent already at work isn't stopped: it finishes its turn and its answer still comes.
 
 It is always offered. It changes state (`readOnlyHint` false), may overwrite or remove (`destructiveHint` true), and changes nothing more when called again alike (`idempotentHint` true). It stays on the machine (`openWorldHint` false). Its call's title shows `id`. It takes `id`, string, required.
 
@@ -17,7 +17,7 @@ It is always offered. It changes state (`readOnlyHint` false), may overwrite or 
 ```json
 {
   "name": "cancel",
-  "description": "Cancel a schedule or a subagent by its 'id', as task__list gives it, with every subagent it started and everything waiting on it. A subagent already at work isn't stopped: it finishes its turn and its answer still comes, and where its harness admitted it, cancelling it is refused.",
+  "description": "Cancel a schedule or a subagent by its 'id', as task__list gives it, with every subagent it started and everything waiting on it. A subagent already at work isn't stopped: it finishes its turn and its answer still comes.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -78,7 +78,7 @@ It is always offered. It changes state (`readOnlyHint` false), may overwrite or 
 
 ## `list`
 
-List what's scheduled in this conversation, and your owner's schedules from every chat of theirs, the subagents it started that haven't answered yet, and how those that ended did: the soonest 100, and how many more ('cut'). Each 'id' is what task__read and task__stop take.
+List what's scheduled in this conversation, and your owner's schedules from every chat of theirs, the subagents it started that haven't answered yet, and how those that ended did: the soonest 100, and how many more ('cut'). Each 'id' is what task__read and task__stop take. Tell the person what 'elsewhere' says.
 
 It is always offered. It only reads (`readOnlyHint` true). It stays on the machine (`openWorldHint` false). It takes no arguments.
 
@@ -86,7 +86,7 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 ```json
 {
   "name": "list",
-  "description": "List what's scheduled in this conversation, and your owner's schedules from every chat of theirs, the subagents it started that haven't answered yet, and how those that ended did: the soonest 100, and how many more ('cut'). Each 'id' is what task__read and task__stop take.",
+  "description": "List what's scheduled in this conversation, and your owner's schedules from every chat of theirs, the subagents it started that haven't answered yet, and how those that ended did: the soonest 100, and how many more ('cut'). Each 'id' is what task__read and task__stop take. Tell the person what 'elsewhere' says.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {},
@@ -101,20 +101,20 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 
 ## `message`
 
-Send a message to an existing retained child by ID. This preserves the child and its original return destination; it cannot resume a paused child or release an owner hold.
+Send a message to a subagent of this conversation's by its ID. Its answers still go where its first one did. One your owner paused gets it once they resume it.
 
-It is always offered. It changes state (`readOnlyHint` false), only adds (`destructiveHint` false), and changes more each time it's called (`idempotentHint` false). It stays on the machine (`openWorldHint` false). Its call's title shows `id`. It takes `id`, string, required: The retained child's task ID, as task__list gives it. It takes `message`, string, required: The message, whole.
+It is always offered. It changes state (`readOnlyHint` false), only adds (`destructiveHint` false), and changes more each time it's called (`idempotentHint` false). It stays on the machine (`openWorldHint` false). Its call's title shows `id`. It takes `id`, string, required: The subagent's task ID, as task__list gives it. It takes `message`, string, required: The message, whole.
 
 <!-- json: link_actions::tools::Offered -->
 ```json
 {
   "name": "message",
-  "description": "Send a message to an existing retained child by ID. This preserves the child and its original return destination; it cannot resume a paused child or release an owner hold.",
+  "description": "Send a message to a subagent of this conversation's by its ID. Its answers still go where its first one did. One your owner paused gets it once they resume it.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
       "id": {
-        "description": "The retained child's task ID, as task__list gives it.",
+        "description": "The subagent's task ID, as task__list gives it.",
         "type": "string"
       },
       "message": {
@@ -144,7 +144,7 @@ It is always offered. It changes state (`readOnlyHint` false), only adds (`destr
 
 ## `read`
 
-Read the full exact job, including a retained delegation proposal, by ID before revalidating it against the current plan.
+Read one job whole, by its ID, with its message and how it ended.
 
 It is always offered. It only reads (`readOnlyHint` true). It stays on the machine (`openWorldHint` false). Its call's title shows `id`. It takes `id`, string, required.
 
@@ -152,7 +152,7 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 ```json
 {
   "name": "read",
-  "description": "Read the full exact job, including a retained delegation proposal, by ID before revalidating it against the current plan.",
+  "description": "Read one job whole, by its ID, with its message and how it ended.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -179,26 +179,26 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 
 ## `schedule`
 
-Schedule a prompt for yourself at a future time, by a standard 5-field cron in your owner's time zone ('zone', or yours when you pass none): recurring (the default) fires on every match until deleted; recurring false fires once, at the next match, then is gone, for 'remind me at X' with the minute, hour, day of the month and month pinned. Each time it fires you get the prompt in a new conversation of its own, which sees nothing of this one, and your answer there goes to this chat, or where 'answer' says. For a check that should tell your owner only when there's news ('every morning, look at X and tell me if it changed'), set answer to nowhere and write the prompt to message your owner with agent__send only when there is some: a quiet day then sends nothing. Returns a job ID cron__delete takes.
+Schedule a prompt for yourself at a future time, by a standard 5-field cron in 'zone': recurring (the default) fires on every match until deleted; recurring false fires once, at the next match, then is gone. Each time it fires you get the prompt in a new conversation of its own, which sees nothing of this one, and your answer there goes to this chat, or where 'answer' says. Returns a job ID cron__delete takes.
 
 It is always offered. It changes state (`readOnlyHint` false), only adds (`destructiveHint` false), and changes more each time it's called (`idempotentHint` false). It stays on the machine (`openWorldHint` false). A call asks the person first unless it gives `recurring` as false. Its call's title shows `cron` and `prompt`.
 
-- `answer`, string, its choices the program's `{answers}`: Where your answer goes: here for this chat, nowhere to keep it private, cli for your owner's command line, or a connected service's name, for your owner's direct chat there. nowhere, with a prompt that messages your owner with agent__send when there's news, is a check that speaks only then
+- `answer`, string, its choices the program's `{answers}`: Where your answer goes: here for this chat, nowhere to keep it private, cli for your owner's command line, or a connected service's name, for your owner's direct chat there. With nowhere, agent__send in the prompt still reaches your owner
 - `cron`, string, required: Standard 5-field cron expression in the 'zone' you pass, M H DoM Mon DoW: *`/15` * * * * is every 15 minutes, 0 6 * * 1-5 six on weekdays, 30 14 28 2 * Feb 28 at 2:30pm
 - `prompt`, string, required: The prompt you'll get at each fire time, whole: it's all you'll see of this conversation then
-- `recurring`, boolean: true (the default): fire on every match until deleted. false: fire once, at the next match, then be gone, for a one-shot reminder with its minute, hour, day of the month and month pinned
-- `zone`, string: The time zone the cron is in, an IANA name such as Europe/Lisbon or America/New_York: your owner's, when you know it. Its clock decides when the job fires, summer time included, and next is shown in it. Left out, your time zone, the one named in your instructions
+- `recurring`, boolean: true (the default): fire on every match until deleted. false: fire once, at the next match, then be gone
+- `zone`, string: The time zone the cron is in, an IANA name such as Europe/Lisbon or America/New_York. Its clock decides when the job fires, summer time included, and next is shown in it. Left out, your time zone, {zone}
 
 <!-- json: link_actions::tools::Offered -->
 ```json
 {
   "name": "schedule",
-  "description": "Schedule a prompt for yourself at a future time, by a standard 5-field cron in your owner's time zone ('zone', or yours when you pass none): recurring (the default) fires on every match until deleted; recurring false fires once, at the next match, then is gone, for 'remind me at X' with the minute, hour, day of the month and month pinned. Each time it fires you get the prompt in a new conversation of its own, which sees nothing of this one, and your answer there goes to this chat, or where 'answer' says. For a check that should tell your owner only when there's news ('every morning, look at X and tell me if it changed'), set answer to nowhere and write the prompt to message your owner with agent__send only when there is some: a quiet day then sends nothing. Returns a job ID cron__delete takes.",
+  "description": "Schedule a prompt for yourself at a future time, by a standard 5-field cron in 'zone': recurring (the default) fires on every match until deleted; recurring false fires once, at the next match, then is gone. Each time it fires you get the prompt in a new conversation of its own, which sees nothing of this one, and your answer there goes to this chat, or where 'answer' says. Returns a job ID cron__delete takes.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
       "answer": {
-        "description": "Where your answer goes: here for this chat, nowhere to keep it private, cli for your owner's command line, or a connected service's name, for your owner's direct chat there. nowhere, with a prompt that messages your owner with agent__send when there's news, is a check that speaks only then.",
+        "description": "Where your answer goes: here for this chat, nowhere to keep it private, cli for your owner's command line, or a connected service's name, for your owner's direct chat there. With nowhere, agent__send in the prompt still reaches your owner.",
         "type": "string"
       },
       "cron": {
@@ -210,11 +210,11 @@ It is always offered. It changes state (`readOnlyHint` false), only adds (`destr
         "type": "string"
       },
       "recurring": {
-        "description": "true (the default): fire on every match until deleted. false: fire once, at the next match, then be gone, for a one-shot reminder with its minute, hour, day of the month and month pinned.",
+        "description": "true (the default): fire on every match until deleted. false: fire once, at the next match, then be gone.",
         "type": "boolean"
       },
       "zone": {
-        "description": "The time zone the cron is in, an IANA name such as Europe/Lisbon or America/New_York: your owner's, when you know it. Its clock decides when the job fires, summer time included, and next is shown in it. Left out, your time zone, the one named in your instructions.",
+        "description": "The time zone the cron is in, an IANA name such as Europe/Lisbon or America/New_York. Its clock decides when the job fires, summer time included, and next is shown in it. Left out, your time zone, {zone}.",
         "type": "string"
       }
     },
@@ -241,7 +241,7 @@ It is always offered. It changes state (`readOnlyHint` false), only adds (`destr
 
 ## `schedules`
 
-List this conversation's schedules alone, and your owner's from every chat of theirs, the soonest 100, and how many more ('cut'): no subagent and no message to a teammate. Each 'id' is what cron__delete takes.
+List this conversation's schedules alone, and your owner's from every chat of theirs, the soonest 100, and how many more ('cut'): no subagent and no message to a teammate. Each 'id' is what cron__delete takes. Tell the person what 'elsewhere' says.
 
 It is always offered. It only reads (`readOnlyHint` true). It stays on the machine (`openWorldHint` false). It takes no arguments.
 
@@ -249,7 +249,7 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 ```json
 {
   "name": "schedules",
-  "description": "List this conversation's schedules alone, and your owner's from every chat of theirs, the soonest 100, and how many more ('cut'): no subagent and no message to a teammate. Each 'id' is what cron__delete takes.",
+  "description": "List this conversation's schedules alone, and your owner's from every chat of theirs, the soonest 100, and how many more ('cut'): no subagent and no message to a teammate. Each 'id' is what cron__delete takes. Tell the person what 'elsewhere' says.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {},
@@ -264,7 +264,7 @@ It is always offered. It only reads (`readOnlyHint` true). It stays on the machi
 
 ## `send`
 
-Send a message to a teammate now, or to every one of a team ('to' the team's name). It lands in your conversation with them, and the call waits for each answer and gives it to you, so answer with it in this turn, never by promising to pass it on later. An answer later than the call waits comes back here as a message from them. A teammate's message to you is answered by your reply in that turn, which goes back to them by itself: never send them your answer.
+Send a message to a teammate now, or to every one of a team ('to' the team's name). It lands in your conversation with them, and the call waits for each answer and gives it to you. An answer later than the call waits comes back here as a message from them, never from your owner. A teammate's message to you is answered by your reply in that turn, which goes back to them by itself: a send back to them is refused.
 
 It is offered only while the program says `team`. It changes state (`readOnlyHint` false), only adds (`destructiveHint` false), and changes more each time it's called (`idempotentHint` false). It stays on the machine (`openWorldHint` false). Its call's title shows `to`. It takes `message`, string, required: The message, whole: they see nothing else of this conversation. It takes `to`, string, its choices the program's `{teammates}`, required: A teammate's name, or your team's for all of them.
 
@@ -272,7 +272,7 @@ It is offered only while the program says `team`. It changes state (`readOnlyHin
 ```json
 {
   "name": "send",
-  "description": "Send a message to a teammate now, or to every one of a team ('to' the team's name). It lands in your conversation with them, and the call waits for each answer and gives it to you, so answer with it in this turn, never by promising to pass it on later. An answer later than the call waits comes back here as a message from them. A teammate's message to you is answered by your reply in that turn, which goes back to them by itself: never send them your answer.",
+  "description": "Send a message to a teammate now, or to every one of a team ('to' the team's name). It lands in your conversation with them, and the call waits for each answer and gives it to you. An answer later than the call waits comes back here as a message from them, never from your owner. A teammate's message to you is answered by your reply in that turn, which goes back to them by itself: a send back to them is refused.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {
@@ -307,7 +307,7 @@ It is offered only while the program says `team`. It changes state (`readOnlyHin
 
 ## `task`
 
-Launch a subagent: a new conversation of yours, now, with this prompt. Its answer comes back here as a message from it, so you can launch several at once, say you've launched them, and answer from their results when they arrive.
+Launch a subagent: a new conversation of yours, now, with this prompt. It runs beside you: its answer comes back here later as a message from it, never from your owner.
 
 It is always offered. It changes state (`readOnlyHint` false), only adds (`destructiveHint` false), and changes more each time it's called (`idempotentHint` false). It stays on the machine (`openWorldHint` false). Its call's title shows `description` and `prompt`.
 
@@ -321,7 +321,7 @@ It is always offered. It changes state (`readOnlyHint` false), only adds (`destr
 ```json
 {
   "name": "task",
-  "description": "Launch a subagent: a new conversation of yours, now, with this prompt. Its answer comes back here as a message from it, so you can launch several at once, say you've launched them, and answer from their results when they arrive.",
+  "description": "Launch a subagent: a new conversation of yours, now, with this prompt. It runs beside you: its answer comes back here later as a message from it, never from your owner.",
   "inputSchema": {
     "additionalProperties": false,
     "properties": {

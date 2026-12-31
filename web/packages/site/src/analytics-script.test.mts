@@ -23,7 +23,7 @@ test("a production hostname loads its Plausible script without blocking and star
 });
 
 test("any other hostname loads nothing and starts nothing", () => {
-  for (const host of ["local-link-scratch-cloud.vercel.app", "localhost", "docs.local.link", "evil.local.link.example"]) {
+  for (const host of ["local-link-scratch-app.vercel.app", "localhost", "docs.local.link", "evil.local.link.example"]) {
     assert.deepEqual(runOn(host), { added: [], started: false });
   }
 });

@@ -1,0 +1,46 @@
+# Where it keeps instructions and skills of its own.
+instructions = [
+    "~/.openclaw/skills",
+    "~/.openclaw/workspace/AGENTS.md",
+    "~/.openclaw/workspace/IDENTITY.md",
+    "~/.openclaw/workspace/SOUL.md",
+    "~/.openclaw/workspace/USER.md",
+    "~/.openclaw/workspace/skills",
+    "~/.openclaw/workspace/TOOLS.md",
+    "~/.openclaw/workspace/HEARTBEAT.md",
+    "~/.openclaw/workspace/BOOTSTRAP.md",
+    "~/.openclaw/workspace/.agents/skills",
+    "~/.agents/skills",
+]
+
+# What stays in OpenClaw's home as its agent leaves Link's sandbox; all else
+# there goes aside, its settings too, which Link writes again. Its shared
+# database (`state/`) isn't here: beside logins it keeps the commands and
+# plugins it runs with no question, and jobs. Its agent's own holds the
+# conversations, in a folder by the agent's id, whatever it is.
+data = [
+    "~/.openclaw/link-threads.json",
+    "~/.openclaw/agents/*/sessions",
+    "~/.openclaw/agents/*/agent/openclaw-agent.sqlite",
+    "~/.openclaw/agents/*/agent/openclaw-agent.sqlite-shm",
+    "~/.openclaw/agents/*/agent/openclaw-agent.sqlite-wal",
+    "~/.openclaw/skills",
+    # Where the agent works: its instructions, its notes and what it made.
+    "~/.openclaw/workspace",
+    "~/.openclaw/memory",
+    "~/.openclaw/wiki",
+    "~/.openclaw/media",
+    "~/.openclaw/transcripts",
+]
+# OpenClaw loads hooks and extensions from its workspace, and runs Git there.
+# Any other hidden file there sets up the program that reads it.
+apart = [
+    "~/.openclaw/workspace/.*",
+    "~/.openclaw/workspace/hooks",
+]
+
+# It reads this into its environment as it starts there, all but the names
+# on a list of its own.
+[[files]]
+what = "Variables OpenClaw reads into its environment"
+paths = ["./.env"]

@@ -2,140 +2,122 @@
 
 > Chat Here, Keep the Conversation
 
-Talk to your running agent in a terminal, send a message from a script, or text your agent from your phone. If your agent is stopped, start it first with `lnk agent start`.
+**Talk to your running agent in a terminal, send a message from a script, or text your agent from your phone.** If your agent is stopped, start it first with `lnk agent start`.
 
 ```sh
 lnk agent chat
 ```
 
-## Talk to It Here
+## Talk in Your Terminal
 
-Talk to your agent in this terminal, or from a script, with no account
-or bot. `lnk agent chat send` reads its message on its input, so a
-script pipes one in and reads the answer as JSON with `--json`.
+`lnk agent chat` opens a new chat in your terminal, with no account or bot.
+Ctrl-C stops the answer being written, and Ctrl-D or `/quit` leaves. Your
+model's provider bills each answer, unless the model runs on your computer.
+`-m` sends a first message and keeps the chat open. With several agents, add
+`--agent <name>`.
 
 ```sh
+lnk agent chat
 lnk agent chat -m "What can you do?"
-lnk agent chat start --chat work
-lnk agent chat show link:main
-lnk agent chat send --json
+lnk agent chat --title "Trip planning"
 ```
 
-### Chat on Local Link's Own Connection
+## Send One Message from a Script
 
-`lnk agent chat` talks to your agent on Local Link's own connection, `link`,
-with no account or bot. Only you, as the agent's user on its machine, reach
-your agent there. In a terminal, each answer shows formatted, a block at a
-time: headings and strong text in bold, lists, quotes, code, and tables lined
-up. While a block is written, its last line shows faint below the rest.
-Piped to another program, the answer is the agent's Markdown as written.
-Ctrl-C stops waiting for the answer, and Ctrl-D or `/quit` leaves.
-
-#### Edit the Line
-
-At the prompt, the arrow keys move along the line and recall earlier
-messages, and Ctrl-C at an empty prompt leaves too. What you typed is kept
-for the next chat with the same agent, in `chat.history` in its logs
-folder (`~/.lnk/data/agents/<agent>/logs/`), which no sandbox is given.
-
-#### Tool Calls
-
-Each tool call shows above the answer as the agent makes it, faint, as its
-specification's `[connections] activity` says, and Link's base
-specification shows them. `[connection.link] activity` sets it for this
-terminal alone, and `/verbose on` or `off` changes one conversation.
-
-```text
-> what is the git status?
-› run: git status
-The working tree is clean.
-```
-
-#### When the Model Doesn't Answer
-
-The chat says why the model didn't answer, with what to do, and the
-agent's log keeps what the model's provider or runtime said
-(`lnk agent log show`):
-
-| The provider answered | The chat says |
-|---|---|
-| 429 | over your rate limit: wait a minute |
-| 503, or Anthropic's 529 | busy: try again shortly |
-| any other 5xx | failing: its status page says when it's back |
-| a refusal naming credit | no credit left: add credit with the provider |
-
-A fallback model (`--model.fallback_model`) answers instead when the
-model is over its rate limit, busy or failing.
-
-### Threads and Scripts
-
-`lnk agent chat` is short for `lnk agent chat start`, which takes
-`--chat`. Each opens a fresh conversation, prints the conversation's
-`link:<name>` ID, and keeps follow-ups together until you leave. The
-conversation's folder is `agent/chats/link-<name>/`. Use `--chat <name>` to
-select a particular conversation, including one from an earlier session. The
-agent refuses a name it has no conversation by, and names it. The refusal
-comes where the harness lists its conversations (`lnk agent chat list`), as
-Link Harness does. `lnk agent chat show <name> --status` is refused the same
-way.
-
-#### Name a Chat as the List Prints It
-
-`--chat` takes a conversation by its name, or as `lnk agent chat list`
-prints it, `link:<name>`.
-
-#### Open a Chat with a Message
-
-`lnk agent chat -m "What can you do?"` opens the same live chat with
-that message already sent. The message shows after the first prompt as though
-you typed it, and the chat keeps going after the answer. The command suits
-a line you copy from a guide. The message is an argument, so other processes
-here can read it, as they can read `lnk agent chat send --message`'s.
-
-#### Send One Message from a Script
-
-`lnk agent chat send` is for a program, such as a script or another
-agent, that sends one message and reads one answer with no conversation
-after it. The command takes the message after it, as in `lnk agent chat
-send "Plan this week"`, or `--message`, or piped stdin, and prints the
+`lnk agent chat send` sends one message, prints the answer and exits. Give
+the message after the command, with `--message`, or piped in. Each send makes
+a new chat unless `--chat` names one, and `--json` gives the chat's ID in
+`chat`. It exits nonzero for empty input, a stopped or failing agent, or no
 answer.
-It exits nonzero for empty input, a stopped or failing agent, or no answer.
-Empty input shows how to give a message. The default thread is `link:main`.
-`--chat <name>` selects another conversation, and a new name starts one.
 
-#### Chat in Discord and Slack Threads
+```sh
+lnk agent chat send "Plan this week"
+lnk agent chat send --json --chat "Trip planning" "Add a day in Rome"
+```
 
-Each Discord or Slack thread has its own conversation. Replies in a
-thread share context, and another thread starts separately. Saved memory
-notes belong to the agent and are available across these conversations.
+## Chats and Messages
 
-### Read an Answer Nobody Waited For
+Each chat is one conversation, with an ID, `chat:<id>`, that never changes,
+and a title if you give it one. The list shows the latest first, by title or
+opening words. `--chat` continues a chat by its ID or title. A title two chats
+share is refused, so use the ID. `create` makes a chat ahead of time, for a
+script to send to.
 
-Some answers arrive when nobody waits. A reminder the agent set in a thread, a
-background command's end, and an answer you stopped waiting for all count.
-The answer comes at your next chat on that thread, under "While you were
-away:" before the answer to your message. If a chat is open, it comes as it
-is written. A script reads the two apart with `--json`, whose `held` holds the
-first and `answer` the second, in the `answered` event that ends the
-answer's stream.
+```sh
+lnk agent chat create --title "Trip planning"
+lnk agent chat list
+lnk agent chat --chat "Trip planning"
+lnk agent chat set name "Rome trip" --chat "Trip planning"
+```
 
-### Chat with an Agent Elsewhere
+## Manage History
 
-An agent on a box answers from there. So does an agent on [a cloud account
-that hosts agents](../move/README.md#move-your-agent-to-a-cloud-that-hosts-agents) through the account's adapter.
+`show` prints a chat, and `export` writes a readable copy. Sending `/new` in
+a chat starts a fresh conversation there, keeping the earlier history but no
+longer sending it to the model. `compact` summarizes older turns. To delete a
+chat on Link Harness, open the chat and send `/work delete conversation`,
+which erases the conversation and ends its schedules.
 
-### Check Which Harnesses Answer
+```sh
+lnk agent chat show "Trip planning"
+lnk agent chat export --chat "Trip planning"
+lnk agent chat compact --chat "Trip planning"
+```
 
-Terminal chat needs a harness that answers an endpoint, as Link Harness,
-DeepSeek Harness, OpenClaw, and Hermes Agent do, the last two through Local
-Link's bridge. Local Link refuses a harness that speaks only its own
-connections, and says so. Talk to that harness on a connection instead.
+## Control a Running Turn
+
+On Link Harness, a message you send while the agent answers joins that answer.
+`--queue` gives the message a turn of its own instead, and `--aside` asks a side
+question that stays out of the history. `--steer` joins the answer even if you
+changed that default.
+`stop` ends the answer from another terminal, and ends the chat's goal. A
+control the harness doesn't offer doesn't work.
+
+```sh
+lnk agent chat send --chat "Trip planning" --queue --message "Then book it"
+lnk agent chat send --chat "Trip planning" --steer --message "Skip Milan"
+lnk agent chat send --chat "Trip planning" --aside --message "What's left?"
+lnk agent chat stop --chat "Trip planning"
+```
+
+## Commands Inside a Chat
+
+Type a slash command as a message, on this terminal or any connected app. The
+harness decides which exist. On Link Harness, `/help` lists those turned on,
+and [Commands](../../../../harnesses/link/docs/agents/harnesses/link/commands/README.md) explains each.
+The ones you'll use most are `/new` for a fresh conversation, `/stop` to end an
+answer, `/status` for the model and tokens used, and `/quit` to leave.
+
+## Goals and Visibility
+
+A goal keeps your agent taking turns until the condition holds, and each turn
+costs like any other. `show --status` shows the chat's model and context, and
+`set verbose off` hides tool calls.
+
+```sh
+lnk agent chat set goal "the tests pass" --chat "Trip planning"
+lnk agent chat get goal --chat "Trip planning"
+lnk agent chat set goal --clear --chat "Trip planning"
+lnk agent chat show "Trip planning" --status
+lnk agent chat set verbose off --chat "Trip planning"
+```
+
+## Fork a Conversation
+
+A fork is a new chat that copies an old one up to a message you choose, so you
+can take it another way. The old chat stays as it was. `show` gives each
+message's ID. [Link Harness Conversations](../../../../harnesses/link/docs/agents/harnesses/link/conversations.md)
+explains what a fork copies.
+
+```sh
+lnk agent chat show "Trip planning"
+lnk agent chat fork <chat> --before <message>
+```
 
 ## Text Your Agent From Your Phone
 
 Connect a messaging app, and you can text your agent from anywhere.
-[Connect Messaging Apps](../connections/connect/README.md) shows how to create
-a bot, supply its token, and pair the bot with your agent.
+[Connections](../../../../connections/docs/agents/connections/README.md) helps you pick one and set it up.
 
 ```sh
 lnk agent connect telegram
@@ -146,100 +128,24 @@ lnk agent connect signal
 
 ## Talk Somewhere Else
 
-Ask your agent to message you elsewhere, in your own words. Say "Send me a
-message on Slack" in this terminal, or "Send me a message on the CLI"
-on Slack. The agent sends to your own direct chat on a connected service, or
-to `cli`, your terminal on this computer. Connect the service first, with
-`lnk agent connect slack`.
-
-### Send a Message to the Terminal
-
-A message to `cli` shows in an open `lnk agent chat`, or waits for the
-next one under "While you were away:", which shows only what you haven't
-seen: a message the agent sent to `cli` in the turn a chat printed never
-shows there again. An
-agent's replies to its teammates never show there, since they went to
-those teammates. The agent
-knows the message is waiting and can tell you so. Local Link refuses a message for a service that isn't
-connected, and tells the agent which places it can reach.
-
-### Send a Message from a Script
-
-A script sends the same way, as the agent. `--to owner` sends to you,
-and `--to teammate:<name>` sends to a teammate. `--connection` names where the
-message goes, and the message comes from your terminal's `link:main`
-conversation.
-
-```sh
-lnk agent chat send --message "The build finished" --to owner --connection slack
-```
-
-### Keep Conversations Separate
-
-Each place keeps its own conversation. When you answer on Slack, the
-Slack conversation doesn't yet know what you said in the terminal, so
-say what you're answering. Every conversation shares the saved memory notes.
-
-## Read Its Conversations
-
-Read a chat, or move the old ones to the way your agent's specification keeps them
-now. Only Link Harness prints and moves its conversations. On another
-harness, these commands are refused and name `lnk agent harness set link`.
-
-```sh
-lnk agent chat show telegram:123456789
-lnk agent chat show link:main
-lnk agent chat export --format sqlite
-```
-
-### Where Link Harness Keeps a Chat
-
-Link Harness keeps each chat in its files, as a log you can `cat`, as a
-smaller file, or in a database. The specification's `[storage] conversations` [says
-which](../../../../harnesses/link/docs/agents/harnesses/link/conversations.md#keep-them-smaller-or-in-a-database), for a new chat.
-
-### Show a Chat
-
-`lnk agent chat show` prints a chat however the chat is kept. A bare
-name is a Link chat's, as `lnk agent chat send --chat` takes it, so `lnk
-agent chat show g3` prints `link:g3`. With no chat named, it prints `link:main`, the chat `lnk agent chat send` talks in,
-or the one chat the agent has when it has none with you, such as a team's. An agent with
-several chats and none with you is told to name one.
-
-### Move Old Chats to Another Way
-
-`lnk agent chat
-export --format <way>`, with the agent stopped, rewrites the old ones in
-that way. Set the specification's `[storage] conversations` to the same way, so
-new ones start that way too.
-
-## Control a Conversation
-
-Owner controls use `--chat <name>` to select a conversation, and Local Link forwards them to the harness. The harness's advertised commands determine which controls it supports. [Link Harness Commands](../../../../harnesses/link/docs/agents/harnesses/link/commands/README.md) explains what Link Harness supports.
-
-### Manage History
-
-`lnk agent chat start` opens a fresh conversation, `lnk agent chat start --chat <name>` returns to an earlier one, and `lnk agent chat set name <name>` names the current one. `lnk agent chat export` writes a readable copy, while `lnk agent chat compact` requests a summary of older turns. These controls keep the harness's distinction between saved history and the context sent to the model.
-
-### Control a Running Turn
-
-`lnk agent chat send --aside --message <question>` asks a side question without adding it to history. `lnk agent chat send --queue` gives a message its own later turn. `lnk agent chat send --steer` joins a running turn where the harness supports it. In a live chat, Ctrl-C stops the current answer. From another terminal or a script, `lnk agent chat stop --chat <name>` stops that chat's answer. A control the harness does not offer cannot work through this route.
-
-### Goals and Visibility
-
-`lnk agent chat set goal "the tests pass"` gives the conversation a goal to work toward until the goal holds. `lnk agent chat get goal` says the goal, and `lnk agent chat set goal --clear` removes it. `lnk agent chat show <chat> --status` inspects the conversation's current model and context, and `lnk agent chat set verbose on` or `off` changes whether the conversation shows tool activity.
-
-### Fork a Conversation
-
-`lnk agent chat fork` creates a fresh thread from the history before the owner message that `--before` selects, and says the new thread's name. `lnk agent chat list` shows saved threads as a table, and as the harness's JSON document only with `--json`. A fork keeps some restrictions of its source, and sequence numbers order the history. [Link Harness Conversations](../../../../harnesses/link/docs/agents/harnesses/link/conversations.md) explains both.
-
-## Understand Conversation Details
-
-Terminal routing, busy turns, and retained answers each follow a [decision](decisions.md). Messages from other agents [keep their source and authority](security.md).
+Ask your agent to message you elsewhere, in your own words, such as "Send me
+a message on Slack". Connect that service first. Each place keeps its own
+conversation, so say what you're answering when you reply there.
+[How Chats Work](how-it-works.md) covers what a terminal chat shows,
+questions asked during a script, answers that arrive late, and where chats
+are kept. [Security](security.md) says who can read them, and
+[Decisions](decisions.md) says why chats work this way. The [command
+reference](../../more/reference/modules/agents/agent.md#lnk-agent-chat-start) lists every chat command and flag.
 
 <!-- docs-tree:start -->
 
 ## Docs
+
+### Pages
+
+- [How Chats Work](how-it-works.md): A chat keeps going through restarts, long steps and answers nobody waited for
+
+### More
 
 - [Decisions](decisions.md): Why conversation routing, turn handling and terminal chat work this way
 - [Security](security.md): How messages from other agents retain their source and authority when delivered to your agent

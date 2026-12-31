@@ -11,8 +11,7 @@ Signal.
 
 ### Pages
 
-- [Signal](docs/agents/connections/signal/README.md): Text your agent on Signal
-  - [Signal Guide](docs/agents/connections/signal/guide.md): Link a dedicated Signal number to your agent, then send messages from your own number
+- [Signal](docs/agents/connections/signal/README.md): Text your agent on Signal through a number of its own, linked from a phone
   - [Native Program](docs/agents/connections/signal/more/native-program.md): The Signal adapter installs and links `signal-cli` for the harness and its bridge
 
 ### More

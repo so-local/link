@@ -18,10 +18,10 @@ use std::process::Stdio;
 use anyhow::{Context, anyhow, bail, ensure};
 use link_cloud_contract::{Account, Reply};
 use link_format::{
-    Exit, Foreign, Note, Out, Progress, Question, Report, WithinExt, cmd, phrase, prose, sentence,
+    Command, Exit, Foreign, Note, Out, Progress, Question, Report, WithinExt, phrase, prose,
+    sentence,
 };
 use link_gcp::flags::GcpConnectArgs as Connect;
-use link_secretive::Duplicate;
 use link_secretive::Secret;
 
 use crate::metadata::{self, Metadata, Reading};
@@ -33,6 +33,10 @@ pub const CREDENTIALS: &str = "GOOGLE_APPLICATION_CREDENTIALS";
 /// gcloud's variable for acting as the saved credential file instead of
 /// its independently configured login, for service and personal accounts.
 pub(crate) const OVERRIDE: &str = "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE";
+
+/// The folder in the credentials' own that gcloud signs in to buckets in,
+/// gone once it has.
+const SIGN_IN: &str = "sign-in";
 
 /// Who an account acts as, and where its credentials are.
 enum Who {
@@ -99,7 +103,7 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
     // with no one at a terminal, no sign-in starts. A named key may need
     // none, which `your_login` sees once it knows who gcloud is.
     if options.credential_file.is_none() && !options.machine && named.is_none() && !out.can_ask() {
-        return Err(no_terminal());
+        return Err(no_terminal(out));
     }
     let gcloud = match crate::cli::find("gcloud") {
         Some(gcloud) => Some(gcloud),
@@ -121,13 +125,13 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
                 "An account is a credential file or this machine's service account, never both."
             ))
             .next(
-                cmd!("lnk cloud connect gcp --machine"),
+                out.typed().without(&[("--credential-file", true)]),
                 "act as this machine",
             )
             .exit(Exit::Usage));
         }
         (Some(file), false) => given_credential_file(file)?,
-        (None, true) => this_machine(&metadata::Server::new()?, &options)?,
+        (None, true) => this_machine(out, &metadata::Server::new()?, &options)?,
         (None, false) => your_login(out, gcloud.as_deref(), &get, named.as_deref())?,
     };
     let found = match &who {
@@ -140,7 +144,7 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
     };
     if project.is_empty() {
         return Err(Report::error(sentence!("A project is needed."))
-            .next(cmd!("lnk cloud connect gcp --project <id>"), "name its ID")
+            .next(in_project(out), "name its ID")
             .exit(Exit::Usage));
     }
     let found = match &who {
@@ -157,9 +161,11 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
         ("CLOUDSDK_CORE_PROJECT".to_string(), project.clone()),
         ("CLOUDSDK_COMPUTE_ZONE".to_string(), zone.clone()),
     ]);
+    // Checked before it replaces what the name had.
+    let mut staged = None;
     let (identity, login) = match &who {
         Who::Service { email, key, .. } => {
-            saved(&mut env, save(&name, key)?);
+            staged = Some(Staged::new(&name, key)?);
             (
                 format!("Google Cloud as {email}"),
                 format!("the service account {email} (its key)"),
@@ -169,7 +175,7 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
             account: Some(email),
             credentials,
         } => {
-            saved(&mut env, save(&name, credentials)?);
+            staged = Some(Staged::new(&name, credentials)?);
             env.insert("CLOUDSDK_CORE_ACCOUNT".into(), email.clone());
             (
                 format!("Google Cloud as {email}"),
@@ -180,15 +186,13 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
             account: None,
             credentials,
         } => {
-            saved(&mut env, save(&name, credentials)?);
+            staged = Some(Staged::new(&name, credentials)?);
             (
                 "Google Cloud (a login's credential file)".to_string(),
                 "the credential file you gave".to_string(),
             )
         }
         Who::Machine { email, .. } => {
-            // A file this name kept before, as another kind, goes.
-            remove_kept(&credentials_dir()?.join(format!("{name}.json")))?;
             let settings = metadata::settings();
             env.insert(settings.host_variable.clone(), settings.host.clone());
             env.insert("CLOUDSDK_CORE_ACCOUNT".into(), email.clone());
@@ -198,32 +202,39 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
             )
         }
     };
-    // Held as secrets from here: the credentials' path among them.
-    let env: BTreeMap<String, Secret> = env.into_iter().map(|(k, v)| (k, v.into())).collect();
+    let checked = {
+        let mut env = env.clone();
+        if let Some(staged) = &staged {
+            saved(&mut env, &staged.file);
+        }
+        env.into_iter().map(|(k, v)| (k, v.into())).collect()
+    };
     match &gcloud {
         Some(_) => {
-            let cli = crate::cli::Cli::new("gcloud", env.duplicate())?;
+            let cli = crate::cli::Cli::new("gcloud", checked)?;
             if let Err(err) = cli.run(&["projects", "describe", &project, "--format", "json"]) {
                 return Err(Report::error(sentence!(
                     "Google Cloud refused the project {} for this account.",
                     Foreign::new(&project)
                 ))
-                .why(prose!(
-                    "It may not exist, or this account can't use it: {}",
-                    Foreign::new(&format!("{err:#}"))
-                ))
-                .next(
-                    cmd!("lnk cloud connect gcp --project <id>"),
-                    "connect with another project",
-                )
+                .why(link_format::Prose::from(link_format::Sentence::adopt(
+                    &format!("It may not exist, or this account can't use it: {err:#}"),
+                )))
+                .next(in_project(out), "connect with another project")
                 .exit(Exit::Usage));
             }
         }
         None => out.block(Note(sentence!(
             "Boxes need gcloud, which isn't installed: lnk box create installs it, or \
              https://cloud.google.com/sdk/docs/install (or brew install --cask \
-             google-cloud-sdk). Buckets don't."
+             google-cloud-sdk). Buckets don't. Without it, whether Google Cloud takes this \
+             account and its project wasn't checked."
         ))),
+    }
+    // Accepted: it's the account's from here. The file the name had stays
+    // until `lnk cloud` has saved the account, and goes by `disconnect`.
+    if let Some(staged) = staged {
+        saved(&mut env, &staged.accept()?);
     }
     Ok(Account {
         name,
@@ -234,29 +245,37 @@ pub fn connect(out: &mut Out, options: Connect) -> Result<Account, Report> {
         region: None,
         profile: None,
         project: Some(project),
-        settings: env
-            .into_iter()
-            .map(|(name, value)| (name, value.into_exposed()))
-            .collect(),
+        settings: env,
         env: BTreeMap::new(),
         machine: None,
     })
 }
 
+/// What was typed, by a service account's key instead.
+fn by_key(out: &Out) -> Command {
+    let typed = out
+        .typed()
+        .without(&[("--credential-file", true), ("--machine", false)]);
+    typed.and("--credential-file key.json")
+}
+
+/// What was typed, in another project.
+fn in_project(out: &Out) -> Command {
+    let typed = out.typed().without(&[("--project", true)]);
+    typed.and("--project <id>")
+}
+
 /// A login connected with no terminal: refused before anything starts,
 /// naming the ways that need no sign-in.
-fn no_terminal() -> Report {
+fn no_terminal(out: &Out) -> Report {
     Report::error(sentence!("Signing in to Google Cloud needs a terminal."))
         .why(prose!(
             "Gcloud's sign-in opens a page to approve it and reads its code back from your \
              terminal, and there's none here. A service account's key needs no sign-in."
         ))
+        .next(by_key(out), "connect a service account by its key")
         .next(
-            cmd!("lnk cloud connect gcp --credential-file key.json"),
-            "connect a service account by its key",
-        )
-        .next(
-            cmd!("lnk cloud connect gcp --machine"),
+            out.typed().and("--machine"),
             "act as this Compute Engine machine's own service account",
         )
         .exit(Exit::Usage)
@@ -327,7 +346,6 @@ fn projects(gcloud: &Path) -> Vec<String> {
             "--sort-by=projectId",
         ])
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .output();
     match output {
         Ok(output) if output.status.success() => String::from_utf8_lossy(&output.stdout)
@@ -336,13 +354,23 @@ fn projects(gcloud: &Path) -> Vec<String> {
             .filter(|line| !line.is_empty())
             .map(str::to_string)
             .collect(),
-        _ => Vec::new(),
+        Ok(output) => {
+            link_format::aside_failed(
+                "list your Google Cloud projects",
+                &String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            );
+            Vec::new()
+        }
+        Err(err) => {
+            link_format::aside_failed("list your Google Cloud projects", &err);
+            Vec::new()
+        }
     }
 }
 
 /// The settings naming a saved credential file, for Google's libraries
 /// and for gcloud.
-fn saved(env: &mut BTreeMap<String, String>, file: PathBuf) {
+fn saved(env: &mut BTreeMap<String, String>, file: &Path) {
     let path = file.display().to_string();
     env.insert(CREDENTIALS.to_string(), path.clone());
     env.insert(OVERRIDE.to_string(), path);
@@ -350,7 +378,7 @@ fn saved(env: &mut BTreeMap<String, String>, file: PathBuf) {
 
 /// This machine's attached service account, and its project and zone
 /// where the flags don't name them, as its metadata server says.
-fn this_machine(metadata: &dyn Metadata, options: &Connect) -> Result<Who, Report> {
+fn this_machine(out: &Out, metadata: &dyn Metadata, options: &Connect) -> Result<Who, Report> {
     let read = |path: &str| -> Result<Option<String>, Report> {
         match metadata.read(path)? {
             Reading::Found(value) if !value.is_empty() => Ok(Some(value)),
@@ -362,10 +390,7 @@ fn this_machine(metadata: &dyn Metadata, options: &Connect) -> Result<Who, Repor
                 "Only a Compute Engine machine has its own service account. \
                  Elsewhere, connect with a service account's key or your gcloud login."
             ))
-            .next(
-                cmd!("lnk cloud connect gcp --credential-file key.json"),
-                "act as a service account",
-            )
+            .next(by_key(out), "act as a service account")
             .exit(Exit::Usage)),
         }
     };
@@ -449,14 +474,15 @@ fn your_login(
     let Some(gcloud) = gcloud else {
         return Err(link_format::refused(anyhow!(
             "signing in to Google Cloud needs gcloud (https://cloud.google.com/sdk/docs/install), \
-             or a service account's key: lnk cloud connect gcp --credential-file key.json"
+             or a service account's key: {}",
+            by_key(out).text()
         ))
         .into());
     };
     let mut signed_in = get("account");
     if signed_in.is_none() {
         if !out.can_ask() {
-            return Err(no_terminal());
+            return Err(no_terminal(out));
         }
         out.block(Note(sentence!("Sign in to Google Cloud with gcloud.")));
         gcloud_shown(out, gcloud, &["auth", "login"], None)?;
@@ -464,7 +490,7 @@ fn your_login(
     }
     let who = signed_in.within("gcloud has no account signed in")?;
     if who.ends_with(".gserviceaccount.com") {
-        let key = service_key(&who, named)?;
+        let key = service_key(&who, named, &by_key(out))?;
         if let Some(path) = named {
             out.block(Note(sentence!(
                 "Connecting as the service account {}, which gcloud is signed in as, by its \
@@ -476,7 +502,7 @@ fn your_login(
         return Ok(key);
     }
     if !out.can_ask() {
-        return Err(no_terminal());
+        return Err(no_terminal(out));
     }
     out.block(Progress::new(phrase!(
         "Signing in {} once more, for your buckets (application default credentials)",
@@ -485,8 +511,8 @@ fn your_login(
     // In a gcloud folder of Link's own, so your own application default
     // credentials stay as they are; what it saves is kept as the
     // account's file, and the folder goes.
-    let own = credentials_dir()?.join("sign-in");
-    let _ = std::fs::remove_dir_all(&own);
+    let own = credentials_dir()?.join(SIGN_IN);
+    link_format::aside_unless_missing(&own, std::fs::remove_dir_all(&own));
     link_files::create_private_dir(&own).map_err(anyhow::Error::from)?;
     let signed = gcloud_shown(
         out,
@@ -496,8 +522,10 @@ fn your_login(
     )
     .map_err(|err| {
         link_format::refused(anyhow!(
-            "the sign-in for buckets didn't finish: in a terminal, lnk cloud connect gcp; or \
-             a service account's key: lnk cloud connect gcp --credential-file key.json: {err:#}"
+            "the sign-in for buckets didn't finish: in a terminal, {}; or a service account's \
+             key: {}: {err:#}",
+            out.typed().text(),
+            by_key(out).text()
         ))
     })
     .and_then(|()| {
@@ -505,7 +533,7 @@ fn your_login(
         std::fs::read_to_string(&adc)
             .within(format!("reading what gcloud saved ({})", adc.display()))
     });
-    let _ = std::fs::remove_dir_all(&own);
+    link_format::aside_unless_missing(&own, std::fs::remove_dir_all(&own));
     let text = signed?;
     Ok(Who::Person {
         account: Some(who),
@@ -517,17 +545,18 @@ fn your_login(
 /// `named` (`GOOGLE_APPLICATION_CREDENTIALS`), since gcloud doesn't hand
 /// a service account's key out itself. Refused when no key is named, or
 /// the one named isn't `who`'s.
-fn service_key(who: &str, named: Option<&Path>) -> anyhow::Result<Who> {
+fn service_key(who: &str, named: Option<&Path>, by_key: &Command) -> anyhow::Result<Who> {
     const WHY: &str =
         "Link acts as a service account through its key, which gcloud doesn't hand out";
     let who = link_format::clean(who);
+    let theirs = by_key.text();
     let Some(path) = named else {
         return Err(link_format::refused(anyhow!(
             "gcloud is signed in as the service account {who}: {WHY}: \
-             lnk cloud connect gcp --credential-file key.json"
+             {theirs}"
         )));
     };
-    let given = format!("lnk cloud connect gcp --credential-file \"${CREDENTIALS}\"");
+    let given = theirs.replace("key.json", &format!("\"${CREDENTIALS}\""));
     let shown = link_format::clean(&path.display().to_string());
     match credential_file(path) {
         Ok(Who::Service { email, .. }) if email != who => {
@@ -535,19 +564,19 @@ fn service_key(who: &str, named: Option<&Path>) -> anyhow::Result<Who> {
             Err(link_format::refused(anyhow!(
                 "gcloud is signed in as the service account {who}, and {CREDENTIALS} names the \
                  key of another, {other}: {WHY}: {given} connects as {other}, or \
-                 lnk cloud connect gcp --credential-file key.json with {who}'s key"
+                 {theirs} with {who}'s key"
             )))
         }
         Ok(key @ Who::Service { .. }) => Ok(key),
         Ok(_) => Err(link_format::refused(anyhow!(
             "gcloud is signed in as the service account {who}, and {CREDENTIALS} names {shown}, \
              a login's credentials, not its key: {WHY}: {given} connects as that login, or \
-             lnk cloud connect gcp --credential-file key.json with {who}'s key"
+             {theirs} with {who}'s key"
         ))),
         Err(err) => Err(link_format::refused(anyhow!(
             "gcloud is signed in as the service account {who}, and {CREDENTIALS} names {shown}, \
              which isn't its key ({err:#}): {WHY}: \
-             lnk cloud connect gcp --credential-file key.json"
+             {theirs}"
         ))),
     }
 }
@@ -599,14 +628,96 @@ fn credentials_dir() -> anyhow::Result<PathBuf> {
         .join("credentials"))
 }
 
-/// Keeps account `name`'s credential file, replacing one it had.
-fn save(name: &str, text: &Secret) -> anyhow::Result<PathBuf> {
+/// A new credential file for account `name`, never one there already: the
+/// one the account has is its own until the account is saved with another.
+/// No account's name has a dot.
+fn free_file(name: &str) -> anyhow::Result<PathBuf> {
     let dir = credentials_dir()?;
-    link_files::create_private_dir(&dir)?;
-    let file = dir.join(format!("{name}.json"));
-    link_files::write_private(&file, text.expose().as_bytes())
-        .within(format!("writing {}", file.display()))?;
-    Ok(file)
+    let mut free = dir.join(format!("{name}.json"));
+    let mut others = 1_u32..;
+    while free.try_exists()? {
+        let next = others.next().unwrap_or_default();
+        free = dir.join(format!("{name}.{next}.json"));
+    }
+    Ok(free)
+}
+
+/// A credential given for an account, in a file of its own until Google
+/// accepts it ([`Staged::keep`]); it goes when it's never kept.
+struct Staged {
+    name: String,
+    file: PathBuf,
+}
+
+impl Staged {
+    fn new(name: &str, text: &Secret) -> anyhow::Result<Staged> {
+        let dir = credentials_dir()?;
+        link_files::create_private_dir(&dir)?;
+        let staged = Staged {
+            name: name.to_string(),
+            file: dir.join(format!("{name}.new")),
+        };
+        link_files::write_private(&staged.file, text.expose().as_bytes())
+            .within(format!("writing {}", staged.file.display()))?;
+        Ok(staged)
+    }
+
+    /// The account's new credential file, beside one it had.
+    fn accept(self) -> anyhow::Result<PathBuf> {
+        let kept = free_file(&self.name)?;
+        std::fs::rename(&self.file, &kept).within(format!("writing {}", kept.display()))?;
+        Ok(kept)
+    }
+}
+
+impl Drop for Staged {
+    fn drop(&mut self) {
+        link_format::aside_unless_missing(&self.file, std::fs::remove_file(&self.file));
+    }
+}
+
+/// Each credential file kept here, by where it is: an account's, and one a
+/// connect cut short left.
+pub fn held() -> anyhow::Result<Vec<link_core::uninstall::Held>> {
+    let dir = credentials_dir()?;
+    let mut files = Vec::new();
+    for folder in [dir.clone(), dir.join(SIGN_IN)] {
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(err) => return Err(err).within(format!("reading {}", folder.display())),
+        };
+        for entry in entries {
+            let entry = entry?;
+            let path = entry.path();
+            if entry.file_type()?.is_file()
+                && path.extension().is_some_and(|e| e == "json" || e == "new")
+            {
+                files.push(path);
+            }
+        }
+    }
+    files.sort();
+    Ok(files
+        .into_iter()
+        .map(|file| link_core::uninstall::Held {
+            what: link_core::uninstall::CredentialKind::CloudAccountKey.into(),
+            of: match file.parent() == Some(dir.as_path()) {
+                true => format!(
+                    "{} (Google Cloud)",
+                    file.file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .split('.')
+                        .next()
+                        .unwrap_or_default()
+                ),
+                false => "a sign-in to Google Cloud that didn't finish".into(),
+            },
+            kept: format!("{} (only yours)", file.display()),
+            may: "Acts as your Google Cloud account: its boxes and buckets".into(),
+        })
+        .collect())
 }
 
 /// `storage`: the account's own sign-in for its buckets, as rclone's
@@ -659,8 +770,16 @@ pub fn storage(account: &Account) -> anyhow::Result<Reply> {
 }
 
 /// `disconnect`: the account's credential file, gone (`lnk cloud
-/// disconnect`). This machine's service account has none to remove.
+/// disconnect`), with what a sign-in cut short left. This machine's
+/// service account has none to remove.
 pub fn forget(account: &Account) -> anyhow::Result<()> {
+    let sign_in = credentials_dir()?.join(SIGN_IN);
+    match std::fs::remove_dir_all(&sign_in) {
+        Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
+            return Err(err).within(format!("removing {}", sign_in.display()));
+        }
+        _ => {}
+    }
     match (
         credential(|name| account.setting(name).is_some()),
         account.setting(CREDENTIALS),

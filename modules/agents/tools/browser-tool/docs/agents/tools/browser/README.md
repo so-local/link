@@ -2,24 +2,14 @@
 
 > Browser Pages Your Agent Clicks and Fills In
 
-**Your agent uses a browser of its own on Linux and macOS: the agent
-opens pages, reads them, clicks, types into forms, and sees
-screenshots.**
-[Browser Tool Functions](functions.md) shows every function the model
-receives, from `open` and `read` to `click`, `type`, and `screenshot`.
+**Browser gives your agent a web browser of its own, to read pages, click, fill in forms, and take screenshots.** It works on Linux and macOS, with [Chromium, Google Chrome, Edge, or Brave](#what-browser-needs) on the computer. [Browser Tool Functions](functions.md) shows every function.
 
 ```sh
 lnk agent start
 lnk agent tool add browser
 ```
 
-Start your agent and add Browser. Adding Browser installs the tool's
-module if it's missing, defines the tool for this agent alone, restarts
-the agent with the tool, and writes `[tool.browser] enabled = true` in
-the agent's specification. The flag `--agent <name>` picks another
-agent, and the first [`lnk agent start`](../../../../../../agent/docs/agents/README.md#start-your-agent)
-offers Browser too. Removing Browser takes the tool away and keeps its
-profile. [Browser Guide](guide.md) puts the tool to work.
+Adding Browser installs the tool's module if it's missing, restarts the agent with the tool, and writes `[tool.browser] enabled = true` in its specification. `--agent <name>` picks another agent, and the first [`lnk agent start`](../../../../../../agent/docs/agents/README.md#start-your-agent) offers Browser too. [`lnk agent tool remove browser`](../../../../../../agent/docs/agents/README.md#tools) takes the tool away and keeps its profile. The browser reaches only the [internet hosts](#internet-hosts) you grant the agent, and with none it opens nothing. [`lnk agent permission add --internet.hosts '*'`](../../../../../../agent/docs/tooling/sandbox/permissions/README.md#choose-what-your-agent-can-reach) opens every public site.
 
 <!-- tool:works-on -->
 ## What Browser Works On
@@ -29,6 +19,22 @@ Edge, or Brave, version 120 or newer, running headless. Browser handles
 pages that need scripts, a sign-in, or a button press, which a
 [Web](../../../../../web-tool/docs/agents/tools/web/README.md) fetch
 can't.
+
+### Book or Fill In a Form
+
+Ask `Find me a table for two at Tasca do Chico on Friday, and show me a screenshot before booking`. [Personal Assistant](../../../../../../../../agents/docs/agents/readymade/personal-assistant.md#browser), the readymade agent with Browser on, asks before it books. Browser itself [asks you nothing](#when-browser-asks) unless you set it to, so name the site, the last step the agent may take, and any approval you want.
+
+### Reach a Site Behind a Sign-In
+
+Ask `Sign in to the supplier portal and tell me the status of order 4412`. The agent types the password, so it [passes through the model](#signing-in): use an account you would hand over. The sign-in [stays in the browser's profile](#sign-ins-stay-in-the-profile) for later sessions, as long as you keep the agent to yourself. Grant only the hosts the sign-in needs.
+
+### Check a Site on Your Machine
+
+Start your site, grant its port, and ask `Open localhost:3000, try the sign-up form with a bad email, and tell me what the page says`. Ask for one flow at a time, and for a screenshot where the layout matters, since a read gives only the text. A server your agent started with Run [needs Desktop instead](#agents-own-server).
+
+```sh
+lnk agent permission add --localhost.ports 3000
+```
 
 ### What Browser Needs
 
@@ -64,7 +70,7 @@ needs `xvfb` from apt too.
 <!-- tool:functions -->
 ## Browser Functions
 
-Ask your agent to check a booking, and the model opens the page with
+The model opens a page with
 [`open`](functions.md#open), reads it with [`read`](functions.md#read),
 and works it with [`click`](functions.md#click), [`type`](functions.md#type),
 and [`select`](functions.md#select). The model sees each function as
@@ -78,6 +84,14 @@ as `[3]`. The model clicks and types by those numbers, so after a page
 changes, the model reads the page again. The numbers are those of the
 last read.
 
+### Find Before You Read
+
+[`find`](functions.md#find) answers only the lines of the page that hold
+some words, such as `Checkout`, each under the heading it sits below, at
+most 20 lines of 400 bytes each. A find costs a few lines where a read
+costs the whole page, and its numbers are the ones a click takes next.
+A find with no match says to read the page or take a screenshot.
+
 ### What a Read Holds
 
 A read holds the text a person sees. Frames of the page's own site are
@@ -88,6 +102,13 @@ sits off the page. Parts in a shadow root, a component's own part of
 the page, are numbered and clicked like any other. Each note a page
 writes, such as a dialog's words or a title, holds at most 2 KB, and
 the call's notes count against the read's 24 KB.
+
+### Pages Too Long to Read
+
+A read collects at most 4 million characters of a page, some hundred
+times a long article. Past that it says only the page's start is here,
+and a find looks through that start alone. A drop-down's options are
+listed up to 2 KB, then counted.
 
 ### Marked as the Page's
 
@@ -115,13 +136,13 @@ and `Shift` joined by `+`, as in `Control+a`.
 
 ### Keys, Dialogs, and Screenshots
 
-[`key`](functions.md#key) presses a key where the page's focus is, and
 [`dialog`](functions.md#dialog) answers the page's next question once.
 A `confirm()` is dismissed unless the model accepts it, so a click never
 deletes an account unseen. A page's alert is answered OK, which is all
 an alert offers. With `accept` set to true, `dialog` answers the page's
 next question OK, once, with `prompt_text` for a prompt, and the model
-then clicks again. [`screenshot`](functions.md#screenshot) shows the
+then clicks again. `dialog` names the site it answers, the one whose
+question the model last read: another site's is dismissed. [`screenshot`](functions.md#screenshot) shows the
 window at 1280 by 800 pixels.
 
 ### Move Around a Page
@@ -143,23 +164,25 @@ error, so the agent reads the page before sending the action again.
 Browser downloads nothing and uploads no file: each is refused, and the
 answer says so.
 
+### Dialogs of the Browser's Own
+
+Chrome sometimes opens a dialog of its own over a page and stops passing
+clicks to it. The agent's clicks still work then, and the answer says to
+open a page again, which closes the dialog.
+
 <!-- tool:reach -->
 ## What Browser Reaches
 
-The browser reaches only the internet hosts the agent's `[internet]
-hosts` names, through Link's proxy, so an agent with no hosts granted
-browses nothing. On Linux the browser runs in a sandbox of its own,
-which reads its program and writes only its profile. On macOS it runs in
-Chromium's own sandbox, as [Browser on a Mac](#browser-on-a-mac) says.
-Grant every host with [`lnk agent permission add --internet.hosts '*'`](../../../../../../agent/docs/tooling/sandbox/permissions/README.md#choose-what-your-agent-can-reach).
-[Open a Page on Your Network](#open-a-page-on-your-network)
-says how a local page is let in.
+The browser reaches only what the agent's grants name, through Link's
+proxy. On Linux it runs in a sandbox of its own, which reads its program
+and writes only its profile. On macOS it runs in Chromium's own sandbox,
+as [Browser on a Mac](#browser-on-a-mac) says.
 
 ### Internet Hosts
 
-The browser reaches exactly the hosts its agent does. An agent whose
-grants name a few hosts browses only those, and an agent with none
-browses nothing. Granting every host lets the browser reach any site.
+The browser reaches exactly the internet hosts the agent's `[internet]
+hosts` names. An agent with no hosts granted browses nothing, and
+granting every host lets the browser reach any site.
 
 ```sh
 lnk agent permission add --internet.hosts '*'
@@ -169,14 +192,12 @@ lnk agent permission add --internet.hosts '*'
 
 The browser reaches each port of this computer that the agent's
 `[localhost] ports` names, as `localhost:<port>`, and each host of the
-network that the agent's `[lan] hosts` names. Grant the one a trusted
-local site is on. A grant of every port or every private range (`*`)
-names no site, so the browser reaches none of them by it. A browser
-defined by hand names its own
+network that the agent's `[lan] hosts` names. A grant of every port or
+every private range (`*`) names no site, so the browser reaches none of
+them by it. A browser defined by hand names its own
 [network settings](more/developing.md#open-a-page-on-your-network).
 
 ```sh
-lnk agent permission add --localhost.ports 3000
 lnk agent permission add --lan.hosts nas.local
 ```
 
@@ -217,15 +238,16 @@ way again. No new browser starts in its place until the way is resumed.
 The only way to sign in is for the agent to `type` the password into
 the page, so the password passes through the model, the model's
 provider, and the conversation's logs. Give the agent only accounts you
-would hand over, or sign the agent in to a site that offers a separate
-account or token.
+would hand over, or sign it in to a site that offers a separate account
+or token.
 
 ### Sign-Ins Stay in the Profile
 
 Only a conversation answering you, the owner, opens in the profile's
 context with its sign-ins. Every other turn opens in a context of its
-own that sees no sign-in, and an agent shared with members or on a team
-uses no sign-ins at all.
+own that sees no sign-in. An agent shared with members or on a team uses
+no sign-ins at all, since the browser can't tell your turn from a
+member's with enough certainty to hand over the profile.
 
 ### Each Conversation's Page
 
@@ -233,15 +255,22 @@ Every session of the agent shares one browser, and each conversation
 has a page of its own, so a page, what was typed into it, and `close`
 stay in that conversation. A member's turn in a chat you share gets a
 page apart from yours. A call that doesn't name its conversation is
-refused, as one page would otherwise serve every conversation. Link
-Harness and mini name the conversation.
+refused, as one page would otherwise serve every conversation. Local
+Link names the conversation [on every harness](../../../../../../../../interop/agents/harnesses/docs/agents/harnesses/adapters/compare.md#tools-that-need-the-conversation).
 
-### Why a Shared Agent Has No Sign-Ins
+#### What Stays in a Conversation
 
-The browser can't tell the owner's turn from a member's with enough
-certainty to hand over the profile, so the browser hands the profile to
-no one in a shared agent. Keeping the agent to yourself keeps the
-sign-ins.
+What a conversation copies, with a key or a page's copy button, only it
+can paste, with `Control+v`: no other conversation's page reads or
+changes it. `close` also closes any tab the page opened later by itself.
+
+#### What a Copy Keeps
+
+A copy keeps plain text, up to 262,144 characters: no formatting,
+pictures or files. The answer to the click or key says what was copied,
+and when its text couldn't be had, which leaves nothing to paste. A copy
+inside another site's frame isn't kept, nor one a page makes after the
+answer. A paste needs a field with the focus, and says so without one.
 
 ### Profile Across Sessions
 
@@ -253,9 +282,51 @@ separate folder if your own profile uses a custom location.
 <!-- tool:asking -->
 ## When Browser Asks
 
-`read`, `scroll`, `screenshot`, and `hover` only read, and the other
-functions change the page. No Browser call asks you first, since the
+`read`, `find`, `scroll`, `screenshot`, and `hover` only read, and the
+other functions change the page. No Browser call asks you first, since the
 browser's own sandbox holds every page to the agent's granted hosts.
+
+### What a Question Names
+
+If you set `click`, `type` or `select` to ask, the question names the
+site and the part, such as `On https://example.com, click the button the
+page calls "Delete account"`. The page wrote the name in quotes, so it can
+mislead: go by the site. If the page changes before you answer, so that part is gone or
+renamed, nothing is done and the agent is told to read the page again.
+
+#### Where the Click Lands
+
+A click lands on the part the question names, or on nothing. A button
+inside the part, one hidden in a component, and another site's frame over
+it aren't clicked: the agent is told what's there, and another part's
+number to click. A checkbox drawn by its label is clicked on that label,
+and what the label's own script does with a click happens too. One whose
+name changed, as in a list that redraws while it scrolls, isn't clicked,
+and the agent is told its new name.
+
+#### While Keys Are Pressed
+
+A page can put another button under the pointer just before the press. So
+the press is checked as it reaches the page: one that lands on anything
+but the part, by the name it had, is stopped before that button hears it.
+If the page changes between the press and its end, the end is stopped, and
+the agent is told. Other sites' frames take no clicks meanwhile.
+
+#### What a Page Can Hide
+
+The name is the page's own word, and a page that means to mislead can.
+What Link holds is that the part it named is the part it presses. Two
+things can't be seen. A script that hears clicks for the whole page may do
+something of its own for a spot inside the part, and may hear a press Link
+stops. Another site's frame that the page moves or adds in the last
+moment, and forces to take clicks, may get the press. When the page hears
+nothing of a click, the agent is told so, and to read the page again.
+
+#### Keys Press Buttons Too
+
+Asking about `click` alone leaves `key`, which can press a button with
+`Tab` and `Enter`. Set `key` to ask as well where a press matters. Its
+question names the key, not the button.
 
 <!-- tool:runs -->
 ## How Browser Runs
@@ -271,20 +342,21 @@ follows the whole loop.
 
 ### Terminal Actions
 
-`lnk agent browser` exposes Browser actions for the selected agent. A
-request's JSON arguments come from `--request <file>` or standard input. Each conversation has a page of its
-own, so a request may name one in `thread`, such as `"thread":
-"link:main"`. A request naming none reads and drives the page of
-`link:main`, the chat [`lnk agent chat send`](../../../../../../agent/docs/agents/chat/README.md#talk-to-it-here) talks in, so `lnk agent
-browser read --agent <name>` alone shows what your own chat opened.
+`lnk agent browser` runs Browser actions for the selected agent, so a
+script or scheduled job can open a page without a conversation. A
+request's JSON arguments come from `--request <file>` or standard input,
+and `--json` gives output a program reads. Each conversation has a page
+of its own, so the request names one in `thread`, such as `"thread":
+"chat:k7m2p9q4r8s3"`, and a request without one is refused. Use one
+thread per job.
 
 #### Browser Actions
 
 `lnk agent browser open`, `lnk agent browser read`,
 `lnk agent browser click`, `lnk agent browser type`, `lnk agent browser select`,
 `lnk agent browser scroll`, `lnk agent browser screenshot`, and
-`lnk agent browser close` run those calls, and `dialog`, `key`, `back`, and
-`hover` are the agent's alone. When the tool can't serve the call, the action
+`lnk agent browser close` run those calls, and `find`, `dialog`, `key`,
+`back`, and `hover` are the agent's alone. When the tool can't serve the call, the action
 fails with the sandbox's own reason after `namespace failed:`.
 
 ### Slash Commands
@@ -293,14 +365,6 @@ In Link Harness, the owner runs each call as a slash command with the
 same JSON arguments and grants: `/browser:open`, `/browser:read`,
 `/browser:click`, `/browser:type`, `/browser:select`, `/browser:scroll`,
 `/browser:screenshot`, and `/browser:close`.
-
-### Inside Browser
-
-Read why Browser is built as it is in [Decisions](more/decisions.md), how
-the tool's process and calls fit together in [Developing](more/developing.md),
-and what to do when the tool fails in [Troubleshooting](troubleshooting.md).
-Local Link starts `lnk-browser-tool` itself and [builds its command line](../../../../contract/docs/agents/tools/browser/more/command-line.md)
-from the tool's own types. You never type the tool's commands.
 
 <!-- tool:cost -->
 ## What Browser Costs
@@ -320,12 +384,29 @@ from an archive gets its browser at its next start, with
 The [Agent Specification](../../../../../../agent/docs/config/specs/agent.md#tool)
 describes each key.
 
+### Close an Unused Browser
+
+A browser holds hundreds of megabytes of memory, so a page only read closes
+once unused for a minute and a half, and the browser with the last page. A
+page clicked, typed or chosen on since it loaded stays 30 minutes, as does
+a sent form's answer. `[tool.browser] idle`, or `--tool.browser.idle` at
+`lnk agent start`, sets one time for both, from 10 seconds to a day. A page
+also stays while a question about a call on it waits for you.
+
+### Come Back to a Closed Page
+
+The next call opens a closed page again at its address, still signed in, but
+what was typed on it is gone. A page that a click or a form led to is only
+named, since opening its address may repeat what the click did, and the
+agent decides. The answer says either.
+
 ### Name the Program
 
 Browser looks for `chromium`, `chromium-browser`, `google-chrome`,
 `google-chrome-stable`, `microsoft-edge`, and `brave-browser` on the
 `PATH`, and resolves the launcher scripts Debian, Ubuntu, and Google
-install to the program each starts. Name the program in the agent's
+install to the program each starts. Playwright's own is found where
+`PLAYWRIGHT_BROWSERS_PATH` names its folder. Name the program in the agent's
 specification, by its absolute path, when the browser you want isn't
 among those.
 
@@ -350,6 +431,17 @@ is shared with the agent module, which lets a desktop's Run start the
 same browser, as [Finding Chromium](../../../../contract/docs/agents/tools/browser/more/contract.md)
 follows in code.
 
+### Folders the Agent Writes
+
+A browser starts outside the agent's own sandbox, so Browser takes none
+from a folder the agent writes, where the agent could change it. A
+launcher script there is never followed, and neither is a link or a
+script elsewhere that leads there. The search goes on to the next
+browser, and the first page opened says which were passed over. Your
+grant stays as you made it: only the browser is taken from elsewhere. A
+program you name in such a folder is refused at the start, so name one
+in a folder the agent doesn't write.
+
 ### Programs, Never Scripts
 
 The program must be the browser's own executable. A file starting with
@@ -370,10 +462,10 @@ definitions, including the shared profile and allowed operations.
 ## Browser Limits
 
 At most 16 pages stay open, and opening one more closes the page used
-longest ago. A conversation whose page closed gets a new page at the
-next call, without what the old page had open. A page unused for 30
-minutes closes too. A read gives at most 24 KB, and a screenshot is
-1280 by 800 pixels.
+longest ago.
+[An unused page closes too](#close-an-unused-browser), and either comes
+back at its conversation's next call. A read gives at most 24 KB, a
+screenshot is 1280 by 800 pixels, and a page has 30 seconds to load.
 
 <!-- inventory:tool-limits:browser:start -->
 
@@ -385,9 +477,8 @@ Browser has no fixed limits of its own in a `limits.toml` file.
 ## Where Browser Works
 
 Browser works on Linux and macOS, in any harness. Local Link brings no
-browser, so the computer needs Chromium, Google Chrome, Microsoft Edge,
-or Brave: found on the `PATH` or in Debian's or Fedora's packaged paths
-on Linux, and in `/Applications` on a Mac.
+browser: Browser finds yours on the `PATH` or in Debian's or Fedora's
+packaged paths on Linux, and in `/Applications` on a Mac.
 
 <!-- tool:keeps -->
 ## What Browser Keeps
@@ -397,13 +488,15 @@ cookies and sign-ins, in the agent's folder, where its harness never
 reaches, and removing Browser keeps the profile. [Agent Files](../../../../../../agent/docs/agents/state/files.md#memory-and-tools)
 lists it.
 
+### Fix or Study Browser
+
+[Troubleshooting](troubleshooting.md) fixes Browser when it fails, and
+[Decisions](more/decisions.md) says why it works this way. To work on its code,
+read [Developing](more/developing.md) and the [command line](../../../../contract/docs/agents/tools/browser/more/command-line.md) Local Link starts it with.
+
 <!-- docs-tree:start -->
 
 ## Docs
-
-### Pages
-
-- [Browser Guide](guide.md): Use Browser to book, fill in, and check pages that need a real browser, and to test your own sites
 
 ### References
 

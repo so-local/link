@@ -14,7 +14,7 @@ type = "object"
 description = "The document's text"
 required = ["text"]
 additionalProperties = false
-properties.text = { type = "string", description = "Its text, the first 2 MiB" }
+properties.text = { type = "string", description = "Its text, the first 16 MiB" }
 
 [unread]
 type = "object"

@@ -19,8 +19,8 @@ troubleshooting](../models/agent/troubleshooting.md#start-offers-no-local-models
 
 ## Linux: "the sandbox needs bubblewrap"
 
-Install it, `sudo apt install bubblewrap`, then start your agent again
-in its sandbox.
+Run the install command the refusal names for your system, then start
+your agent again in its sandbox.
 
 ## Ubuntu: bubblewrap can't make the sandbox
 
@@ -50,11 +50,21 @@ lnk agent start --agent agent:<id>
 lnk agent log show
 ```
 
+### `chat` Says Another Program Answered
+
+What listens on the agent's port couldn't prove that it holds the agent's
+key, so Link sent nothing to it. Another program may have taken the port,
+or the harness kept the key of an earlier start. `lnk agent start` gives
+the harness a new key, and moves the agent to free ports where another
+program holds its own.
+
 ## Linux: The Agent Doesn't Start Again After a Reboot
 
-Over SSH without lingering, in WSL or in a container there's no systemd
-for your user, so `lnk agent start` runs the agent as a background
-process of yours. It keeps running after you close the terminal, but it
+Over SSH without lingering, in a container or in WSL with systemd off,
+there's no systemd for your user, so `lnk agent start` runs the agent as a background
+process of yours. It keeps running after you close the terminal, except
+in WSL, which Windows shuts down soon after the last one closes, with
+systemd or without. It
 isn't restarted if it dies or started at boot: start it again, or enable
 lingering on a machine with systemd and log in again.
 

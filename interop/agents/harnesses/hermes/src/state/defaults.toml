@@ -1,0 +1,3 @@
+# The plugins Hermes's installer turns on itself: every install has them, so
+# a harness switch names only the others.
+plugins = ["google", "hermes-mobile-app-connector", "qqbot", "weixin"]

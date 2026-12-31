@@ -11,8 +11,9 @@ ended, so every command looks the same and how they look is one file. [Why it lo
 
 A module's `main` hands its command to `run`, which gives it an `Out`
 to write blocks to as they come. The command returns `Done`, its
-success and what's next, or a `Report`. `run` renders the end, turns a
-panic into a report too, and exits with the report's code.
+success and what's next, or a `Report`. `run` renders the end, turns the
+command's own panic into a report too, and exits with the report's code.
+[Any other panic](format/records.md#panics-elsewhere-in-a-command) is said as it happens.
 
 ### Help
 
@@ -27,7 +28,8 @@ Next is how a person learns Link from `lnk up` alone, so it's checked
 as a graph. Each command declares the Nexts it can give in its
 module's `actions.toml`: `next` on success and `fail` on failure, each
 a command as `cmd!` writes it, `retry` for itself again. A debug build
-panics on a Next its command doesn't declare, once it declares any.
+panics on one not declared, but not for a refusal's own command with a
+flag it lacked. `Out::nexts_as` names whom each is for.
 
 #### What it counts
 
@@ -55,8 +57,10 @@ handed over the same way so its lines and Link's never interleave.
 
 ### Another program's output
 
-A job's own log or a harness's text is passed on as it came: shown a
-line at a time on a terminal, and byte for byte to a pipe. A module that
+A program's document, such as a specification or a file, is passed on byte
+for byte. Lines a person reads that a harness, a model or another machine
+wrote, such as a shown chat, go through `out.text`: their newlines and
+tabs stay, and nothing else a terminal would act on does. A module that
 runs another reads its `--json`, never its screen, and a failure there
 arrives as a report the caller wraps, so the headline is the command the
 person typed and the inner report is its cause.
@@ -84,8 +88,9 @@ service manager keeps as its log. `RUST_LOG` sets how much it logs, and
 
 The crates a daemon serves or calls
 through (`hyper`, `hyper_util`, `h2`, `reqwest` and `axum`) log
-warnings alone, whatever `RUST_LOG` says, since below that they log a
-request's bytes. A daemon that reaches its own services through another
+warnings alone, whatever `RUST_LOG` says, a filter naming one of their
+modules or a span among them, since below that they log a request's
+bytes. A daemon that reaches its own services through another
 such client, a database's for one, names it to
 `link_format::daemon::logs_holding` instead, and it's held too.
 
@@ -100,7 +105,7 @@ tool call) and its words:
 
 <!-- json: link_format::log::Line -->
 ```json
-{"at":"2026-11-09T14:05:41.042Z","level":"warning","agent":"3e75d6ac33d355c208c3e1140708b8a9","chat":"link:3e75d6ac33d355c208c3e1140708b8a9","call":"toolu_01ABCDEFGH","text":"Tool agent__send failed: tool agent answered 502 Bad Gateway"}
+{"at":"2026-11-09T14:05:41.042Z","level":"warning","agent":"3e75d6ac33d355c208c3e1140708b8a9","chat":"link:3e75d6ac33d355c208c3e1140708b8a9","call":"toolu_01ABCDEFGH","text":"Tool agent__send failed: no whole answer came. The chat holds its answer, 35 bytes."}
 ```
 
 `link_files::saved::line` writes it, as every line ledger is written,
@@ -196,11 +201,10 @@ moves no caller.
 
 Every color, mark, indent, gap and branch is in one file, `look.rs`,
 and a test holds each block's example in all three renderings. A table
-uses the terminal's full width. When its columns do not fit, each row
-shows as fields, preserving every value and diagnostic without cutting
-text short. A pipe gets every character too. A list puts each value or paragraph on its own bullet and
-wraps continuation lines under the item. Its JSON retains each item's
-type.
+uses the terminal's full width, and `without_blanks` drops a column no
+row fills. When its columns do not fit, each row shows as fields, every
+value whole, as in a pipe. A list puts each value or paragraph on its own
+bullet and wraps under the item. Its JSON retains each item's type.
 
 ### Uninstall notices
 
@@ -227,7 +231,8 @@ stderr, where a program running it reads why.
 
 ### What a reply escapes
 
-A reply writes C1 control characters, and characters that hide text or
+All JSON a command prints, a reply, its blocks or a line of live output,
+writes delete, C1 control characters, and characters that hide text or
 turn its direction, as `\uXXXX` escapes. A terminal shown the JSON then
 draws what is in it, and a program reading it gets the same text.
 
@@ -292,14 +297,18 @@ handle the command lends it, so its notes show in their place.
 
 Text in a block is a `Sentence`, a `Phrase` or `Prose`, each holding
 spans of words and typed values, so a command inside one is still a
-command and shows in bold. A debug build checks the words a command
+command and shows in bold. Every word is cleaned as it's taken in,
+borrowed text and a name alike, so no caller has to. The address behind a
+link is percent-encoded. A zero-width joiner stays only where it joins two
+emoji, or two letters of an Arabic or Indian script. A debug build checks the words a command
 writes: a sentence opens with a capital and ends with a stop, a phrase
 has no end mark, and none holds a backtick, an escape or a second line.
 
 ## Values
 
 A value knows how it shows and how it serializes: a name and its kind,
-a product, a command, a path (home as a tilde), an address, a state, a
+a detail with no diagnosis of its own (an agent's skill), a product, a
+command, a path (home as a tilde), an address, a state, a
 size, a duration, a time, money, a count and its noun, a version, a
 secret (only ever its placeholder), text from another program,
 cleaned of anything that could hide text, and a mark. A mark in a cell
@@ -340,25 +349,25 @@ under its own. A command passing on a child's failing exit hands them up.
 
 ### The record
 
-A bug record keeps a command's failure and the information needed to report it.
+Read [Failure Records](format/records.md).
 
 #### Destination Preparation
 
-A machine can supply a preparation function for its record destination.
-The formatter calls it only when writing a bug record, and leaves the
-record unwritten if preparation fails. Selecting output and reporting a
-user error do not prepare that destination.
+Record destinations are prepared only when a bug record is written;
+[Destination Preparation](format/records.md#destination-preparation)
+describes the machine's preparation hook.
 
 #### Recorded Failure
 
-A failure writes its record to `~/.lnk/data/logs`: which `lnk`, the
-platform, the command as typed, when, and the report with its trace, as
-private JSON. Only a report that is Link's own fault writes one: a
-panic, a report made a bug, or an error no command wrote a report or a
-next step for. Its last lines name the record and ask the person to report it,
-after a context line of the version, platform, command and the place in
-the code that made it. A machine keeps its newest 20 records, and
-one that can't be written never fails the command.
+A command records its failure and trace as private JSON;
+[Recorded Failure](format/records.md#recorded-failure) describes its
+contents and retention.
+
+#### Sandboxed Helpers
+
+An interior helper leaves record ownership to the outer command, as
+[Sandboxed Helpers](format/records.md#sandboxed-helpers) describes, so
+the record stays outside the helper's cleanup.
 
 ### A secret flag
 
@@ -366,22 +375,13 @@ A command declares the flags that take a secret with `Out::secret`, such as `--t
 
 ### Into an issue
 
-A record also keeps its issue: the bug form's fields, made as the
-record is written, while its values are still typed. A name the person
-chose is its kind and a number (`<agent 1>`), the same all through; a
-path under home is `~/...`, anywhere else `<path>`; an address is
-`<address>`. Every word is then scrubbed by pattern, a sentence adopted
-from an error's text among them: the home folder, username, hostname,
-IP and email addresses and anything shaped like a token. A line from
-elsewhere, the trace's steps and a tail, that still looks like a secret
-is left out whole and counted.
+Read [Into an issue](format/records.md#into-an-issue).
 
 #### What it prints
 
-`lnk issue create` prints the newest record's fields to paste, and `--open`
-fills them in on the form. For each name in scope it asks the module
-that diagnoses its kind for its state and adds it, scrubbed by the
-types its JSON names, under the same stand-ins.
+A record's scrubbed fields are ready to paste into a bug report;
+[Issue Output](format/records.md#issue-output) explains how the command
+gathers them without exposing names or secrets.
 
 ### What isn't Link's fault
 
@@ -472,7 +472,7 @@ Ctrl-C during a counted flow ends the step it stopped at. The command prints `St
 
 #### Work That Undoes Itself
 
-Work that undoes itself when stopped holds `Out::on_stop`, and only once there's something to undo. The first Ctrl-C then clears the line and says what stops, what's undone and that a second Ctrl-C quits. Progress and spinners stop, and a question reads no. The work sees `link_format::stopping()` and undoes itself. A second Ctrl-C says what's left, with the command that finishes it, and exits 130. Before there's anything to undo, one Ctrl-C stops the command.
+Work that undoes itself when stopped holds `Out::on_stop`, and only once there's something to undo. The first Ctrl-C then clears the line and says what stops, what's undone and that a second Ctrl-C quits. Progress and spinners stop, and a question reads no. The work sees `link_format::stopping()` and undoes itself. A second Ctrl-C says what's left, with the command that finishes it, and exits 130. A closed terminal is a first Ctrl-C, never a second. Before there's anything to undo, one Ctrl-C stops the command.
 
 ## Settings
 

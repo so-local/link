@@ -23,11 +23,15 @@ pub mod testing;
 /// defines, and reading them is most of what that costs.
 pub fn actions() -> link_component::actions::Actions {
     static ACTIONS: std::sync::LazyLock<link_component::actions::Actions> =
-        std::sync::LazyLock::new(|| {
-            link_component::actions::parse(include_str!("../../actions.toml"))
-                .expect("the agent module's actions.toml parses")
-        });
+        std::sync::LazyLock::new(read_actions);
     ACTIONS.clone()
+}
+
+/// [`actions`], read for this call and not kept: for a process that takes
+/// a few names from them once, and runs for as long as its agent does.
+pub fn read_actions() -> link_component::actions::Actions {
+    link_component::actions::parse(include_str!("../../actions.toml"))
+        .expect("the agent module's actions.toml parses")
 }
 
 /// The folders every sandbox hides are the sandbox's: an agent's is one

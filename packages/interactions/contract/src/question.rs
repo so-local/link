@@ -164,16 +164,6 @@ pub struct QuestionSet {
     pub expires_at: u64,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ResponseCandidate {
-    pub request: RequestId,
-    pub revision: u64,
-    pub delivery: DeliveryId,
-    pub value: ResponseValue,
-    pub transport_event: TransportEventId,
-}
-
 /// Produced by authenticated ingress, never by model tool arguments.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

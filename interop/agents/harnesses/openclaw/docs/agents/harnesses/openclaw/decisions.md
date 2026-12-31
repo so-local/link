@@ -32,9 +32,17 @@ is smaller than OpenClaw's own instructions.
 A hosted model is reached over its provider's own API, at Link's proxy: Anthropic's Messages API for an
 Anthropic model, and OpenAI's Responses API for an OpenAI model, as
 OpenClaw speaks to OpenAI by itself. An OpenAI reasoning model such as
-`openai/gpt-6.1-sol` refuses function tools with a reasoning effort over
+`openai/gpt-6.2-sol` refuses function tools with a reasoning effort over
 chat completions, so an agent with tools on it needs the Responses API.
 An OpenRouter model is reached over chat completions.
+
+### An OpenRouter Model's Facts
+
+OpenClaw ships what it knows of Anthropic's and OpenAI's models. For
+OpenRouter's it reads a listing its sandbox can't reach, and a model it
+doesn't know reads text only and never thinks. So Link tells it of the
+agent's OpenRouter model: whether it takes pictures, whether it thinks and
+how large its window is. OpenClaw then thinks at its own default effort.
 
 ## How do your connections reach OpenClaw?
 
@@ -60,9 +68,50 @@ descendants in that group stop before launcher resources are released.
 
 Each chat is an ACP session of `openclaw acp`, a gateway session behind
 it, which the hub keeps by the chat's thread and takes up again after a
-restart. The hub's key is Link's key for the start, the gateway's token
+restart. `openclaw acp` stays up with the gateway, unless the agent [rests
+it](README.md#free-memory-while-idle). The hub's key is Link's key for the start, the gateway's token
 too, which only the bridge holds; the gateway's own chat completions
 stay off.
+
+### OpenClaw's Own Commands
+
+`openclaw acp` puts its folder's name before each message, which makes a
+command such as `/status` plain text for the model. Link starts it with
+`--no-prefix-cwd`, so OpenClaw answers its own commands.
+
+### A Turn That Was Cut Off
+
+OpenClaw goes on by itself with a turn that a restart cut off, and may then
+make a call again that had already run. Each start of its gateway has its own
+`OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE`, which is OpenClaw's setting for
+ending that. A turn that was cut off stays in the conversation and is never
+run again by itself. A message OpenClaw had queued ends with it, and the hub
+tells its sender.
+
+### A Message While It Works on a Goal
+
+OpenClaw works on a `/goal` in turns it starts by itself. By default a
+message you send meanwhile joins that turn, and OpenClaw's ACP side then
+ends the message with no answer. Link sets `messages.queue.mode` to
+`followup`, so your message waits for that turn to end and gets a turn and
+an answer of its own.
+
+### Restarts Are Link's
+
+OpenClaw can restart its own gateway, on `/restart` or when its settings
+change, and that restart would keep the scope of the one before. Link turns
+both off (`commands.restart: false`, `gateway.reload.mode: off`), so each
+start is Link's and has a new scope. A change to OpenClaw's settings applies
+when the agent next starts.
+
+### One chat at a time
+
+A tool call must say which chat it's from, and `openclaw acp` refuses a
+session that brings tools of its own. So OpenClaw has one set of tools at
+[the hub](../../../../../../../../modules/agents/harnesses/portability/hub/docs/agents/harnesses/more/protocol/hub/tools.md#one-address-for-the-agent),
+which answers one chat at a time and gives a call that chat's name. Once
+anyone but you talks to the agent, a call gets the name only when OpenClaw
+says on that chat's session that it makes it.
 
 ## Who runs its scheduled jobs?
 
@@ -71,15 +120,47 @@ schedule's message reaches OpenClaw over ACP, said as the schedule's,
 and its answer goes where the schedule says. OpenClaw's own cron is off
 (`cron.enabled: false`), as its channels are, so no job fires twice.
 Its cron tool is denied too (`tools.deny` gains `cron`, beside any tools
-the agent already denies), so the agent sets a schedule with Link's
-scheduler, which [`lnk agent tool add scheduler`](../../../../../../../../modules/agents/agent/docs/agents/README.md#tools) turns on, never one on a
-cron that never fires.
+the agent already denies), so the agent never sets one on a cron
+that never fires. You make schedules with
+[`lnk agent cron create`](../../../../../../../../modules/agents/tools/scheduler-tool/docs/agents/tools/scheduler/cron/README.md#schedule-a-prompt),
+and the agent makes its own with Link's scheduler.
+
+### What Happens to a Background Command?
+
+OpenClaw can wake itself with a turn of its own when a background command
+ends. That turn answers no message, so its answer would reach no chat, and
+Link turns it off (`tools.exec.notifyOnExit: false`). OpenClaw then tells
+the agent to collect the result with its `process` tool.
 
 ## What does it need beyond Link's defaults, and when?
 
-No sandbox only with OpenAI on a Mac, where Codex's runtime runs `ps`,
-which no macOS sandbox runs. An agent on any connection with Anthropic
-can remain sandboxed, with the separately approved any-program grant.
+Its own programs and the commands your agent asks for, whatever its
+model, which you allow once. No harness can ask to run with no sandbox,
+OpenClaw included. OpenAI on a Mac needs nothing more: Link's `ps`
+stand-in answers Codex's runtime in the sandbox.
+
+### Which Memory It Searches
+
+Its own and Link's. Link's covers the agent's files and every harness's
+conversations. OpenClaw keeps its daily notes in its own workspace, which
+only its own search reads until a switch away exports them, so Link leaves
+that search as you set it.
+
+#### What Link Sets
+
+`memory.search.extraPaths` names the agent's `memory/` folder beside any
+paths of yours, so OpenClaw's search finds the notes other harnesses wrote
+too. Link also runs `openclaw memory index` as it sets OpenClaw up, for at
+most 30 s. A search with no index has the agent tell you to run an
+`openclaw` command, which Link doesn't give you.
+
+#### Why It Searches by Words
+
+OpenClaw sends notes to OpenAI for search by meaning when its settings name
+no provider and it finds a key. Link sets `memory.search.provider` to
+`none`, so your notes go to nobody and cost nothing. Name a provider there
+yourself and Link leaves it. Link's memory searches by meaning on your own
+computer.
 
 ## Why is its browser off without the sandbox, or with `--network.mode host`?
 
@@ -146,6 +227,88 @@ by its key. Between the hub and `openclaw acp`, the adapter takes
 So a chat goes on after OpenClaw restarts, and a switch away carries
 each chat as the thread it was.
 
+### Codex's `ps` on a Mac
+
+Codex's runtime comes with OpenClaw's Codex plugin (`openclaw/codex`),
+which runs Codex's app-server for an OpenAI model. The app-server reads
+a process's state and start time by running `ps -p <pid> -o stat= -o
+lstart=`. The Mac's `ps` is setuid, and macOS never runs a setuid
+program in a sandbox. Without the plugin, OpenClaw runs OpenAI's models
+through its own embedded runtime, which never runs `ps`.
+
+#### Link's Stand-In for `ps`
+
+On a Mac the adapter installs a stand-in, `lnk-openclaw` run by the name
+`ps`, which answers that one question from the system's process table
+in the Mac's own format and refuses any other. It goes first on the
+PATH of OpenClaw's programs with OpenAI on a Mac, wherever the system's
+`ps` can't run.
+
+### Its Boot Identity on a Mac
+
+The pinned OpenClaw tells which boot a state lock's holder is from by
+running `/usr/sbin/sysctl -n kern.bootsessionuuid`, macOS's boot
+session ID, with Node's `spawnSync`. It runs that program by its
+absolute path, so no program earlier on `PATH` can answer, and no
+variable overrides it. Link's sandbox on a Mac withholds that value,
+which tells which boot this is, so the call fails. OpenClaw then names
+the holder an "unknown host": `openclaw doctor --fix` stops, and its
+settings can't be written. On Linux it reads `/proc`'s boot ID, which
+the sandbox allows.
+
+#### Link's Answer to Its Boot Question
+
+On a Mac the adapter installs a Node preload among its programs and adds
+it to `NODE_OPTIONS`, after what's there, for each OpenClaw process it
+starts: its gateway, `openclaw acp` and the commands `configure` runs.
+The preload answers exactly that program with exactly those arguments,
+as `spawnSync` would, and passes every other call through. It lives only
+in the OpenClaw adapter.
+
+#### Processes Started Without It
+
+OpenClaw starts its service relay with every preload taken from
+`NODE_OPTIONS`, and the workers that read its state with neither those
+nor `LNK_OPENCLAW_BOOT_IDENTITY`. They ask the same question, so the
+preload hands both on wherever OpenClaw starts its own Node without
+them. No other program's variables change.
+
+#### A Derived Value, Not macOS's Own
+
+The preload's answer, `LNK_OPENCLAW_BOOT_IDENTITY`, isn't macOS's boot
+session ID. The adapter derives it from `kern.boottime`, the time this
+boot started, which the sandbox lets a program read, so OpenClaw learns
+no more than the sandbox already tells it. It's the same for every
+process all boot long and new at the next boot, which is all OpenClaw's
+lock needs.
+
+#### When the Answer Doesn't Reach It
+
+Where OpenClaw still names an unknown host on a Mac, `configure` or the
+gateway's start stops with an error that names this workaround as the
+cause, a fault of the adapter's own. The preload goes once OpenClaw
+reads its boot identity in a way the sandbox allows or lets a variable
+name it.
+
+### Its Spawn Broker's Socket on a Mac
+
+The pinned OpenClaw starts every program through a spawn broker, which
+listens on a Unix socket in a folder of its own, `oc-br-<random>`, in
+the temporary folder `TMPDIR` names. macOS limits how long a socket's
+path may be. Where the path would pass 103 bytes, OpenClaw makes the
+folder in `/tmp` itself, and no variable names another. A harness's own
+temporary folder in Link is always too deep to fit. Link's sandbox on a
+Mac lets OpenClaw write in `/tmp` only under names that start with
+`openclaw`, so the broker never started, and no chat was answered.
+
+#### A Short Temporary Folder
+
+On a Mac the adapter gives each OpenClaw process a short `TMPDIR`,
+`/tmp/openclaw-<uid>-<digest>`, where the digest is of its home, so two
+agents share none. Only its user can read the folder, and the adapter
+removes it once the gateway stops. The sandbox stays as it is. On Linux
+the sandbox has a `/tmp` of its own, so nothing changes there.
+
 ## Why refresh tool routes separately?
 
-The openclaw adapter follows the [native tool-route refresh](../../../../../../../../modules/agents/harnesses/docs/agents/harnesses/guide.md#refresh-native-tool-routes) policy, keeping changing endpoint addresses separate from structural model and provider configuration.
+The agent's proxy can give its tools and memory a new address at any start, so the OpenClaw adapter writes those addresses each time it configures. A change of address alone doesn't run OpenClaw's slower setup commands again.

@@ -8,9 +8,25 @@
 use std::collections::BTreeMap;
 
 use crate::acp::schema::v1::{
-    ContentBlock, ContentChunk, McpServer, SessionId, SessionUpdate, TextContent,
+    ContentBlock, ContentChunk, McpServer, Meta, SessionId, SessionUpdate, TextContent,
 };
 use serde::{Deserialize, Serialize};
+
+/// What a command's update says it is in its `_meta`, beside its text: the
+/// person typed it to their harness, never to its model.
+pub const COMMAND_META: &str = "link.local/command";
+
+/// What [`COMMAND_META`] says of a command that ran, and of one refused.
+pub const COMMAND_RAN: &str = "ran";
+pub const COMMAND_REFUSED: &str = "refused";
+
+/// Whether `chunk` is a command, which no harness takes as a message.
+pub fn is_command(chunk: &ContentChunk) -> bool {
+    chunk
+        .meta
+        .as_ref()
+        .is_some_and(|meta| meta.contains_key(COMMAND_META))
+}
 
 /// A kind of state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -103,6 +119,12 @@ pub struct Session {
     /// copy for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub harness: Option<String>,
+    /// The only tools it may use, by the names its harness offers them by,
+    /// where it was limited to some: an importer that keeps such a limit
+    /// takes it before the conversation's first message, and never widens
+    /// it. None: every tool the agent has.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tools: Option<Vec<String>>,
 }
 
 impl Session {
@@ -124,11 +146,26 @@ impl Session {
 
     /// Its messages, for a harness that keeps a conversation as who said
     /// what: each run of the user's or the agent's text joined into one,
-    /// its calls and thinking left out.
+    /// its calls, thinking and commands left out. Two senders' text is
+    /// never joined.
     pub fn messages(&self) -> Vec<Message> {
-        let mut messages: Vec<Message> = Vec::new();
+        let sent = self.sent().into_iter();
+        sent.map(|(message, _)| message).collect()
+    }
+
+    /// Its [`Self::messages`], each with what its chunks' `_meta` says of
+    /// it, who sent it among that.
+    pub fn sent(&self) -> Vec<(Message, Option<Meta>)> {
+        let mut messages: Vec<(Message, Option<Meta>)> = Vec::new();
+        // Whether a command came since: what's either side of one is two
+        // messages.
+        let mut parted = false;
         for update in &self.updates {
             let (by, chunk) = match update {
+                SessionUpdate::UserMessageChunk(chunk) if is_command(chunk) => {
+                    parted = true;
+                    continue;
+                }
                 SessionUpdate::UserMessageChunk(chunk) => (By::User, chunk),
                 SessionUpdate::AgentMessageChunk(chunk) => (By::Agent, chunk),
                 _ => continue,
@@ -136,17 +173,23 @@ impl Session {
             let ContentBlock::Text(text) = &chunk.content else {
                 continue;
             };
-            match messages.last_mut() {
-                Some(last) if last.by == by && chunk.message_id.is_none() => {
+            let parted = std::mem::take(&mut parted);
+            match messages.last_mut().filter(|_| !parted) {
+                Some((last, meta))
+                    if last.by == by && *meta == chunk.meta && chunk.message_id.is_none() =>
+                {
                     last.text.push_str(&text.text)
                 }
-                _ => messages.push(Message {
-                    by,
-                    text: text.text.clone(),
-                }),
+                _ => messages.push((
+                    Message {
+                        by,
+                        text: text.text.clone(),
+                    },
+                    chunk.meta.clone(),
+                )),
             }
         }
-        messages.retain(|message| !message.text.trim().is_empty());
+        messages.retain(|(message, _)| !message.text.trim().is_empty());
         messages
     }
 
@@ -167,6 +210,7 @@ impl Session {
         Session {
             evidence: None,
             harness: None,
+            tools: None,
             session_id,
             title,
             updates,
@@ -240,6 +284,7 @@ mod tests {
         let session = Session {
             evidence: None,
             harness: None,
+            tools: None,
             session_id: SessionId::new("sess_1"),
             title: None,
             updates: vec![said],
@@ -256,6 +301,7 @@ mod tests {
         let session = Session {
             evidence: None,
             harness: None,
+            tools: None,
             session_id: SessionId::new("sess_1"),
             title: Some("Plans".into()),
             updates: vec![

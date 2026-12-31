@@ -21,7 +21,8 @@ fn gcloud() -> String {
   "compute images describe "*) echo 'ERROR: The resource was not found' >&2; exit 1 ;;
   "compute images list "*) echo '[{IMAGE}, {{"name": "unlabelled", "status": "READY", "labels": {{"lnk-owner": "github-7"}}}}]' ;;
   "compute images delete "*) ;;
-  "compute firewall-rules describe "*) echo '{{}}' ;;
+  "compute firewall-rules describe lnk-box-deny "*) echo '{{"network": "networks/default", "direction": "INGRESS", "priority": 65000, "sourceRanges": ["0.0.0.0/0"], "denied": [{{"IPProtocol": "all"}}], "targetTags": ["lnk-box"]}}' ;;
+  "compute firewall-rules describe "*) echo '{{"network": "networks/default", "direction": "INGRESS", "priority": 1000, "sourceRanges": ["0.0.0.0/0"], "allowed": [{{"IPProtocol": "tcp", "ports": ["22"]}}], "targetTags": ["lnk-box"]}}' ;;
   "compute instances create "*) echo '[]' ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac"#

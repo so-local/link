@@ -3,10 +3,9 @@
 # from Link's defaults, where every tool is off, is set here.
 schema = 1
 
-# It thinks with Claude Haiku 5.5, Anthropic's current Haiku: its numbers are Python's, so a quick model explains them.
-# lnk agent model set changes it.
+# Recommend low intelligence; the owner chooses the model service.
 [behavior.model]
-default = "anthropic/claude-haiku-5-5"
+level = "low"
 
 
 # It writes its context as plain files.

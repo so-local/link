@@ -1,0 +1,11 @@
+# Which bot a token names, as a cloud that holds the token and never shows
+# it learns (`describe --json`'s `identity`): Discord's current user, the
+# token in its Authorization header.
+url = "https://discord.com/api/v10/users/@me"
+method = "GET"
+id = "/id"
+name = "/username"
+
+[header]
+name = "Authorization"
+value = "Bot {secret}"

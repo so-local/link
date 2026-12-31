@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, anyhow, bail, ensure};
 use link_archive_contract::{Adopt, Adopted, Carried, Fact, Missing, Replaced, Running, Thing};
 use link_files::layout::{Home, map::Entry};
+use link_harness_contract::harness::TeamFolders;
 
 use crate::settings;
 
@@ -169,7 +170,11 @@ pub fn carry(asked: &link_archive_contract::Carry) -> anyhow::Result<Carried> {
             }
         }
     }
-    Ok(Carried { replaced, with })
+    Ok(Carried {
+        replaced,
+        with,
+        ..Carried::default()
+    })
 }
 
 /// Its file's `[files] shared`, `rest` inside the team `team`'s own
@@ -218,6 +223,34 @@ pub fn adopt(asked: &Adopt) -> anyhow::Result<Adopted> {
     let text = link_files::fs::read_control(path, link_spec::MAX_BYTES, "a team's file")?.text;
     let team = link_agent_spec::parse_team_definition(&text)
         .with_context(|| format!("reading team {was}'s file"))?;
+    // Every setting by its name, so one added to a team's file doesn't
+    // build until it's decided here.
+    let link_agent_spec::TeamDefinition {
+        // Made again here, below.
+        id: _,
+        name: _,
+        shared: _,
+        // Agents it brought, each its own account's: [`members_here`]. An
+        // archive with another account's was refused before it came.
+        members: _,
+        access: _,
+        // Shown as what it is.
+        lead: _,
+        settings:
+            link_agent_spec::TeamSettings {
+                // Held to what an agent's own are: `opinions_here`.
+                agent: _,
+                memory:
+                    link_agent_spec::TeamMemory {
+                        enabled,
+                        semantic,
+                        daily_credits,
+                        // Its own members, by its rules.
+                        indexer: _,
+                        payer: _,
+                    },
+            },
+    } = &team;
     // Its order as it arrived, before its file is written again here.
     let in_order = order(&text, &team)?;
     let members = members_here(asked, &team)?;
@@ -230,13 +263,39 @@ pub fn adopt(asked: &Adopt) -> anyhow::Result<Adopted> {
             .unwrap_or_default()
     });
     set_shared(&mut table, name, rest.as_deref());
+    // The opinions its members share, and each member's own there, name
+    // no folder or chat here, as an agent's own spec doesn't.
+    let mut notes = Vec::new();
+    if *enabled {
+        let spends = match (semantic, daily_credits) {
+            (true, Some(credits)) => {
+                format!(", spending up to {credits} credits a day to search by meaning")
+            }
+            _ => String::new(),
+        };
+        notes.push(format!(
+            "Its members share a memory of its folder once it starts{spends}: lnk agent \
+             team-memory stop {name} turns it off"
+        ));
+    }
+    if let Some(shared) = table
+        .get_mut("settings")
+        .and_then(toml::Value::as_table_mut)
+    {
+        notes.extend(opinions_here(
+            shared,
+            "its members' shared opinions",
+            "<member>",
+        )?);
+    }
     if let Some(entries) = table.get_mut("member").and_then(toml::Value::as_table_mut) {
         for (member, entry) in entries.iter_mut() {
-            let (_, id) = &members[member];
-            entry
+            let (agent, id) = &members[member];
+            let entry = entry
                 .as_table_mut()
-                .with_context(|| format!("[member.{member}] isn't a table"))?
-                .insert("id".into(), id.clone().into());
+                .with_context(|| format!("[member.{member}] isn't a table"))?;
+            entry.insert("id".into(), id.clone().into());
+            notes.extend(opinions_here(entry, &format!("member {member}"), agent)?);
         }
     }
     // Its ID is reserved with its file aside under a name of Link's own,
@@ -270,10 +329,47 @@ pub fn adopt(asked: &Adopt) -> anyhow::Result<Adopted> {
     });
     Ok(Adopted {
         facts,
+        notes,
         next: format!("lnk agent team start {name}"),
         moves: Some(format!("lnk agent team move {name} --cloud <cloud>")),
         ..Adopted::default()
     })
+}
+
+/// `table`'s `agent`, the opinions `whose` in a team's file, as they're
+/// kept here ([`settings::arriving::behavior`]), and what to say of what
+/// wasn't: `agent` is the agent its commands name.
+fn opinions_here(table: &mut toml::Table, whose: &str, agent: &str) -> anyhow::Result<Vec<String>> {
+    let Some(opinions) = table.get("agent") else {
+        return Ok(Vec::new());
+    };
+    let mut opinions = opinions
+        .as_table()
+        .with_context(|| format!("{whose}: agent isn't a table"))?
+        .clone();
+    let schema = <link_agent_spec::Spec as link_files::schema::Specification>::format().current;
+    opinions.insert("schema".into(), i64::from(schema).into());
+    let kept = settings::arriving::behavior(
+        &toml::to_string(&opinions)?,
+        agent,
+        settings::arriving::Maker::Another,
+    )
+    .with_context(|| format!("reading {whose}"))?;
+    let mut here: toml::Table = toml::from_str(&kept.text)?;
+    here.remove("schema");
+    match here.is_empty() {
+        true => table.remove("agent"),
+        false => table.insert("agent".into(), here.into()),
+    };
+    let home = kept.files.map(|files| {
+        let own = "a folder of its own";
+        settings::arriving::home_note(&files.display().to_string(), own, agent)
+    });
+    Ok(home
+        .into_iter()
+        .chain(kept.notes)
+        .map(|note| format!("From {whose}: {note}"))
+        .collect())
 }
 
 /// Each member of `team`, by its name on the team: the agent it became
@@ -311,28 +407,60 @@ fn members_here(
 }
 
 /// Each of `agents`' grants of team `was`'s folder, under the team's name
-/// here, `name`: each sandbox file checked before any is saved, and those
-/// saved put back when a later one can't be.
+/// here, `name`: those changed put back when a later one can't be.
 fn regrant<'a>(agents: impl Iterator<Item = &'a str>, was: &str, name: &str) -> anyhow::Result<()> {
     let mut changed = Vec::new();
     for agent in agents {
-        let before = crate::sandbox_file::load(agent)?;
-        let mut after = before.clone();
-        if let Some(grant) = after.spec.teams.remove(was) {
-            after.spec.teams.insert(name.to_string(), grant);
-            after.check()?;
-            changed.push((agent, before, after));
-        }
-    }
-    for (n, (agent, _, after)) in changed.iter().enumerate() {
-        if let Err(err) = crate::sandbox_file::save(agent, after) {
-            for (agent, before, _) in &changed[..n] {
-                let _ = crate::sandbox_file::save(agent, before);
+        let renamed = crate::sandbox_file::change(
+            agent,
+            |read| {
+                let mut sandbox = read?;
+                let Some(grant) = sandbox.spec.teams.remove(was) else {
+                    return anyhow::Ok((None, None));
+                };
+                let had = sandbox.spec.teams.insert(name.to_string(), grant);
+                sandbox.check()?;
+                Ok((Some(sandbox), Some(had)))
+            },
+            |_, _| Ok(()),
+        );
+        match renamed {
+            Ok(Some(had)) => changed.push((agent, had)),
+            Ok(None) => {}
+            Err(err) => {
+                for (agent, had) in changed {
+                    link_format::Reported::reported(
+                        put_back(agent, was, name, had),
+                        "save the agent's sandbox file again",
+                    );
+                }
+                return Err(err);
             }
-            return Err(err);
         }
     }
     Ok(())
+}
+
+/// Agent `agent`'s grant of team `name`'s folder under `was` again, and
+/// what `name` `had` before.
+fn put_back(agent: &str, was: &str, name: &str, had: Option<TeamFolders>) -> anyhow::Result<()> {
+    crate::sandbox_file::change(
+        agent,
+        |read| {
+            let mut sandbox = read?;
+            let grant = sandbox.spec.teams.remove(name);
+            sandbox
+                .spec
+                .teams
+                .extend(had.map(|had| (name.to_string(), had)));
+            sandbox
+                .spec
+                .teams
+                .extend(grant.map(|grant| (was.to_string(), grant)));
+            Ok((Some(sandbox), ()))
+        },
+        |_, _| Ok(()),
+    )
 }
 
 /// Writes team `team`'s file at `path` from `table`, its members in

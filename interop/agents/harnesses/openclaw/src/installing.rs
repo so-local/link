@@ -8,7 +8,7 @@ pub(super) fn prefix() -> PathBuf {
 }
 
 /// [`prefix`] in home `home`.
-fn prefix_in(home: &Path) -> PathBuf {
+pub(super) fn prefix_in(home: &Path) -> PathBuf {
     home.join(".openclaw")
 }
 
@@ -22,7 +22,7 @@ pub(super) fn programs_root() -> PathBuf {
 /// Copies this program into the home, unless it's there as it is: the
 /// sandbox runs programs only from there.
 fn copy_self() -> anyhow::Result<()> {
-    let me = std::env::current_exe().within("finding this program")?;
+    let me = link_secretive::process::program().within("finding this program")?;
     let to = super::installed();
     if std::fs::read(&to).ok() == Some(std::fs::read(&me)?) {
         return Ok(());
@@ -58,6 +58,13 @@ pub(super) fn doctored() -> PathBuf {
     )
 }
 
+/// Whether its doctor has run for this release: a record that can't be
+/// read says it hasn't, so it runs again.
+pub(super) fn doctor_ran() -> bool {
+    home_files::read_in(&link_files::home_dir(), &doctored())
+        .is_ok_and(|ran| ran.as_deref() == Some(VERSION.as_bytes()))
+}
+
 pub(super) fn install(out: &mut Out) -> Result<Done, Report> {
     copy_self()?;
     if bin().is_file() {
@@ -65,7 +72,10 @@ pub(super) fn install(out: &mut Out) -> Result<Done, Report> {
     }
     // A new install is configured anew, whatever the last one left.
     configured().forget();
-    let _ = std::fs::remove_file(doctored());
+    link_format::aside_unless_missing(
+        AsRef::<std::path::Path>::as_ref(&doctored()),
+        std::fs::remove_file(doctored()),
+    );
     out.block(Note(sentence!(
         "Installing OpenClaw {} into {} (first time only).",
         VERSION.to_string(),
@@ -84,6 +94,8 @@ pub(super) fn install(out: &mut Out) -> Result<Done, Report> {
             "--runtime-only".as_ref(),
             "--version".as_ref(),
             VERSION.as_ref(),
+            "--node-version".as_ref(),
+            NODE_VERSION.as_ref(),
         ],
     )?;
     if !bin().is_file() {
@@ -100,9 +112,10 @@ pub(super) fn install(out: &mut Out) -> Result<Done, Report> {
 }
 
 /// `uninstall` (`link_core::uninstall`): it runs nothing of its own
-/// and keeps nothing outside the agents' folders, which are the harness
-/// module's (`agents`); what OpenClaw holds in each agent's home is
-/// said there, for `lnk secret list`.
+/// and keeps nothing outside the agents' folders but, on a Mac, temporary
+/// ones, which go. The agents' are the harness module's (`agents`); what
+/// OpenClaw holds in each agent's home is said there, for `lnk secret
+/// list`.
 pub(super) fn uninstall(args: &link_core::uninstall::Flags) -> Result<Done, Report> {
     use link_core::uninstall as u;
     let kept = u::Kept {
@@ -114,7 +127,11 @@ pub(super) fn uninstall(args: &link_core::uninstall::Flags) -> Result<Done, Repo
         }],
         ..Default::default()
     };
-    u::run(args, &kept, || Ok(()), |_| Ok(()))?;
+    let stop = || {
+        crate::workarounds::spawn_broker::clear_all()
+            .within("removing OpenClaw's temporary folders")
+    };
+    u::run(args, &kept, stop, |_| Ok(()))?;
     Ok(Done::shown())
 }
 
@@ -124,21 +141,17 @@ pub(super) fn uninstall(args: &link_core::uninstall::Flags) -> Result<Done, Repo
 /// connections' tokens, which the harness module lists.
 fn held(homes: &[(String, PathBuf)]) -> Vec<link_core::uninstall::Held> {
     use link_core::uninstall::Held;
-    let mut held = Vec::new();
-    for (agent, home) in homes {
-        let prefix = prefix_in(home);
-        let env = prefix.join(".env");
-        if env.is_file() {
-            held.push(Held {
-                what: link_core::uninstall::CredentialKind::HarnessToken.into(),
-                of: format!("{agent}'s OpenClaw gateway (LNK_OPENCLAW_GATEWAY_TOKEN)"),
-                kept: format!("{} (only yours)", env.display()),
-                may: format!(
-                    "Calls {agent}'s OpenClaw gateway on this machine as its operator: chats, \
-                     reads its conversations and changes its settings"
-                ),
-            });
-        }
-    }
-    held
+    let file = |home: &std::path::Path| prefix_in(home).join(".env");
+    harness::home_files::holding(homes, file, "LNK_OPENCLAW_GATEWAY_TOKEN")
+        .into_iter()
+        .map(|(agent, env)| Held {
+            what: link_core::uninstall::CredentialKind::HarnessToken.into(),
+            of: format!("{agent}'s OpenClaw gateway (LNK_OPENCLAW_GATEWAY_TOKEN)"),
+            kept: format!("{} (only yours)", env.display()),
+            may: format!(
+                "Calls {agent}'s OpenClaw gateway on this machine as its operator: chats, \
+                 reads its conversations and changes its settings"
+            ),
+        })
+        .collect()
 }

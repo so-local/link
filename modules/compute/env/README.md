@@ -11,16 +11,15 @@ on.
 
 ### Pages
 
-- [Environments](docs/services/environments/README.md): An environment is one file that says what a machine has before work starts, so every box made from it is set up the same way
-  - [Environments Guide](docs/services/environments/guide.md): Write an environment file, check it, then put it on a machine: a new box, a box you have, or the computer you type on
-  - [Environment Life Cycle](docs/services/environments/lifecycle.md): An environment is a file you keep, `env.toml`, and Local Link keeps a few records about it
+- [Environments](docs/services/environments/README.md): An environment is one file that says what a machine has before work starts
+  - [Environment Life Cycle](docs/services/environments/lifecycle.md): An environment goes from a file you write to a machine set up as the file says
   - [Environment Approvals](docs/services/environments/approval/README.md): Manage the permission an environment file needs to receive secrets you hold
   - [Environment Images](docs/services/environments/image/README.md): An environment image is a box's disk with the environment's setup stages already run, saved in your cloud account
 
 ### References
 
 - [Env Specification](docs/config/specs/env.md): An environment specification says what a machine has before work starts: its OS, where work starts, the values every run is given, the stages that set it up and the image they make, and the services it runs
-- [Env Commands](docs/more/reference/modules/compute/env.md): Every command the `env` module offers, from its declarations, in order of the resource each acts on
+- [Env Commands](docs/more/reference/modules/compute/env.md): Look up what each command does and the flags it takes
 
 ### Packages
 

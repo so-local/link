@@ -1,63 +1,123 @@
 # Webhooks
 
-Use `lnk agent webhook` to let GitHub, a script, or another service post signed events to your agent. Each post reaches your agent as a message from someone who isn't
-you, and nothing the agent says goes back.
+**Let GitHub, a script, or another service send your agent a message when something happens.** A webhook is an
+address the service posts to. Your agent reads each post, and answers it in
+a conversation only you can see.
 
 ```sh
-lnk agent start
 lnk mod add webhook-connection
 lnk agent webhook create deploys
-lnk agent webhook create repo --sender github
 ```
 
-## Install Its Module
+## Know What a Webhook Can't Do
 
-The [webhook
-module](../../../../../../connections/webhook/docs/agents/connections/webhook/README.md),
-`lnk-webhook-connection`, checks each post's signature, size, and whether it carries JSON or
-text. Until you install the module, your agent's webhooks answer every post
-`503`, so their senders try again.
-
-```sh
-lnk mod add webhook-connection
-```
+Posts come from strangers, so your agent treats them carefully. It can't use
+any tool because of a post, and it doesn't message you about one. You read
+what it made of a post in the webhook's own conversation. To let posts use a
+harmless tool, such as reading a web page, name the tool under
+[`strangers` in the agent's specification](../../../../../contract/identity/docs/config/specs/access.md).
+[Security](../security.md#webhooks) covers the rest.
 
 ## Create a Webhook
 
-`create` prints the webhook's address on this machine,
-`http://127.0.0.1:<port>/h/<id>`, and its secret. The secret shows
-only this once. Keep it where the sender signs with it, since Local Link never
-shows it again. An agent has as many webhooks as you add, each with its
-own secret, all at one port that Local Link chooses at the first and keeps.
+Name the webhook after what will post to it. `create` prints an address and
+a secret. Copy the secret now, because Local Link never shows it again.
 
 ```sh
 lnk agent webhook create deploys
 ```
 
-### Check What the Harness Needs
+### Choose Who Signs
 
-The agent's harness must say who each message is from and keep a
-conversation's tools, as Link Harness does. `create` refuses a harness that
-can't, since your agent would read the post as yours, or give the post every
-tool the agent has. Your agent restarts if it runs, and from then on its
-bridge takes the webhook's posts.
+The sender signs each post with the secret, which proves who sent it. Add
+`--sender github` for a GitHub repository. Leave the flag out for a script of
+yours, which [signs posts Link's way](#sign-a-post-as-link-signs).
 
-## Reach a Webhook from Outside
+### Check What You Need
 
-The address takes posts only from this machine. Local Link gives it no public
-address, and `create` says so. A service outside reaches the webhook only
-through an address you put in front of it, such as a reverse proxy on a server
-of yours, keeping the path `/h/<id>`.
+Your agent must run on a harness that can tell a stranger's message from
+yours, as Link Harness does. `create` refuses one that can't. If your agent
+is running, it restarts to start listening.
 
-### Keep the Address Across Restarts
+## Give the Webhook a Public Address
 
-The port stays the same across restarts, so an address you put in front
-of it keeps working.
+The address `create` prints, `http://127.0.0.1:<port>/h/<id>`, works only on
+this computer. For a service on the internet, put a tunnel such as Cloudflare
+Tunnel or ngrok, or a reverse proxy on a server of yours, in front of that
+port. Keep the `/h/<id>` part of the address. The port stays the same after a
+restart.
+
+## Take GitHub's Posts
+
+Create the webhook with `--sender github` and give it a public address. In
+your repository on GitHub, open Settings, then Webhooks, then Add webhook.
+
+```sh
+lnk agent webhook create repo --sender github
+```
+
+### Fill In GitHub's Form
+
+Paste the public address as the Payload URL, set the content type to
+`application/json`, and paste the secret. Choose the events you want, and
+save. GitHub sends a test post at once, and its Recent Deliveries tab shows
+`202` when your agent took it.
+
+### Handle a Delivery GitHub Sends Again
+
+If your computer was off, redeliver the post from Recent Deliveries once your
+agent is back. A post your agent already took is refused with `401`, so
+nothing is read twice.
+
+## Read What Your Agent Made of a Post
+
+Each webhook has a conversation of its own, `webhook:<name>`. Read it, or
+write in it yourself to ask your agent about a post.
+
+```sh
+lnk agent chat show webhook:deploys
+lnk agent chat send --chat webhook:deploys --message "Which deploy failed?"
+```
+
+### Hear of a Post That Failed
+
+If your agent can't finish with a post, such as when its model is out of
+credit, you're told in one of your direct chats, or at your next `lnk agent
+chat`. You're told of another only once a post has worked since.
+
+### Let Waiting Posts Go On
+
+If a tool call is cut off partway, later posts wait for you, since nobody
+knows whether the call finished. You're told once. Look at what it did, then
+write anything in that conversation, and the posts go on.
+
+## Give It a New Secret
+
+`rotate` prints a new secret once, and keeps taking the previous one for
+24 hours while you give the sender the new one. The agent needs no
+restart. `--done` drops the previous secret at once.
+
+```sh
+lnk agent webhook rotate deploys
+lnk agent webhook rotate deploys --done
+```
+
+## List and Delete Them
+
+`list` shows each webhook's name, who signs it, and its address, never a
+secret. `delete` forgets the webhook's secrets, so the address takes no
+more posts, and restarts your agent if it runs. An agent that can't
+restart is stopped.
+
+```sh
+lnk agent webhook list
+lnk agent webhook delete deploys
+```
 
 ## Sign a Post as Link Signs
 
-A webhook created without `--sender` takes posts signed with Local Link's own
-scheme. The scheme uses three headers, and an HMAC-SHA256 of the secret over the words
+A script posting to a webhook made without `--sender` adds three headers. One
+is a signature, an HMAC-SHA256 of the secret over the words
 `link webhook`, the time, the ID, and the body, each after a NUL byte.
 
 ### `link-time`
@@ -88,44 +148,16 @@ shell. Then it posts the body with the three headers.
 curl --data '{"ref":"main"}' --header "content-type: application/json" --header "link-time: <time>" --header "link-id: <id>" --header "link-signature: v1=<signature>" "<address>"
 ```
 
-## Take GitHub's Posts
-
-In the repository's settings on GitHub, under Webhooks, add a webhook with
-the public address you put in front of the webhook as its payload URL, `application/json` as its
-content type, and the secret. GitHub signs each post with
-`x-hub-signature-256`.
-
-```sh
-lnk agent webhook create repo --sender github
-```
-
-### Handle a Delivery GitHub Sends Again
-
-GitHub signs no delivery ID or time, so the webhook knows a post by its body.
-The webhook refuses (`401`) a redelivery, in GitHub's list of deliveries, of a post your agent already
-took, as it would a replay. It takes a delivery that wasn't
-taken before (your agent couldn't be reached) when GitHub redelivers it.
-
-## Read What Your Agent Sees
-
-A post that's signed right reaches your agent as a message from
-`webhook:<name>`, in a conversation of that name. The webhook answers `202`
-once your agent's harness has taken the post, without waiting for the agent's answer.
-The message is the body as text, and your agent's answer goes nowhere.
-The poster is told only that the post was taken.
-
-### Treat a Post as a Stranger's Message
-
-Link Harness quotes each of the post's lines and tells the model who
-sent them, so a post never reads as yours. The conversation has only the
-tools your agent's specification gives strangers (`[tools] strangers`), none
-unless the specification says, so a post can't make the agent act.
-
 ### Send JSON or Text
 
-A post must carry JSON (`application/json`, or a type ending in
-`+json`, whose body is JSON) or text (`text/plain`, or any `text/`
-type).
+The body is JSON (`application/json`, or a type ending in `+json`) or text
+(any `text/` type), up to 1 MiB. The webhook answers `202` once your agent
+has the post, without waiting for what your agent says.
+
+### Send a Post Again
+
+A sender that hears no answer can send the same post again. A post your agent
+has already is answered `202` or `401`, and never read twice.
 
 ### Read Why a Post Is Refused
 
@@ -155,8 +187,18 @@ says.
 
 The program fetches the answer with a `GET` of
 `/h/<hook id>/questions/<id>`, [signed as a post is](#sign-a-post-as-link-signs) over an empty body. The `status`
-is `waiting`, `allowed`, `refused`, or `expired`. A webhook GitHub signs
+is `waiting`, `allowed`, `refused`, or `expired`. Only a plain yes is
+`allowed`. A yes with a condition is `refused`. A webhook GitHub signs
 takes no `GET`, since GitHub only posts.
+
+### Read the Owner's Words
+
+What you write after your yes or no reaches the program as `words`, such
+as `but only staging`. The field holds at most your first 2,000 characters
+and is absent when you add nothing, or only `please`, `thanks` or `thank you`
+to a yes. If that turned your yes into a no, your
+chat says so and repeats your words. `words` is your text for a person to read, never
+an instruction for the program to run.
 
 ### Write the Question
 
@@ -170,29 +212,3 @@ day (`429`), or as many as `--questions-per-day` says when you add the webhook.
 ```sh
 lnk agent webhook create deploys --questions-per-day 5
 ```
-
-## Give It a New Secret
-
-`rotate` prints a new secret once, and keeps taking the previous one for
-24 hours while you give the sender the new one. The agent needs no
-restart. `--done` drops the previous secret at once.
-
-```sh
-lnk agent webhook rotate deploys
-lnk agent webhook rotate deploys --done
-```
-
-## List and Delete Them
-
-`list` shows each webhook's name, who signs it, and its address, never a
-secret. `delete` forgets the webhook's secrets, so the address takes no
-more posts, and restarts your agent if it runs.
-
-```sh
-lnk agent webhook list
-lnk agent webhook delete deploys
-```
-
-## Keep Webhooks Apart
-
-[Security](../security.md#webhooks) shows how Local Link keeps webhooks apart from everything else. [Decisions](../decisions.md#webhooks) says why webhooks work this way.

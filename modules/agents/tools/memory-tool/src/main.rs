@@ -13,9 +13,6 @@
 //! from `lnk model serve` (`semantic`); without it, or with the address
 //! empty, by words.
 //!
-//! `--notes <file>` offers `remember`, which writes the agent's notes
-//! there, at most `--notes-most` bytes.
-//!
 //! `serve-many <socket> [<agents>]` serves every agent `<agents>` names
 //! from one process, on a Unix socket, each session its first line's
 //! agent's, and each agent a session binds as its bridges reach it
@@ -43,20 +40,15 @@
 //! nothing to do, and `command <folder> <state> [<agent>]` serves the
 //! folder, with the agent's conversations and skills in its own folder
 //! `<agent>` when Link names it, its index in `<state>` and meaning from the spec's model (else
-//! [`DEFAULT_MODEL`]; `none`, by words only), served for it, and the
-//! agent's notes where Link names them (`LNK_MEMORY_NOTES`), every call
-//! allowed (they only read, or write the notes alone).
-
-use std::path::{Path, PathBuf};
+//! [`DEFAULT_MODEL`]; `none`, by words only), served for it, every call
+//! allowed (they only read).
 
 use anyhow::{Context, ensure};
 use link_format::{Done, Out, Product, Prose, Report, Sentence, Usage, cmd, phrase, sentence};
 use link_memory_tool::cli::{self, Command};
-use link_memory_tool::notes::{self, Notes};
 use link_memory_tool::semantic::DEFAULT_MODEL;
-use link_memory_tool::{extract, mcp, service};
+use link_memory_tool::{extract, service};
 use link_memory_tool_contract::declared::{Agents, Launch};
-use link_memory_tool_contract::{FROM_ENV, NOTES_ENV};
 
 /// The index's file, in the state folder the harness module gives it.
 const INDEX: &str = "index.sqlite";
@@ -66,16 +58,14 @@ const NO_MODEL: &str = "none";
 
 /// What the agent's spec says of its memory (`LNK_MEMORY_SPEC`, its
 /// `[tool.memory]` as JSON): the embedding model, `none` to search by
-/// words only, the most a search gives, and the most its notes hold
-/// (`"4 KB"`). Without it, the engine's own.
+/// words only, and the most a search gives. Without it, the engine's
+/// own.
 #[derive(Default, serde::Deserialize)]
 struct Opinions {
     #[serde(default)]
     model: Option<String>,
     #[serde(default)]
     tokens: Option<usize>,
-    #[serde(default)]
-    notes: Option<String>,
 }
 
 impl Opinions {
@@ -106,23 +96,7 @@ impl Opinions {
             link_memory_tool_contract::SPEC_ENV,
             link_memory_tool::mcp::tokens_max()
         );
-        spec.notes_most()?;
         Ok(spec)
-    }
-
-    /// The most the notes hold, in bytes, as the spec says.
-    fn notes_most(&self) -> anyhow::Result<Option<u64>> {
-        let Some(notes) = &self.notes else {
-            return Ok(None);
-        };
-        let most = link_agent_spec::size(notes)
-            .with_context(|| format!("{}: notes", link_memory_tool_contract::SPEC_ENV))?;
-        ensure!(
-            most > 0,
-            "{}: notes is at least a byte",
-            link_memory_tool_contract::SPEC_ENV
-        );
-        Ok(Some(most))
     }
 }
 
@@ -184,6 +158,7 @@ fn try_main(out: &mut Out) -> anyhow::Result<Done> {
             let config = service::Config {
                 idle: (!many.stay).then_some(service::IDLE),
                 write_every: service::WRITE_EVERY,
+                close_after: Some(service::CLOSE_AFTER),
                 cache: many.cache,
                 peer: many.peer.as_deref().map(service::user_id).transpose()?,
                 group: many
@@ -196,6 +171,7 @@ fn try_main(out: &mut Out) -> anyhow::Result<Done> {
                 bridges: many.bridges,
                 // Its check hook holds the two together.
                 embed: many.embed_url.zip(many.embed),
+                until_input_ends: many.until_input_ends,
             };
             // Its caches are its own: no one else on the machine reads them.
             // SAFETY: umask only sets this process's file mode mask.
@@ -222,8 +198,7 @@ fn try_main(out: &mut Out) -> anyhow::Result<Done> {
         Command::MemoryToolSearch(_)
         | Command::MemoryToolRead(_)
         | Command::MemoryToolList(_)
-        | Command::MemoryToolLinks(_)
-        | Command::MemoryToolRemember(_) => Err(anyhow::anyhow!(
+        | Command::MemoryToolLinks(_) => Err(anyhow::anyhow!(
             "memory's calls are a model's, made through serve"
         )),
         Command::LaunchShow(cli::LaunchShowArgs {
@@ -232,7 +207,7 @@ fn try_main(out: &mut Out) -> anyhow::Result<Done> {
             agent: own,
             data,
         }) => {
-            let me = std::env::current_exe().context("finding this program")?;
+            let me = link_secretive::process::program().context("finding this program")?;
             // The agent's opinions, from its spec, when Link gives them.
             let spec = Opinions::from_env()?;
             let model = spec.model.clone().unwrap_or_else(|| DEFAULT_MODEL.into());
@@ -246,9 +221,6 @@ fn try_main(out: &mut Out) -> anyhow::Result<Done> {
                 embed: model.clone(),
                 tokens: spec.tokens.and_then(|n| u16::try_from(n).ok()),
                 embed_url: None,
-                notes: None,
-                notes_most: None,
-                from_others: false,
                 index_memory: None,
                 reserve: None,
                 file_most: None,
@@ -261,19 +233,7 @@ fn try_main(out: &mut Out) -> anyhow::Result<Done> {
             // What its memory may spend: each key of its spec's, else Link's.
             spending()?.serve_with(&mut serve);
             // Its calls that only read, as its contract declares them.
-            let mut allow: Vec<String> = link_memory_tool_contract::reads()?;
-            // The agent's notes, where Link says it may write them.
-            if let Some(file) = std::env::var_os(NOTES_ENV).filter(|f| !f.is_empty()) {
-                let most = spec.notes_most()?.unwrap_or(notes::MOST);
-                // Checked here, so a start says what's wrong.
-                Notes::new(own.as_deref().unwrap_or(&folder), Path::new(&file), most)?;
-                serve.notes = Some(PathBuf::from(file));
-                serve.notes_most = Some(most);
-                // Sent others' messages, its harness names each call's
-                // conversation, and only the owner's are noted in.
-                serve.from_others = std::env::var_os(FROM_ENV).is_some_and(|v| v == "1");
-                allow.push(mcp::REMEMBER.into());
-            }
+            let allow: Vec<String> = link_memory_tool_contract::reads()?;
             let launch = Launch {
                 argv: std::iter::once(me.display().to_string())
                     .chain(cli::serve_argv(&serve))
@@ -288,6 +248,11 @@ fn try_main(out: &mut Out) -> anyhow::Result<Done> {
                 programs: vec![extract::MODULE.to_string()],
             };
             out.data(format!("{}\n", serde_json::to_string(&launch)?).as_bytes());
+            Ok(())
+        }
+        Command::ProgressShow(cli::ProgressShowArgs { state }) => {
+            let progress = link_memory_tool::progress(&state.join(INDEX))?;
+            out.data(format!("{}\n", serde_json::to_string(&progress)?).as_bytes());
             Ok(())
         }
     };
@@ -348,10 +313,10 @@ fn bridged(bridge: cli::MemoryToolBridgeArgs) -> anyhow::Result<service::One> {
             key: binding.key,
             files: Some(bridge.socket),
             storage: bridge.store.map(|socket| StorageAt {
+                chats: Vec::new(),
                 places: Places(places),
                 socket: Some(socket),
             }),
-            notes: bridge.notes_most,
         },
         team,
         cache: bridge.cache,

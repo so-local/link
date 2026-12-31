@@ -209,59 +209,10 @@ impl reqwest::dns::Resolve for PublicOnly {
 }
 
 /// Whether `ip` is on the public internet: not this machine, a private
-/// or link-local network, or a range kept for other uses, including an
-/// IPv4 address carried in IPv6.
+/// or link-local network, or a range kept for other uses, by the list a
+/// sandbox's proxy refuses by ([`link_types::reserved`]).
 pub fn is_public(ip: IpAddr) -> bool {
-    match ip {
-        IpAddr::V4(v4) => {
-            let [a, b, c, _] = v4.octets();
-            !(v4.is_unspecified()
-                || v4.is_loopback()
-                || v4.is_private()
-                || v4.is_link_local()
-                || v4.is_broadcast()
-                || v4.is_documentation()
-                || v4.is_multicast()
-                || a == 0
-                || a >= 240
-                || (a == 100 && (64..128).contains(&b))
-                || (a == 192 && b == 0 && c == 0)
-                || (a == 192 && b == 88 && c == 99)
-                || (a == 198 && (b == 18 || b == 19)))
-        }
-        IpAddr::V6(v6) => {
-            let s = v6.segments();
-            if let Some(v4) = v6.to_ipv4() {
-                // Mapped (::ffff:a.b.c.d) and compatible (::a.b.c.d).
-                return is_public(IpAddr::V4(v4));
-            }
-            let embedded = |hi: u16, lo: u16| {
-                IpAddr::V4(Ipv4Addr::new(
-                    (hi >> 8) as u8,
-                    hi as u8,
-                    (lo >> 8) as u8,
-                    lo as u8,
-                ))
-            };
-            if s[0] == 0x64 && s[1] == 0xff9b && s[2..6] == [0, 0, 0, 0] {
-                return is_public(embedded(s[6], s[7]));
-            }
-            if s[0] == 0x2002 {
-                return is_public(embedded(s[1], s[2]));
-            }
-            !(v6.is_unspecified()
-                || v6.is_loopback()
-                || v6.is_multicast()
-                || (s[0] & 0xfe00) == 0xfc00
-                || (s[0] & 0xffc0) == 0xfe80
-                || (s[0] & 0xffc0) == 0xfec0
-                || (s[0] == 0x2001 && s[1] == 0x0db8)
-                // Teredo, and the local NAT64 prefix (64:ff9b:1::/48),
-                // which carry a v4 address elsewhere.
-                || (s[0] == 0x2001 && s[1] == 0)
-                || (s[0] == 0x64 && s[1] == 0xff9b && s[2] == 1))
-        }
-    }
+    !link_types::reserved(ip)
 }
 
 /// How a plain `http://` call finds its host: `localhost`, and every name
@@ -464,6 +415,23 @@ mod tests {
                 "{name}"
             );
         }
+    }
+
+    /// What a sandbox's proxy refuses for its range, a public-only client
+    /// does: a cloud's host for its machines too, at a public address.
+    #[test]
+    fn a_clouds_host_for_its_machines_is_not_public() {
+        for ip in [
+            "168.63.129.16",
+            "::ffff:168.63.129.16",
+            "64:ff9b::168.63.129.16",
+            "169.254.169.254",
+            "::1",
+        ] {
+            assert!(!is_public(ip.parse().unwrap()), "{ip}");
+        }
+        assert!(is_public("168.63.129.17".parse().unwrap()));
+        assert!(is_public("2606:4700::1111".parse().unwrap()));
     }
 
     /// A metadata server's client finds its name at its address alone,

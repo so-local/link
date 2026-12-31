@@ -9,6 +9,8 @@ use std::path::Path;
 
 use link_service as service;
 
+pub mod held;
+
 pub use link_service::{Job, open_log, start_path, unload_other, uptime};
 
 /// How many of [`spawn_logged`]'s streams are still being copied.
@@ -107,11 +109,24 @@ pub fn boot_unit(agent: &str) -> String {
 }
 
 /// What [`boot_unit`] runs: `lnk agent start` of agent `agent`, by its
-/// ID, as its owner's start did, its output in its log, `job`'s. A boot
+/// ID, its output in its log, `job`'s. A need nobody
+/// answered refuses the start, which `lnk agent show` says. A boot
 /// clears the runtime folder, and with it the sockets and files its
 /// start made beside its service (its sandbox's network, its `/etc`
 /// files), which its service alone doesn't make again.
 fn boot_job(agent: &str, job: &Job) -> anyhow::Result<Job> {
+    Ok(Job {
+        argv: start_argv(agent),
+        env: link_service::handed_env(),
+        workdir: link_files::home_dir(),
+        log: job.log.clone(),
+    })
+}
+
+/// `lnk agent start` of agent `agent`, by its ID, where nobody is there
+/// to answer: it answers nothing (no `--yes`), so what its harness asks for
+/// that nobody answered refuses it.
+fn start_argv(agent: &str) -> Vec<String> {
     let target = match crate::settings::Settings::load_without_keys(agent)
         .ok()
         .and_then(|settings| settings.agent_id().map(str::to_string))
@@ -123,25 +138,35 @@ fn boot_job(agent: &str, job: &Job) -> anyhow::Result<Job> {
         .get_program()
         .to_string_lossy()
         .into_owned();
-    Ok(Job {
-        argv: vec![
-            lnk,
-            "agent".into(),
-            "start".into(),
-            "--agent".into(),
-            target,
-            "--yes".into(),
-        ],
-        env: link_service::handed_env(),
-        workdir: link_files::home_dir(),
-        log: job.log.clone(),
-    })
+    vec![
+        lnk,
+        "agent".into(),
+        "start".into(),
+        "--agent".into(),
+        target,
+    ]
+}
+
+/// Starts agent `agent` anew from its own bridge, which that start stops:
+/// by the unit a boot starts it with, where systemd runs it, else in a
+/// session of its own.
+pub fn start_anew(agent: &str) -> anyhow::Result<()> {
+    let unit = boot_unit(agent);
+    if service::unit_path_of(&unit).exists()
+        && service::systemctl(&["restart", "--no-block", &unit]).is_ok()
+    {
+        return Ok(());
+    }
+    let log = link_files::layout::AgentData::Logs
+        .at(&link_files::installation_dir(), agent)
+        .join("bridge.log");
+    crate::bridges::spawn_detached(&start_argv(agent), &crate::settings::config_of(agent), &log)
 }
 
 /// Whether `service` (a launchd label or systemd unit) could be one of
 /// Link's own: they all start `link.` or `lnk-`.
 pub fn is_links(service: &str) -> bool {
-    service.starts_with("link.") || service.starts_with("lnk-")
+    link_harness_contract::harness::is_links_service(service)
 }
 
 /// Installs agent `agent`'s service for `job` and (re)starts it, with
@@ -156,19 +181,31 @@ pub fn start(agent: &str, job: &Job, bridge: Option<&Job>) -> anyhow::Result<()>
     // Enabled before the start, whose reload of systemd reads it too.
     service::start_at_boot(&boot_unit(agent), &boot_job(agent, job)?)?;
     service::start_all(&services)?;
+    crate::unstarted::forget(agent);
     service::keep_after_logout("Your agent");
     Ok(())
 }
 
 /// Stops agent `agent`'s service and removes it, so it doesn't start at
-/// login; and the service carrying its connections, if it has one.
+/// login; and the service carrying its connections, if it has one. Every
+/// step is done whatever another's error, each of which it returns. One
+/// whose services can't be told is an error too ([`held::known`]).
 pub fn stop(agent: &str) -> anyhow::Result<()> {
+    held::known(agent)?;
     // Both, then systemd reloaded once for them.
-    stop_before_start(agent)?;
-    service::forget_at_boot(&boot_unit(agent))?;
+    let stopped = stop_before_start(agent);
+    let forgotten = service::forget_at_boot(&boot_unit(agent));
     service::reload();
     remove_calendar(agent);
-    Ok(())
+    all([stopped, forgotten])
+}
+
+/// What several steps, each done whatever became of the others, came to:
+/// one error saying each that failed.
+fn all(steps: impl IntoIterator<Item = anyhow::Result<()>>) -> anyhow::Result<()> {
+    let failed = steps.into_iter().filter_map(Result::err);
+    let one = failed.reduce(|first, next| anyhow::anyhow!("{first:#}; {next:#}"));
+    one.map_or(Ok(()), Err)
 }
 
 /// Has the service manager forget agent `agent`'s services, once
@@ -226,14 +263,28 @@ pub fn remove_calendar(agent: &str) {
 /// the calendar starting a runner for an agent that's gone.
 pub fn take_calendar(agent: &str) -> anyhow::Result<()> {
     let record = calendar_record(agent);
-    let Some(argv) = std::fs::read(&record)
-        .ok()
-        .and_then(|bytes| link_files::saved::parse_json::<Calendar>(&bytes).ok())
-        .map(|calendar| calendar.remove)
-        .filter(|argv| argv.len() > 1)
-    else {
-        return Ok(());
+    let reading = || format!("reading {}", record.display());
+    let bytes = match std::fs::read(&record) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        read => read.within(reading())?,
     };
+    let argv = match link_files::saved::parse_json::<Calendar>(&bytes) {
+        Ok(calendar) => calendar.remove,
+        // Damaged: the entry goes by its label, as the scheduler removes it.
+        Err(err) => {
+            let program = link_core::find_module("scheduler-tool")
+                .ok_or(err)
+                .within(reading())?;
+            let label = crate::settings::key_of(agent);
+            let remove = link_scheduler_tool_contract::cli::CronUninstallArgs { label };
+            [vec![program.display().to_string()], remove.argv()].concat()
+        }
+    };
+    anyhow::ensure!(
+        !argv.is_empty(),
+        "{} names no command to take its calendar entry away",
+        record.display()
+    );
     let output = link_secretive::process::command(&argv[0])
         .args(&argv[1..])
         .output()
@@ -243,7 +294,7 @@ pub fn take_calendar(agent: &str) -> anyhow::Result<()> {
         "{}",
         String::from_utf8_lossy(&output.stderr).trim()
     );
-    let _ = std::fs::remove_file(&record);
+    link_format::aside_unless_missing(&record, std::fs::remove_file(&record));
     Ok(())
 }
 
@@ -273,22 +324,55 @@ pub fn file(agent: &str) -> std::path::PathBuf {
     }
 }
 
+/// Removes the record that keeps the agent keyed `key` in the shared
+/// harness of folder `dir`, through that folder's handle and never a link
+/// left in it; only one at least `aged` old, where that's given. Whether
+/// it's gone.
+pub fn leave_shared(dir: &std::path::Path, key: &str, aged: Option<std::time::Duration>) -> bool {
+    let name = std::ffi::OsString::from(format!("{key}.json"));
+    let removed = link_files::nofollow::Dir::open_unlinked(dir)
+        .and_then(|dir| dir.folder(crate::settings::SHARED_RECORDS.as_ref()))
+        .and_then(|records| {
+            if let Some(aged) = aged {
+                let at = records.open_entry(&name)?.metadata()?.modified()?;
+                // One written since the clock was put back is new.
+                if at.elapsed().unwrap_or_default() < aged {
+                    return Ok(false);
+                }
+            }
+            records.remove_file(&name).map(|()| true)
+        });
+    match removed {
+        Ok(gone) => gone,
+        Err(err) => {
+            let gone = err.kind() == std::io::ErrorKind::NotFound;
+            link_format::aside_unless_missing(&dir.join(name), Err(err));
+            gone
+        }
+    }
+}
+
 /// [`stop`], before a [`start`], which reloads systemd once for both.
 /// A stop of one that ran is timed ([`crate::times`]). An agent its
 /// owner's shared harness serves leaves it: it serves the rest without
-/// it; and this machine's one bridge stops carrying it.
+/// it; and this machine's one bridge stops carrying it. A bridge that
+/// can't be stopped never keeps the agent itself running.
 pub fn stop_before_start(agent: &str) -> anyhow::Result<()> {
     let stopping = crate::times::Stopping::begin(main_pids(agent));
     if let Ok(owner) = crate::settings::owner_of(agent) {
         let key = crate::settings::key_of(agent);
-        let _ = std::fs::remove_file(crate::settings::shared_record_of(&owner, &key));
+        leave_shared(&crate::settings::shared_harness_of(&owner), &key, None);
     }
     // This machine's one bridge, where it carries it, lets it go.
     crate::bridges::leave(agent);
-    if bridge_installed(agent) {
-        service::stop_before_start(&bridge_label(agent), &bridge_unit(agent))?;
-    }
-    service::stop_before_start(&label(agent), &unit_name(agent))?;
+    let bridge = match bridge_installed(agent) {
+        true => service::stop_before_start(&bridge_label(agent), &bridge_unit(agent)),
+        false => Ok(()),
+    };
+    let own = service::stop_before_start(&label(agent), &unit_name(agent));
+    all([own, bridge])?;
+    // Its own bridge may have marked it asleep until it was stopped.
+    crate::idle::forget(&crate::settings::key_of(agent));
     stopping.stopped(agent);
     Ok(())
 }
@@ -298,6 +382,12 @@ fn bridge_installed(agent: &str) -> bool {
         true => service::plist_path_of(&bridge_label(agent)).exists(),
         false => service::unit_path_of(&bridge_unit(agent)).exists(),
     }
+}
+
+/// Whether the service carrying agent `agent`'s connections alone runs:
+/// awake or asleep, the agent's port may be held by it.
+pub fn bridge_running(agent: &str) -> bool {
+    service::running(&bridge_label(agent), &bridge_unit(agent))
 }
 
 /// Stops the service carrying agent `agent`'s connections, if it has one.
@@ -323,16 +413,52 @@ pub fn foreground_lock(agent: &str) -> anyhow::Result<std::fs::File> {
         .open(path)?;
     lock.try_lock()
         .map_err(|_| anyhow::anyhow!("your agent is already running in another terminal"))?;
-    // Its process, for `lnk agent list --json` (`processes`).
-    let _ = lock.set_len(0);
-    let _ = std::io::Write::write_all(&mut &lock, std::process::id().to_string().as_bytes());
+    foreground_child(&lock, None);
     Ok(lock)
 }
 
+/// Says in `lock`, the [`foreground_lock`] this process holds, that it
+/// runs `child`, if any: this process's number, for `lnk agent list
+/// --json` (`processes`), then the child's and when it started, for a stop
+/// to find once this process was killed and holds the lock no more.
+pub fn foreground_child(lock: &std::fs::File, child: Option<u32>) {
+    let started = child.and_then(|child| Some((child, service::started(child)?)));
+    let said = match started {
+        Some((child, start)) => format!("{}\n{child} {start}\n", std::process::id()),
+        None => format!("{}\n", std::process::id()),
+    };
+    let wrote = lock
+        .set_len(0)
+        .and_then(|()| std::os::unix::fs::FileExt::write_all_at(lock, said.as_bytes(), 0));
+    link_format::Reported::reported(wrote, "write the processes into the foreground lock");
+}
+
+/// The process the foreground lock at `lock` names as its holder's.
+fn foreground_owner(lock: &Path) -> Option<u32> {
+    let said = std::fs::read_to_string(lock).ok()?;
+    said.lines().next()?.trim().parse().ok()
+}
+
+/// What a start of agent `agent` in a terminal still runs though the start
+/// itself was killed, so its lock is free: its child and when it started.
+fn foreground_left(agent: &str) -> Option<(u32, u64)> {
+    let lock = foreground(agent).ok().filter(|lock| !locked(lock))?;
+    let said = std::fs::read_to_string(lock).ok()?;
+    let (child, start) = said.lines().nth(1)?.split_once(' ')?;
+    let (child, start) = (child.parse().ok()?, start.parse().ok()?);
+    // One that can't be looked at may run, so it's never passed over.
+    let live = service::live(child, start).unwrap_or_else(|why| {
+        link_format::daemon::warn!("looking at what {agent}'s terminal left: {why:#}");
+        true
+    });
+    live.then_some((child, start))
+}
+
 /// Whether agent `agent` runs in the foreground somewhere
-/// ([`foreground_lock`]).
+/// ([`foreground_lock`]), or what it ran there outlived a killed start.
 pub fn foreground_running(agent: &str) -> bool {
-    link_files::try_installation_dir().is_ok() && foreground(agent).is_ok_and(|lock| locked(&lock))
+    link_files::try_installation_dir().is_ok()
+        && (foreground(agent).is_ok_and(|lock| locked(&lock)) || foreground_left(agent).is_some())
 }
 
 /// Where [`foreground_lock`] is: the lock of agent `agent`'s run in a
@@ -352,6 +478,21 @@ fn main_pids(agent: &str) -> Vec<u32> {
     .into_iter()
     .flatten()
     .collect()
+}
+
+/// The lock every `lnk agent harness run` of agent `agent` shares while it
+/// runs in the sandbox, which its start with none holds alone while it sets
+/// aside what the sandbox left.
+pub fn inside_lock(agent: &str) -> anyhow::Result<std::fs::File> {
+    let path = link_files::lock_path(&crate::settings::config_of(agent).join("inside"))?;
+    if let Some(dir) = path.parent() {
+        link_files::create_private_dir(dir)?;
+    }
+    Ok(std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(path)?)
 }
 
 /// The processes agent `agent` runs as: its service's and its connections'
@@ -392,8 +533,7 @@ fn processes_of(agent: &str, main: Option<u32>, bridge: Option<u32>) -> serde_js
         && link_files::try_installation_dir().is_ok()
         && locked(&lock)
     {
-        let pid = std::fs::read_to_string(&lock).ok();
-        pids.extend(pid.and_then(|p| p.trim().parse::<u32>().ok()));
+        pids.extend(foreground_owner(&lock));
     }
     let group = main.and_then(|pid| own_group(pid, &unit_name(agent)));
     let groups: Vec<String> = group
@@ -416,42 +556,63 @@ fn own_group(pid: u32, unit: &str) -> Option<String> {
 /// Stops agent `agent` running in a terminal (`lnk agent start
 /// --foreground`), as a SIGTERM to the process holding its lock, which
 /// passes it on to its harness: false when none runs there. Waits for it
-/// to let go of the lock, as long as a harness has to stop
-/// ([`crate::waits::HarnessWaits::stop`]).
-#[expect(
-    clippy::disallowed_methods,
-    reason = "polls a stopping agent until it ends"
-)]
+/// to let go of the lock and for that same owner to exit, as long as a
+/// harness has to stop ([`crate::waits::HarnessWaits::stop`]). Where that
+/// process was killed, what it left running is ended itself.
 pub fn stop_foreground(agent: &str) -> anyhow::Result<bool> {
     if !foreground_running(agent) {
         return Ok(false);
     }
+    let wait = crate::waits::HarnessWaits::get().stop();
+    if let Some((child, start)) = foreground_left(agent) {
+        service::Tree::from(child, start)?.end(&format!("{agent}'s killed start"), wait)?;
+        return Ok(true);
+    }
     let lock = foreground(agent)?;
-    let pid = std::fs::read_to_string(&lock)
-        .ok()
-        .and_then(|p| p.trim().parse::<i32>().ok())
+    let pid = foreground_owner(&lock)
+        .and_then(|pid| i32::try_from(pid).ok())
         .filter(|&pid| pid > 1)
         .within("its terminal's process isn't said: Ctrl-C there stops it")?;
-    // Timed as a service's stop is, until its terminal's lock lets go.
+    let start = service::started(pid as u32)
+        .within("its terminal's process identity can't be read: Ctrl-C there stops it")?;
+    // Timed as a service's stop is, until this owner has finished.
     let stopping = crate::times::Stopping::begin(Vec::new());
     #[cfg(unix)]
     // SAFETY: a signal to the one process, never a group.
     unsafe {
         libc::kill(pid, libc::SIGTERM)
     };
-    // As long as its harness may take to finish the turns it's answering,
-    // and exit.
+    wait_foreground(agent, &lock, || service::live(pid as u32, start), wait)?;
+    stopping.ended(agent);
+    Ok(true)
+}
+
+/// The run lock and the captured owner's exit are separate boundaries.
+/// `wait` bounds both together; an observation failure never acknowledges
+/// that the owner stopped.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "polls a stopping agent until its lock and owner have ended"
+)]
+fn wait_foreground(
+    agent: &str,
+    lock: &Path,
+    mut owner_live: impl FnMut() -> anyhow::Result<bool>,
+    wait: std::time::Duration,
+) -> anyhow::Result<()> {
     let start = std::time::Instant::now();
-    let wait = crate::waits::HarnessWaits::get().stop();
-    while locked(&lock) {
+    loop {
+        let running = locked(lock);
+        let owner = owner_live()?;
+        if !running && !owner {
+            return Ok(());
+        }
         anyhow::ensure!(
             start.elapsed() < wait,
             "{agent} in its terminal didn't stop: Ctrl-C there stops it"
         );
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
-    stopping.ended(agent);
-    Ok(true)
 }
 
 fn locked(path: &Path) -> bool {
@@ -461,10 +622,26 @@ fn locked(path: &Path) -> bool {
         .is_ok_and(|lock| lock.try_lock().is_err())
 }
 
+#[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
+mod foreground_tests;
+
+/// Whether agent `agent` is asleep for being idle, its service stopped,
+/// with the bridge there that starts it at its next message.
+fn asleep(agent: &str) -> bool {
+    let key = crate::settings::key_of(agent);
+    crate::idle::asleep(&key) && (bridge_running(agent) || crate::bridges::carries(&key))
+}
+
 /// Whether agent `agent` runs, as its background service or in a
-/// terminal.
+/// terminal, awake or asleep.
 pub fn running_anywhere(agent: &str) -> bool {
     running(agent) || foreground_running(agent)
+}
+
+/// Whether agent `agent` runs anywhere or will by itself: its service
+/// is installed, though its process crashed and waits to start again.
+pub fn on_duty(agent: &str) -> bool {
+    installed(agent) || running_anywhere(agent)
 }
 
 /// Whether each of `agents` runs, as [`running_anywhere`] says: their
@@ -477,7 +654,7 @@ pub fn running_anywhere_each(agents: &[String]) -> Vec<bool> {
     service::running_each(&services)
         .into_iter()
         .zip(agents)
-        .map(|(running, agent)| running || foreground_running(agent))
+        .map(|(running, agent)| running || asleep(agent) || foreground_running(agent))
         .collect()
 }
 
@@ -489,16 +666,30 @@ pub fn running_each(agents: &[String]) -> Vec<bool> {
         .map(|agent| (label(agent), unit_name(agent)))
         .collect();
     service::running_each(&services)
+        .into_iter()
+        .zip(agents)
+        .map(|(running, agent)| running || asleep(agent))
+        .collect()
 }
 
-/// Agent `agent`'s service: whether it runs, its process, its restarts.
+/// Agent `agent`'s service: whether it runs now, its process, its
+/// restarts.
 pub fn status(agent: &str) -> service::Status {
     service::status(&label(agent), &unit_name(agent))
 }
 
-/// Whether agent `agent`'s service is installed and its process running.
+/// Whether agent `agent` runs as its background service: its process
+/// running, or asleep for being idle. One asleep is on duty as much as
+/// one awake: a change restarts it, and a stop or a pause ends it.
 pub fn running(agent: &str) -> bool {
-    service::running(&label(agent), &unit_name(agent))
+    service::running(&label(agent), &unit_name(agent)) || asleep(agent)
+}
+
+/// Whether agent `agent`'s service is installed, whether or not its
+/// process runs now: one that crashed and waits to start again runs none,
+/// and comes back as it was last made.
+pub fn installed(agent: &str) -> bool {
+    service::managed() && file(agent).exists()
 }
 
 /// Stops and disables services a harness installed for itself (launchd
@@ -519,9 +710,12 @@ pub fn disable_foreign(services: &[String]) {
                     .and_then(|at| crate::migrating::stopped_service(&at).ok())
                 {
                     if let Some(folder) = kept.parent() {
-                        let _ = std::fs::create_dir_all(folder);
+                        link_format::Reported::reported(
+                            std::fs::create_dir_all(folder),
+                            "make a folder",
+                        );
                     }
-                    let _ = std::fs::rename(&path, kept);
+                    link_format::Reported::reported(std::fs::rename(&path, kept), "move a file");
                 }
                 turned_off(service);
             }
@@ -531,7 +725,10 @@ pub fn disable_foreign(services: &[String]) {
                 .output()
                 .is_ok_and(|o| o.status.success())
         {
-            let _ = service::systemctl(&["disable", "--now", service]);
+            link_format::Reported::reported(
+                service::systemctl(&["disable", "--now", service]),
+                "disable the other service that runs the agent",
+            );
             turned_off(service);
         }
     }
@@ -540,6 +737,24 @@ pub fn disable_foreign(services: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A record that can't be read may be of an entry still there: only a
+    /// missing one means none.
+    #[test]
+    fn an_unreadable_calendar_record_is_never_none() {
+        let _config = crate::settings::tests::own_config();
+        let agent = "torn-agent";
+        take_calendar(agent).unwrap();
+        let record = calendar_record(agent);
+        std::fs::create_dir_all(record.parent().unwrap()).unwrap();
+        std::fs::write(&record, "{broken").unwrap();
+        let err = take_calendar(agent).unwrap_err();
+        assert!(
+            format!("{err:#}").contains("scheduler-cron.json"),
+            "{err:#}"
+        );
+        assert!(record.exists());
+    }
 
     /// A stop takes away the calendar entry a start made, by the command
     /// the start kept, and forgets it; one that fails is kept for the
@@ -609,7 +824,7 @@ mod tests {
             agent: Some("a1".into()),
         };
         let mut child = spawn_logged(
-            std::process::Command::new("/bin/sh").args(["-c", "echo qa-out; echo qa-err >&2"]),
+            std::process::Command::new("/bin/sh").args(["-c", "echo test-out; echo test-err >&2"]),
             &log,
         )
         .unwrap();
@@ -623,7 +838,7 @@ mod tests {
             .unwrap();
         let this = &text[start..];
         assert!(
-            this.contains("qa-out") && this.contains("qa-err"),
+            this.contains("test-out") && this.contains("test-err"),
             "{text:?}"
         );
         assert!(!this.contains("an earlier start"), "{text:?}");

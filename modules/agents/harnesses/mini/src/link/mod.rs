@@ -18,6 +18,8 @@ pub(crate) struct Defaults {
     port: u16,
     pub answer: u32,
     pub window: u32,
+    /// The most rounds of calls a turn makes.
+    pub rounds: u32,
     instructions: String,
 }
 
@@ -79,9 +81,16 @@ fn dispatch(
             agent: true,
             from: true,
             tools: true,
+            // It runs nothing of its model's.
+            vouches: true,
             parts: fixture,
             ports: Some(1),
             state: state::kinds(),
+            // Its conversations, and which its connections are in.
+            set_aside: harness::set_aside::Declared {
+                data: vec!["~/threads".into(), "~/sessions.json".into()],
+                ..Default::default()
+            },
             features: Some(
                 harness::features::Feature::ALL
                     .into_iter()
@@ -104,6 +113,7 @@ fn dispatch(
                     .map(|f| (f, harness::features::Honor::Spec))
                     .collect(),
             ),
+            logins: true,
             ..harness::Contract::new(true)
         })?),
         Command::MiniHarnessInstall(_) => install(fixture)?,
@@ -117,11 +127,12 @@ fn dispatch(
                 endpoint_key: settings.endpoint_key.duplicate(),
                 model_facts: settings.model_facts.clone(),
                 window: window(&settings),
+                spec: settings.spec.clone(),
                 instructions: (!settings.files.as_os_str().is_empty())
                     .then(|| settings.files.join(&defaults().instructions)),
             };
             link_files::write_private(&config_path(), &link_files::saved::print_json(&config)?)?;
-            link_harness_hub::Tools::of(&settings).keep(&tools_path())?;
+            link_harness_hub::Tools::of(&settings).keep(&link_files::home_dir(), &tools_path())?;
         }
         Command::MiniHarnessCommand(_) => print(serde_json::to_value(Launch {
             argv: vec![installed(fixture).display().to_string(), "serve".into()],
@@ -140,17 +151,19 @@ fn dispatch(
             link_connection_contract::acp::ACP_PATH
         ))),
         Command::MiniHarnessNeeds(_) => print(serde_json::to_value(harness::Needs::default())?),
+        // It has no way to sign in to a provider: Link hands it its key.
+        Command::MiniHarnessLogins(_) => {
+            print(serde_json::to_value(harness::logins::Logins::default())?)
+        }
         Command::MiniHarnessConnections(_) | Command::MiniHarnessTraces(_) => print(json!([])),
-        Command::StateShow(_) => print(serde_json::to_value(harness::State {
-            include: vec!["~/threads".into()],
-            exclude: Vec::new(),
-        })?),
+        Command::StateShow(_) => print(serde_json::to_value(own_state())?),
         Command::MiniHarnessServe(_) => serve(fixture)?,
         Command::MiniHarnessAcp(_) => {
             let config = config()?;
             let mut options = acp::Options::new(config.model);
             options.model_facts = config.model_facts;
             options.window = config.window;
+            options.opinions = config.spec.unwrap_or_default();
             options.instructions = config.instructions;
             options.media_descriptions = fixture;
             acp::serve(options)?;
@@ -177,7 +190,7 @@ fn window(settings: &Settings) -> Option<u32> {
 
 /// Copies this program into its home, unless it's there as it is.
 fn install(fixture: bool) -> anyhow::Result<()> {
-    let me = std::env::current_exe()?;
+    let me = link_secretive::process::program()?;
     let to = installed(fixture);
     if std::fs::read(&to).ok() != Some(std::fs::read(&me)?) {
         std::fs::create_dir_all(to.parent().context("no folder")?)?;
@@ -196,6 +209,10 @@ struct Config {
     /// The window a turn fills, as the agent's spec says ([`window`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     window: Option<u32>,
+    /// The agent's opinions, of which Mini reads what its tools are held
+    /// to (`[tools]`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    spec: Option<link_harness_contract::agent_spec::Spec>,
     instructions: Option<PathBuf>,
     #[serde(default, with = "link_secretive::bare")]
     endpoint_key: Option<link_secretive::Secret>,
@@ -233,7 +250,7 @@ fn serve(fixture: bool) -> anyhow::Result<()> {
     // this program, wherever it's run from.
     let me = match installed(fixture) {
         installed if installed.is_file() => installed,
-        _ => std::env::current_exe()?,
+        _ => link_secretive::process::program()?,
     };
     link_harness_hub::Hub::new(link_harness_hub::Config {
         start: link_harness_hub::spawning(move || {
@@ -251,9 +268,29 @@ fn serve(fixture: bool) -> anyhow::Result<()> {
     .serve(port())
 }
 
+/// What in its home is the agent's.
+fn own_state() -> harness::State {
+    harness::State {
+        include: vec!["~/threads".into(), "~/sessions.json".into()],
+        exclude: Vec::new(),
+    }
+}
+
 /// Its agent (`LNK_AGENT`), the one it answers for.
 fn own_agent() -> String {
     std::env::var("LNK_AGENT").unwrap_or_else(|_| "main".into())
+}
+
+#[cfg(test)]
+mod state_tests {
+    /// A move carries which session each of Link's conversations is, and
+    /// what was delivered to it, beside the sessions themselves: without
+    /// it, a conversation starts anew where the agent lands.
+    #[test]
+    fn its_conversations_go_with_which_session_each_is() {
+        let state = super::own_state();
+        assert_eq!(state.include, ["~/threads", "~/sessions.json"]);
+    }
 }
 
 #[cfg(test)]

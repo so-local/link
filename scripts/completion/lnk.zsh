@@ -4,7 +4,7 @@
 
 typeset -gA _lnk_next _lnk_values
 _lnk_next=(
-  'lnk' 'agent:Commands: browser, chat, connect, create, cron, delete, desktop, disconnect, file, harness, harness-permission, list, log, memory, migrate, model, move, permission, question, restart, share, show, skill, start, state, stop, task, team, team-member, team-memory, tool, web, webhook
+  'lnk' 'agent:Commands: acp, browser, chat, chat-place, connect, create, cron, delete, desktop, disconnect, file, harness, harness-permission, list, log, memory, migrate, model, move, notepad, permission, question, restart, share, show, skill, start, state, stop, task, team, team-member, team-memory, tool, web, webhook
 archive:Commands: export, import
 box:Commands: check, copy, create, delete, forward, image, key, list, run, show, size, ssh, start, stop, user
 bundle:Commands: create, list, show, signer
@@ -12,6 +12,7 @@ cloud:Commands: connect, disconnect, list, show
 env:Commands: approval, check, create, image, reset, setup
 help:Show Link'\''s commands or the help for one command
 issue:Commands: create
+label:Commands: get, list, set
 loc:Commands: check, create, list, set
 location:Commands: check, create, list, set
 man:Commands: show
@@ -19,7 +20,7 @@ manual:Commands: show
 mcp:Commands: serve
 measure:Commands: export, get, list, set, show, start, stop
 mod:Commands: add, list, remove, show
-model:Commands: chat, context, count, delete, embed, install, list, runtime, serve, show, transcribe, usage
+model:Commands: chat, context, count, delete, embed, install, list, provider, recommendations, runtime, serve, show, transcribe, usage
 module:Commands: add, list, remove, show
 output:Commands: get, list, set
 sandbox:Commands: answer, check, learn, list, log, permission, question, run, show, start, stop, tool, tool-call
@@ -30,8 +31,10 @@ uninstall:Uninstall `lnk` and its modules, stopping what they run, and delete
 up:Set up `lnk`: choose what you want it for, and it installs the modules
 upgrade:Upgrade `lnk` and its modules to the latest release (or a specific version)
 variable:Commands: list'
-  'lnk agent' 'browser:Commands: click, close, open, read, screenshot, scroll, select, type
-chat:Commands: compact, export, fork, get, list, send, set, show, start, stop
+  'lnk agent' 'acp:Serve your agent to an app, such as an editor, over the Agent Client Protocol (ACP)
+browser:Commands: click, close, open, read, screenshot, scroll, select, type
+chat:Commands: compact, create, export, fork, get, list, send, set, show, start, stop
+chat-place:Commands: remove
 connect:Connect your agent to Telegram, Slack, Discord or Signal
 create:Make another agent, blank or --from one Local Link makes, and start it
 cron:Commands: create, delete, list
@@ -47,6 +50,7 @@ memory:Commands: show, start, stop
 migrate:Move an agent between places: Link, or Hermes, OpenClaw or DeepSeek
 model:Commands: chat, context, count, embed, list, set, show, status, transcribe, usage
 move:Move an agent to one of your boxes, a cloud, or back here
+notepad:Commands: show
 permission:Commands: add, remove
 question:Commands: list
 restart:Stop your existing agent, then start it in the background with its saved settings
@@ -63,6 +67,8 @@ team-memory:Commands: start, stop
 tool:Commands: add, list, remove
 web:Commands: fetch, search
 webhook:Commands: create, delete, list, rotate'
+  'lnk agent acp' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent browser' 'click:Click an element of the open page
 close:Close the page open in the agent'\''s browser
 open:Open a page in the agent'\''s browser
@@ -71,71 +77,76 @@ screenshot:Take a screenshot of the open page
 scroll:Scroll the open page
 select:Choose an option of a menu on the open page
 type:Type into an element of the open page'
-  'lnk agent browser click' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent browser click' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent browser close' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent browser close' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent browser open' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent browser open' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent browser read' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent browser read' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent browser screenshot' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent browser screenshot' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent browser scroll' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent browser scroll' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent browser select' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent browser select' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent browser type' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent browser type' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent chat' 'compact:Compact the current conversation
+create:Create a chat with your agent, titled if you give it a title
 export:Export the current conversation
 fork:Copy the chat before an owner'\''s message into a fresh Link chat, preserving the original
 get:Get one value of the current conversation: its goal
-list:List this agent'\''s Link conversations, when its harness supports typed history
+list:List this agent'\''s chats, the latest first, each by its title or its opening words
 send:Send one message to your agent on Link'\''s own connection
 set:Set one value of the current conversation: its goal, its name, or
 show:Print one of your agent'\''s chats as you'\''d read it, wherever it'\''s kept
-start:Start a fresh live conversation with your agent; --chat selects an existing named chat
+start:Start a live conversation with your agent in a new chat, or in the one --chat names
 stop:Stop the current answer'
-  'lnk agent chat compact' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
---chat:The chat to act on
+  'lnk agent chat compact' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+--chat:The chat to act on, by its ID or title (`lnk agent chat list`)
 --json:Print the answer as JSON for other programs
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent chat export' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
---chat:The chat to act on
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent chat create' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+--json:Print the answer as JSON for other programs
+--title:What the chat is called [default: none, so a list shows its opening words]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent chat export' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+--chat:The chat to act on, by its ID or title (`lnk agent chat list`)
 --format:Rewrite every conversation in this format, as `[storage] conversations` names one
 --json:Print the answer as JSON for other programs
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent chat fork' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
---before:The sequence number of the owner'\''s message to edit; the copy ends before it
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent chat get' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
---chat:The chat to act on
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent chat fork' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+--before:The owner'\''s message to edit, by its ID (`lnk agent chat show`); the copy ends before it
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent chat get' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+--chat:The chat to act on, by its ID or title (`lnk agent chat list`)
 --json:Print the answer as JSON for other programs
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent chat list' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent chat list' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent chat send' '--action:Run one agent action, such as model:show, then exit
---agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --aside:Ask it as a side question, answered apart and kept out of the conversation
---chat:A chat (`lnk agent chat list`), such as `link:<name>` [default: main; with --team, one for that team; with --to, the owner'\''s chat to reply in, or the chat for a teammate'\''s reply]
+--chat:A chat by its ID or title (`lnk agent chat list`), such as `chat:k7m2p9q4r8s3` [default: a new chat; with --team, one for that team; with --to, the owner'\''s chat to reply in, or the chat for a teammate'\''s reply]
 --cloud:A cloud account, as `lnk cloud list` names it
 --connection:With --to owner: where to message the owner, a connected service, or `cli` for this computer'\''s `lnk agent chat`
 --json:Print the answer as JSON for other programs
@@ -146,31 +157,37 @@ stop:Stop the current answer'
 --stream-json:Stream each event as a line of JSON for a remote client: its text as it comes, then how it ended
 --team:Message this team through its lead (`lnk agent team list`), or team@account for hosting
 --to:Send as the agent: `owner`, or a teammate as `teammate:<name or ID>`
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 -m:Send this one message, print the answer and exit. On the command line,'
-  'lnk agent chat set' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
---chat:The chat to act on
+  'lnk agent chat set' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+--chat:The chat to act on, by its ID or title (`lnk agent chat list`)
 --clear:Clear the goal instead of setting it
 --json:Print the answer as JSON for other programs
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent chat show' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent chat show' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --status:Show the chat'\''s current conversation'\''s model and usage, as its running harness says, instead of what was said
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent chat start' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
---chat:Continue this existing named chat instead of opening a fresh one; lnk agent chat send --chat <name> opens a new one by name
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent chat start' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+--chat:Talk in this chat, by its ID or title (`lnk agent chat list`), instead of a new one
 --json:Print the answer as JSON for other programs
 --message:Open the chat with this first message, then keep talking
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+--title:Title the new chat [default: none, so a list shows its opening words]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 -m:Open the chat with this first message, then keep talking'
-  'lnk agent chat stop' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
---chat:The chat to act on
+  'lnk agent chat stop' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+--chat:The chat to act on, by its ID or title (`lnk agent chat list`)
 --json:Print the answer as JSON for other programs
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent connect' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent chat-place' 'remove:Go on without a place your agent'\''s chats were kept at before'
+  'lnk agent chat-place remove' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+--yes:Say yes to what it would ask
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent connect' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --secret:The bot token'\''s secret, by its ID, secret:<id>, which the connection'\''s service is given to pass, on an agent a cloud hosts; here the connection reads its token as it says
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent create' '--access.message:Who may message the agent, besides its owner: chats on its connections, whoever is in them, each `chat:<connection>:<chat id>` (`chat:slack:C0TEAM`).
+--archive:An archive to make it from, the `.tar.gz` file `lnk archive export` writes: a cloud that hosts agents is sent it whole and makes the agent from its instructions, skills and settings. Here, `lnk archive import` brings it in
 --cloud:A cloud account
 --command_response:Text shown before a command'\''s harness answer; empty disables it.
 --commands.ask:`/chat:ask`: a question answered apart, nothing kept.
@@ -195,11 +212,15 @@ stop:Stop the current answer'
 --connections.activity:How each tool it calls shows, a line each with what it works on (`› file read: notes/plan.md`, `› run command: cargo test`), where its harness tells its calls (ACP'\''s `tool_call`), as Link Harness does: `replace`, above the answer being written, the latest eight, the finished answer then shown alone; `keep`, the same, every line staying above the finished answer as a log; or `off`, none. Link'\''s specification sets `replace`; `/chat:verbose` turns it off and on for one conversation.
 --connections.activity_mark:What leads each tool call'\''s line (`"›"`): empty (`""`), nothing. Link'\''s specification sets `"›"`.
 --connections.activity_separator:What stands between a tool call and what it works on (`": "`), as `› run command: git commit`; a call with nothing to show it works on shows none (`› web search`). Link'\''s specification sets `": "`.
+--connections.ask_per_day:The most questions the agent asks you in a day, from 1. `[connections]`'\''s alone. Link'\''s specification sets 200.
 --connections.ask_wait:How long a question for you waits for your answer, a call of a tool that asks first or a page to open, a second to a day: no answer in time is no, and a tool'\''s call has its own `timeout` beside it. `[connections]`'\''s alone, since a question waits as long on every connection. Link'\''s specification sets `"10m"`.
+--connections.ask_waiting:The most of the agent'\''s questions that wait for you at once, from 1. `[connections]`'\''s alone. Link'\''s specification sets 100.
+--connections.at_once:The most conversations answered at once on the connection, from 2: one of them is left for you. Each is a model'\''s stream and its tools'\'' sessions, and the rest wait their turn. Each took 0.2 to 0.5 MiB of memory with Link Harness; other harnesses weren'\''t measured and may take far more. Link'\''s specification sets 16.
 --connections.cache:How long its provider'\''s cache is asked to keep a conversation'\''s prompt: `"auto"`, the lifetime expected to cost least, or one the provider offers (`"1h"`). Link'\''s specification sets `"auto"`.
 --connections.compact_after:When a quiet conversation on it is compacted by time: `"auto"`, just before its cache ends when that costs less than reading it again; a time of quiet, at least `"1m"`; or `"never"`. It needs the `scheduler` tool. Link'\''s specification sets `"auto"`, and `"never"` for `link`.
 --connections.documents:Whether a message'\''s documents (PDF or text) reach the agent; false or left out, each is left out and the agent told so.
---connections.groups:Which of the owner'\''s messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group'\''s members are answered on a mention or a reply whichever it is.
+--connections.file_max:The largest file a message brings that'\''s saved in the agent'\''s `work` folder; a larger one is left out, and its sender told. The platform may allow less. Link'\''s specification sets `"2 GB"`.
+--connections.groups:Which of the owner'\''s messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. Under `all` and `mention`, a shared group'\''s members are answered on a mention or a reply.
 --connections.images:Whether a message'\''s images reach the agent; false or left out, each is left out and the agent told so.
 --connections.pace:How often an answer being written is shown again, over 0; never more often than the platform documents a bot may write: Telegram once a second in a chat and every 3 seconds in a group, Slack every 1.2 seconds, and Discord its global 50 requests a second and the limits it answers with. Told by the platform to wait, Telegram and Slack show nothing more until then, and only the finished answer waits and tries again. Link'\''s specification sets `"1s"`.
 --connections.pauses:What `"auto"` assumes of a new conversation'\''s pauses, each counted as one it saw. Link'\''s specification sets a chat'\''s to `["1m", "1m", "20m", "8h"]`.
@@ -209,17 +230,16 @@ stop:Stop the current answer'
 --connections.working:A reaction on your message while it answers, by its name (`"eyes"`), where the connection has them; empty (`""`) or left out, none. Of Link'\''s connections Slack and Discord mark a message, so it'\''s refused for Telegram and Signal; Discord knows the names its `reactions.toml` lists. Link'\''s `[connection.slack]` and `[connection.discord]` set `"eyes"`.
 --env:Environment input for future agent creation, relative to this file.
 --foreground:Run it in this terminal instead of in the background
---from:An agent to start from, by name, with its instructions, skills and settings: here, one Local Link makes, its archive read from their latest release and checked against its signature (a name the release lacks lists those it holds); on a cloud that hosts agents, one that cloud lists
---goals.tokens:The most tokens those turns spend, its prompts'\'' and answers'\'', at least 1000: Link'\''s specification sets 1000000.
---goals.turns:The most turns it takes on its own toward a goal, after the one that set it, from 1 to 1000. Link'\''s specification sets 10.
+--from:An agent to start from, by name, with its instructions, skills and settings: here, one Local Link makes, its archive read from their latest release and checked against its signature (a name the release lacks lists those it holds); on a cloud that hosts agents, one that cloud lists by its name, or an archive sent to it as a transfer, `transfer:<id>`
+--goals.tokens:The most tokens those turns spend, its prompts'\'', answers'\'' and summaries'\'', at least 1000: Link'\''s specification sets 1000000. An answer whose provider counts nothing is counted as Link estimates it. A turn that spends them ends there, whatever rounds it has left. The short question that judges the goal after each answer isn'\''t counted.
+--goals.turns:The most turns it takes on its own toward a goal, after the one that set it, from 1 to 65535. Link'\''s specification sets 100.
 --harness:The harness'\''s name, as `lnk agent harness list` names it (`link`, `openclaw`): lowercase letters, digits and dashes.
 --harness.name:The harness'\''s name, as `lnk agent harness list` names it (`link`, `openclaw`): lowercase letters, digits and dashes.
 --here:This machine
---instructions.base:The prompt'\''s first section, what any agent of yours is: `link` (Link'\''s, a personal agent who answers briefly), `none`, or a file in its files (`instructions/base.md`). Link'\''s specification sets `"link"`.
---instructions.environment:The fourth section, what it runs with here as Link resolved it at its start: where its files are, which folders it may change, its connections; `link`, `none` or a file. Link'\''s specification sets `"link"`.
+--instructions.base:A file in its files the prompt starts with (`instructions/base.md`), or `none`. Link has no words of its own, so Link'\''s specification sets `"none"`.
+--instructions.labels.notes:What the prompt says of the agent'\''s notes, on Link Harness: one line of at most 512 bytes, with no `"`, `<` or `>`, or `none` for no words.
 --instructions.max.base:The base section: its most (`"16 KB"`), past which it'\''s cut.
---instructions.max.environment:What it runs with here: its most (`"16 KB"`), past which it'\''s cut.
---instructions.max.model:The model'\''s own section, the second, from `instructions/models/<maker>/<model>/instruction.md` in its files: its most, past which it'\''s cut. It has no source key.
+--instructions.max.model:The model'\''s own section, from `instructions/models/<maker>/<model>/instruction.md` in its files: its most, past which it'\''s cut. It has no source key.
 --instructions.max.notes:What the agent noted for itself: its most (`"16 KB"`), past which it'\''s cut.
 --instructions.max.now:The date, connection and speaker at the head of each message: its most (`"16 KB"`), past which it'\''s cut.
 --instructions.max.owner:Who its owner is: its most (`"16 KB"`), past which it'\''s cut.
@@ -227,15 +247,16 @@ stop:Stop the current answer'
 --instructions.max.repository:What the repository it works in says of itself: its most (`"16 KB"`), past which it'\''s cut.
 --instructions.max.skills:Its skills: its most (`"16 KB"`), past which it'\''s cut.
 --instructions.max.standing:What its owner tells it to be: its most (`"16 KB"`), past which it'\''s cut.
---instructions.max.tools:The tools'\'' section, the third, what each tool says of itself: its most, past which tools are cut whole. It has no source key.
---instructions.notes:The ninth section, what the agent noted for itself, the file its memory'\''s `remember` writes, read at each message, or `none`. Link'\''s specification sets `"memory/notes.md"`; the old `instructions/notes.md` reads as it.
+--instructions.max.teams:Its place on each team: its most (`"16 KB"`), past which it'\''s cut.
+--instructions.max.tools:The tools'\'' section, what each tool says of itself: its most, past which tools are cut whole. It has no source key.
+--instructions.notes:What the agent noted for itself, the file Notepad'\''s `remember` writes, read at each message while the agent has Notepad, or `none`. Link'\''s specification sets `"memory/notes.md"`; the old `instructions/notes.md` reads as it.
 --instructions.now:The date, the time here, the connection and who'\''s speaking, at the head of each message, never in the system prompt: `link` or `none`. Link'\''s specification sets `"link"`.
---instructions.owner:The seventh section, who you are (your name, your work, the people in your life, how you like things): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/owner.md"`.
---instructions.persona:The sixth section, who it is apart from any task (its name, its voice, its character): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/persona.md"`.
+--instructions.owner:Who you are (your name, your work, the people in your life, how you like things): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/owner.md"`.
+--instructions.persona:Who it is apart from any task (its name, its voice, its character): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/persona.md"`.
 --instructions.repository:What the repository it works in says of itself: `link` (its `AGENTS.md`, else `CLAUDE.md`, nearest folder first) or `none`. A feature'\''s switch, off when left out.
---instructions.skills:The fifth section, each skill'\''s name and what it'\''s for, from `skills/<name>/SKILL.md` in its files, sorted by name; `link`, `none` or a file. Link'\''s specification sets `"link"`.
+--instructions.skills:Each skill'\''s name and what it'\''s for, from `skills/<name>/SKILL.md` in its files, sorted by name; `link`, `none` or a file. Link'\''s specification sets `"link"`.
 --instructions.source:The whole prompt'\''s source: `"link"`, as left out, assembles the sections below; a Markdown file in the agent'\''s files (`"instructions/instruction.md"`) supplies the whole system prompt, read again each turn without headings, templates, model overrides or message times; `"none"` supplies none.
---instructions.standing:The eighth section, your standing instructions: a file in its files it may edit, read at each message, or `none`. Link'\''s specification sets `"instructions/instruction.md"`.
+--instructions.standing:Your standing instructions, given first and as you wrote them: a file in its files it may edit, read at each message, or `none`. Link'\''s specification sets `"instructions/instruction.md"`.
 --isolation.vm:The VM specification a new agent is made in, relative to this file. This build has no VM provider, so a specification naming one is refused, never run in a sandbox instead.
 --key-on-stdin:For an agent made on a box from another computer: its provider'\''s key on the first line of input, as that computer hands it over through `lnk box run`
 --let-sleep:Let the machine sleep while it runs, this start alone: the next start keeps it awake again unless its specification'\''s `[run] let_sleep` says otherwise
@@ -245,45 +266,49 @@ stop:Stop the current answer'
 --model.answer:The longest answer, in tokens, as you set it, at least 256; left out, `[window] answer`'\''s share of the window, at most the model'\''s own.
 --model.anthropic.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.anthropic.answer:The longest answer, in tokens, at least 256.
---model.anthropic.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.anthropic.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.anthropic.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.anthropic.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.anthropic.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
 --model.default:The model when the agent names none.
 --model.fallback:Whether a turn its model can'\''t answer goes to the fallback model, `fallback_model`: the model is off, the turn'\''s prompt is past its window, or its provider is busy (429, or a 5xx). False, it fails, and the agent keeps no fallback.
---model.fallback_model:The hosted model used when falling back, named as `default` names one (`anthropic/claude-sonnet-5-5`), or one of `aliases`. Its credential is its provider'\''s, or `LNK_FALLBACK_CREDENTIAL`'\''s. Link Harness falls back; a harness that can'\''t says so.
+--model.fallback_model:The hosted model used when falling back, named as `default` names one (`anthropic/claude-sonnet-5-6`), or one of `aliases`. Its credential is its provider'\''s, or `LNK_FALLBACK_CREDENTIAL`'\''s. Link Harness falls back; a harness that can'\''t says so.
+--model.level:A model intelligence level: a score floor named after the Anthropic model that anchors it, `min` being below the lowest floor
 --model.local.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.local.answer:The longest answer, in tokens, at least 256.
---model.local.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.local.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.local.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.local.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.local.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
+--model.maker:The maker whose models are offered, by key or name; left out, every maker is offered
 --model.ollama.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.ollama.answer:The longest answer, in tokens, at least 256.
---model.ollama.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.ollama.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.ollama.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.ollama.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.ollama.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
 --model.openai.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.openai.answer:The longest answer, in tokens, at least 256.
---model.openai.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.openai.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.openai.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.openai.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.openai.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
 --model.openrouter.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.openrouter.answer:The longest answer, in tokens, at least 256.
---model.openrouter.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.openrouter.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.openrouter.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.openrouter.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.openrouter.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
+--model.service:The service that serves and bills the model; left out, startup asks
 --model.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget. Link'\''s specification sets 2048.
 --model.transcribe:The model of its provider a voice note is heard with, its words the message'\''s (`[connections] voice`); left out, or `"none"`, a voice note is left out, and the agent told so. Link'\''s specification sets OpenAI'\''s `gpt-4o-mini-transcribe`.
 --no-sandbox:Run with no sandbox, from now on, until a start with --sandbox: the harness can then read your whole home folder (documents, SSH keys, browser data) and write outside its own. The only way to run without one, never implied by --yes. Available on a computer or box; refused where trusted machine policy forbids it (`unsandboxed = false` in agents.toml) or policy cannot be trusted
 --on:A machine
 --run.files:The agent'\''s workspace folder. A relative path is from the folder the start runs in; left out, it keeps the workspace it has. `lnk agent start --run.files <dir>` sets it.
---run.idle_after:How long it goes with no message, no turn and no background command before it stops, holding no process, memory or port, started again by its next message: at least `"1s"`, or `"never"`, memory kept against a start from cold. Link'\''s specification sets `"5m"`.
+--run.idle_after:How long it goes with no message, no turn and no background command before its harness and sandbox stop, holding no process or memory, started again by its next message: at least `"1s"`, `"never"`, memory kept against a start from cold, or `"auto"`, as its harness says, which is Link'\''s default. Link Harness wakes in about a second and says `"1h"`. The other harnesses stay awake, since they start more slowly.
 --run.let_sleep:Whether the machine may sleep while this agent runs: left out or false, the agent keeps it awake; true, the machine'\''s own sleep policy applies.
+--run.rest_after:How long the client of Hermes'\''s or OpenClaw'\''s gateway goes unused before Link ends it: at least `"1s"`, or `"never"`, as Link'\''s specification sets. The gateway and its schedules run on.
 --sandbox:A sandbox file, a TOML file of what you grant the agent whichever harness runs it (`lnk agent show --permissions` shows it): kept with its settings, in place of what `lnk agent permission add` and `remove` wrote. It runs in its sandbox from now on; given alone, as `--sandbox own`, it only runs in its own sandbox again, after --no-sandbox
 --schedules:Schedule definitions owned by this agent, independent of its harness.
 --spec:A specification file, a TOML file of its opinions over Link'\''s, its field flags laid over it (`lnk agent spec show` prints the whole): kept with its settings, read at every start
@@ -298,11 +323,11 @@ stop:Stop the current answer'
 --storage.skills:Where it would keep its skills, which you edit. It'\''s a request: the machine'\''s `[storage]` has the last word, and a place it doesn'\''t support gets its default. Link'\''s specification sets `"file"`.
 --tools.answer:What'\''s kept of a tool'\''s answer, 1 KB to 16 MB; in `[tool.<name>]`, one tool'\''s. Link'\''s specification sets `"32 KB"`.
 --tools.ask:The scheduler'\''s: whether every call but those that only read asks you first. A recurring schedule asks you either way, unless its call says once or `recurring` is `allow`. Link'\''s specification sets false.
---tools.background:Run'\''s: the most background commands at once, 0 to 64; 0, none. Link'\''s specification sets 4.
+--tools.background:Run'\''s: the most background commands at once, 0 to 64; 0, none. Past 4, one starts only while the machine has 1 GB of memory free. Link'\''s specification sets 16.
 --tools.background_keep:Run'\''s: how long a background command'\''s record and output stay once it ended and the agent was told, 1m to 365d. Link'\''s specification sets `"1d"`.
 --tools.background_output:Run'\''s: what'\''s kept on disk of a background command'\''s output, its end, 1 KB to 1 GB. Link'\''s specification sets `"16 MB"`.
 --tools.background_per_day:Run'\''s: the most background commands started in a day, each of whose endings starts a turn, 1 to 65535. Link'\''s specification sets 100.
---tools.background_timeout:Run'\''s: the longest a background command runs before it'\''s stopped, 1s to 7d. Link'\''s specification sets `"1h"`.
+--tools.background_timeout:Run'\''s: the longest a background command runs before it'\''s stopped, 1s to 7d. Link'\''s specification sets `"24h"`.
 --tools.deadline:Memory'\''s: how long a search ranks before it answers with what it has. Link'\''s specification sets `"300ms"`.
 --tools.diffs:File'\''s: whether `write` and `replace` answer with the change as a diff. A feature'\''s switch, off when left out.
 --tools.dimensions:Memory'\''s: how many of the embedding model'\''s dimensions are kept: fewer cost less memory and disk, more rank a little better. Link'\''s specification sets 256.
@@ -315,55 +340,59 @@ stop:Stop the current answer'
 --tools.folders:Memory'\''s: the agent'\''s folders it indexes, `memory` (its Home'\''s) and `chats` (its conversations). Link'\''s specification sets both.
 --tools.hops:The scheduler'\''s: how deep a chain of messages goes, each sent by an agent on its own, from 1: a depth and not a count, as a recurring job'\''s firings start again. Link'\''s specification sets 8.
 --tools.hosts:Web'\''s: the only hosts it fetches, as `[internet] hosts` names them: a name (`docs.rs`), `*.` and a name for every name under it, or an address; each redirect is held to them too. `"*"` alone, or left out, is any public host, as Link'\''s specification leaves it, so `--tool.web.hosts '\''*'\''` widens a narrowed list back. Link Harness sends it with each call.
+--tools.idle:The browser'\''s: how long a page stays open unused, 10s to 1d, and the browser, hundreds of megabytes of memory, with the last. The next call finds the page'\''s address and sign-ins kept, but what was typed on it is gone. One you'\''re being asked about stays while the question waits. Left out, as Link'\''s specification leaves it, it'\''s a minute and a half for a page only read, and 30 minutes for one clicked, typed or chosen on.
 --tools.interval:The scheduler'\''s: the shortest a recurring schedule may repeat, 1m to 1d; a model'\''s `cron` that fires more often is refused when it'\''s made. Link'\''s specification sets `"5m"`.
---tools.keep:Memory'\''s: how long its session stays once no turn uses it. Link'\''s specification sets `"10m"`.
+--tools.keep:Memory'\''s: how long its session stays once no turn uses it. Link'\''s specification sets `"1m"`.
 --tools.kept_off:Memory'\''s: the largest index kept off the machine, fetched at each wake where the machine runs agents only while they answer. Link'\''s specification sets `"2 GB"`.
 --tools.late:What a firing missed while the machine slept does. `run`, it fires once, on waking; `skip`, it doesn'\''t; a recurring one fires at its next time.
 --tools.max_age:Memory'\''s: how long its session lives at most. Link'\''s specification sets `"1h"`.
---tools.memory:Memory'\''s: the most its service holds of its own for this agent'\''s index, besides the pages of files it maps. Link'\''s specification sets `"512 MB"`.
+--tools.memory:Memory'\''s: the most its service holds of its own for this agent'\''s index, besides the pages of files it maps. Agents used at once share the largest of their budgets. Link'\''s specification sets `"512 MB"`.
 --tools.model:Memory'\''s: the embedding model it ranks by; `none`, by words only, no model started. Link'\''s specification sets `qwen3-embedding`.
---tools.notes:Memory'\''s: how large the agent'\''s notes may grow, 64 B to 64 KB, past which `remember` refuses to write. Link'\''s specification sets `"4 KB"`.
+--tools.notes:Notepad'\''s: how large the agent'\''s notes may grow, 64 B to 64 KB, past which `remember` refuses to write. Link'\''s specification sets `"4 KB"`.
 --tools.output:Run'\''s: what'\''s kept of each of a command'\''s output and its errors, its start and its end, 1 KB to 16 MB. Link'\''s specification sets `"16 KB"`.
 --tools.per_day:The scheduler'\''s: messages its schedules send the agent a day, the day in its `zone`, from 1; subagents'\'' work is outside it. It bounds how many messages agents send each other, and caps what the agent takes from each teammate a day (UTC). Link'\''s specification sets 100.
 --tools.program:The browser'\''s: the Chromium-family program it starts, by its absolute path, in place of the one it finds on this machine. It'\''s an executable program, never a launcher script (a file starting with `#!`), which would run inside the browser'\''s sandbox and be refused the programs it calls; each start checks it, and refuses one that isn'\''t. Left out, the browser finds one, as Link'\''s specification leaves it.
 --tools.recurring:The scheduler'\''s: whether a recurring schedule the agent makes asks you first. `ask`, it waits for you to allow it unless its call says once; `allow`, it starts without asking, as a one-off reminder does, though `ask = true` still asks first of every call that writes. Link'\''s specification sets `ask`.
 --tools.reserve:Memory'\''s: the disk left free; below it indexing pauses, calls go on answering, and it resumes once there'\''s room. Link'\''s specification sets `"1 GB"`.
 --tools.strangers:`[tools]` only: the tools a stranger'\''s message may use, by the names the harness offers them (`web__fetch`), its conversation given these or fewer ([`crate::access::Standing::Stranger`]). Left out, none.
---tools.subagents:The scheduler'\''s: subagents at work at once, from 1. Link'\''s specification sets 5.
+--tools.subagents:The scheduler'\''s: subagents at work at once, from 1. Link'\''s specification sets 10.
 --tools.threads:Memory'\''s: the threads indexing takes, so a laptop isn'\''t taken over. Link'\''s specification sets 1.
 --tools.timeout:How long a tool'\''s call may take, at least a second; past it the model is told it didn'\''t answer. In `[tool.<name>]`, one tool'\''s: the run tool stops a command a tenth before it (2 s at least, half at most), with all it started, so what it printed comes back. Waiting for you to allow a call isn'\''t counted: a tool not Link'\''s own has `[connections] ask_wait` beside it. Link'\''s specification sets `"5m"`, and the run tool'\''s `"2m"`.
 --tools.tokens:Memory'\''s: the most tokens a search or a read gives, at least 100 and at most 6000, the most one answer holds. Link'\''s specification sets 6000.
 --tools.zone:The scheduler'\''s: the time zone its times are in, `local` (this machine'\''s) or a zone'\''s name (`Europe/Paris`). Link'\''s specification sets `local`.
 --turns.busy:What a message sent while a turn runs does. `queue`, it gets a turn of its own after; `steer`, it joins the running turn, at its next round; `interrupt`, the running turn ends now, and it gets a turn of its own.
---turns.calls:The most calls one answer makes, from 1. Link'\''s specification sets 16.
+--turns.calls:The most of one answer'\''s calls that run at once, from 1. Every call is made, the rest as those end. Link'\''s specification sets 16.
 --turns.lapse:How long a lease not renewed lasts before its turn is taken for crashed and finished, more than twice `renew`. Link'\''s specification sets `"60s"`.
+--turns.others_rounds:The most rounds of calls in a turn you didn'\''t begin, from 1: a webhook'\''s, one of someone else in a shared chat, and whatever such a turn starts, a subagent or a message to a teammate. Never more than `rounds`, which holds for your own messages, schedules, goals, subagents and team. Link'\''s specification sets 8.
 --turns.renew:How often a running turn renews its lease, at least `"1s"`. Link'\''s specification sets `"10s"`.
---turns.rounds:The most rounds of calls in one turn, from 1. Link'\''s specification sets 8.
+--turns.rounds:The most rounds of calls in one turn, from 1. Link'\''s specification sets 100.
 --window.answer:The share of the window kept for the answer, over 0 and under 1 and under 1 with `margin`, at most the model'\''s longest, where `[model] answer` doesn'\''t say. Link'\''s specification sets 0.25.
 --window.compact_at:When a conversation is compacted (`[window] compact_at`): once it fills this share of what the window holds of it, or `never`.
 --window.margin:The share of the window kept back, from 0 to under 0.5: tokens are counted roughly before a turn, exactly by the provider after (`0.125`, an eighth). Link'\''s specification sets 0.125.
 --window.max:The window a turn fills, in tokens, at least 1024: yours or a team'\''s as set, Link'\''s held to the model'\''s own window; left out, the model'\''s whole window. Link'\''s specification sets 128000.
 --window.past_price_jump:Whether a turn fills the window past its model'\''s first price jump, where a long prompt costs more (the model'\''s facts'\'' `above`, as `lnk model show` prints them).
---window.save_notes:Whether, before it compacts, the model is asked to save what matters to its notes, where it has a tool to (`memory__remember`), in a conversation you spoke in, never one of others'\'' messages alone. Link'\''s specification sets true.
+--window.save_notes:Whether, before it compacts, the model is asked to save what matters to its notes, where it has a tool to (`notepad__remember`), in a conversation you spoke in, never one of others'\'' messages alone. Link'\''s specification sets true.
 --window.unknown:The window of a model Link doesn'\''t know, in tokens, at least 1024. Link'\''s specification sets 32768.
 --yes:Say yes to what it would ask
 --zone:A region or zone of the cloud'
   'lnk agent cron' 'create:Schedule a prompt for the agent by a cron, recurring or once
 delete:Delete a schedule
 list:List the agent'\''s schedules'
-  'lnk agent cron create' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent cron create' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent cron delete' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent cron delete' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent cron list' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent cron list' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent delete' '--delete-files:Delete its files folder too, when it'\''s its own
+--during-migration:Passed by `lnk agent migrate`
+--leave-cloud-key:Delete even when a box'\''s key to its buckets can'\''t be revoked, leaving that box able to read them until you revoke it (`lnk storage revoke`)
 --yes:Say yes to what it would ask'
   'lnk agent desktop' 'click:Click a point of the desktop
 drag:Drag from one point of the desktop to another
@@ -371,106 +400,109 @@ key:Press a key or a combination on the desktop
 screenshot:Take a screenshot of the desktop
 scroll:Scroll the desktop
 type:Type text on the desktop'
-  'lnk agent desktop click' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent desktop click' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent desktop drag' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent desktop drag' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent desktop key' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent desktop key' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent desktop screenshot' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent desktop screenshot' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent desktop scroll' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent desktop scroll' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent desktop type' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent desktop type' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent disconnect' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent disconnect' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent file' 'definition:Find where a symbol is defined
 diagnostics:List a file'\''s errors and warnings
-edit:Replace text in a file
+edit:Replace text in a file of the agent'\''s, changing the original: to leave one out of an archive, use `lnk archive export --without`
 glob:Find files in the agent'\''s files by a glob
 grep:Find lines in the agent'\''s files by a regular expression
 read:Read a file
 references:Find where a symbol is used
-write:Write a file'
-  'lnk agent file definition' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+write:Write a file of the agent'\''s, over the original: to leave one out of an archive, use `lnk archive export --without`'
+  'lnk agent file definition' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent file diagnostics' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent file diagnostics' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent file edit' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent file edit' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent file glob' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent file glob' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent file grep' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent file grep' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent file read' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent file read' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent file references' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent file references' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent file write' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent file write' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent harness' 'check:Test its sandbox: try what it shouldn'\''t be able to do
-delete:Delete a harness completely: its home, any traces, and its grants
+delete:Delete a harness: its home, its grants, and any traces you agree to
 list:List the harnesses, and which this agent runs
 reset:Forget what you answered the harness, so its next start asks again
 run:Run a command in its sandbox, as it runs for your agent
 set:Set your agent'\''s harness: one of Link'\''s, or one from outside Link
 show:Show where it lives for your agent, and anything of it outside its home'
-  'lnk agent harness check' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent harness check' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --harness:The harness [default: the agent'\''s]
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent harness delete' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent harness delete' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --harness:The harness [default: the agent'\''s]
 --yes:Say yes to what it would ask
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent harness list' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent harness list' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --harness:The harness [default: the agent'\''s]
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent harness reset' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent harness reset' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --harness:The harness [default: the agent'\''s]
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent harness run' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent harness run' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --harness:The harness [default: the agent'\''s]
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent harness set' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent harness set' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+--during-migration:Passed by `lnk agent migrate`
 --foreground:Run it in this terminal instead of in the background
+--found:What happens to what a files folder you chose holds that the harness would run or load by itself, now that your agent leaves Link'\''s: `set-aside` moves it to a folder of Link'\''s, `keep` leaves it [default: asks]
+--model:The model it has there, named as `lnk agent model set` takes it, for a harness that can'\''t reach the one it has: its key is asked for if none is kept
 --yes:Say yes to what it would ask
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent harness show' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent harness show' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --harness:The harness [default: the agent'\''s]
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent harness-permission' 'add:Allow something the harness asks for: a specification'\''s flags, or a risk of its own
 list:Show what the harness said it needs here and you allowed (add / remove)
 remove:Take back something the harness needs: a specification'\''s flags, or a risk of its own'
-  'lnk agent harness-permission add' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent harness-permission add' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --browser.hosts:Hosts a page may be on, or `["*"]` for any: each a name with a dot (`github.com`), the names under one (`*.github.com`) or an address, as `[internet] hosts`. `localhost` is refused.
 --browser.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there.
 --browser.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there.
@@ -479,9 +511,10 @@ remove:Take back something the harness needs: a specification'\''s flags, or a r
 --commands.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there.
 --commands.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there.
 --commands.toolchains:Toolchains, each standing for the programs it names (`lnk sandbox permission list` lists each one'\''s programs).
---files.hide:Folders closed whatever else opens them.
---files.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there, but `hide`, which adds up.
---files.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there, but `hide`, which adds up.
+--files.hide:Folders and files closed whatever else opens them.
+--files.keep:Folders in those of `write` that it only reads.
+--files.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there, but `keep` and `hide`, which add up.
+--files.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there, but `keep` and `hide`, which add up.
 --files.read:Folders it reads; `"~"`, your whole home.
 --files.write:Folders it reads and writes.
 --files.write_dot_files:Folders of `write` whose outside dot files it writes too.
@@ -507,11 +540,11 @@ remove:Take back something the harness needs: a specification'\''s flags, or a r
 --tools.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there.
 --tools.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there.
 --tools.names:Your tools'\'' names, as `lnk sandbox tool add` named them.
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent harness-permission list' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent harness-permission list' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --harness:The harness [default: the agent'\''s]
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent harness-permission remove' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent harness-permission remove' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --browser.hosts:Hosts a page may be on, or `["*"]` for any: each a name with a dot (`github.com`), the names under one (`*.github.com`) or an address, as `[internet] hosts`. `localhost` is refused.
 --browser.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there.
 --browser.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there.
@@ -520,9 +553,10 @@ remove:Take back something the harness needs: a specification'\''s flags, or a r
 --commands.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there.
 --commands.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there.
 --commands.toolchains:Toolchains, each standing for the programs it names (`lnk sandbox permission list` lists each one'\''s programs).
---files.hide:Folders closed whatever else opens them.
---files.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there, but `hide`, which adds up.
---files.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there, but `hide`, which adds up.
+--files.hide:Folders and files closed whatever else opens them.
+--files.keep:Folders in those of `write` that it only reads.
+--files.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there, but `keep` and `hide`, which add up.
+--files.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there, but `keep` and `hide`, which add up.
 --files.read:Folders it reads; `"~"`, your whole home.
 --files.write:Folders it reads and writes.
 --files.write_dot_files:Folders of `write` whose outside dot files it writes too.
@@ -548,34 +582,33 @@ remove:Take back something the harness needs: a specification'\''s flags, or a r
 --tools.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there.
 --tools.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there.
 --tools.names:Your tools'\'' names, as `lnk sandbox tool add` named them.
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent list' '--here:Only this machine'\''s agents, without asking your boxes
 --json:Print the answer as JSON for other programs
 --refresh:Ask your clouds for boxes made on your other computers too, not only'
   'lnk agent log' 'show:Show your agent'\''s log, or watch what it does as it does it'
-  'lnk agent log show' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent log show' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --follow:Keep printing new lines
 --json:Print the answer as JSON for other programs
 --live:Print what your agent does as it does it, until Ctrl-C
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 -f:Keep printing new lines'
-  'lnk agent memory' 'show:Show which engine serves your agent'\''s memory, over which folder, and
+  'lnk agent memory' 'show:Show which engine serves your agent'\''s memory, over which folder, and where it reaches it
 start:Serve a memory engine over your agent'\''s files: link (the default)
 stop:Stop serving your agent'\''s memory (its files stay)'
-  'lnk agent memory show' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
---json:Print the answer as JSON for other programs
---request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent memory start' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent memory stop' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent migrate' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent memory show' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent memory start' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent memory stop' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent migrate' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --clean:Once your agent answers where it went: remove what a migration kept,
+--found:What happens to what a files folder you chose holds that the harness would run or load by itself, now that your agent leaves Link'\''s: `set-aside` moves it to a folder of Link'\''s, `keep` leaves it [default: asks]
 --from:Where the agent leaves: link, hermes, openclaw or deepseek [default: the
 --to:Where the agent goes: link, hermes, openclaw or deepseek [default: link]
 --yes:Say yes to what it would ask
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent model' 'chat:Ask the model a question
 context:Show what the agent'\''s context is spent on
 count:Count the tokens of a text
@@ -586,48 +619,51 @@ show:Show the model the agent uses
 status:Show whether the model is ready
 transcribe:Transcribe audio with the model
 usage:Show the agent'\''s measured model usage'
-  'lnk agent model chat' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent model chat' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent model context' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent model context' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent model count' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent model count' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent model embed' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent model embed' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent model list' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent model list' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent model set' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent model set' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+--base-url:The model'\''s address in place of its provider'\''s own, as its clients take one: `https://gw.example/v1` for OpenAI'\''s API, no `/v1` for Anthropic'\''s
 --chat:The chat to act on
+--fallback:Set its fallback model there instead
 --json:Print the answer as JSON for other programs
 --key-on-stdin:For an agent that moved to a box: its provider'\''s key on the first line of input, as the computer it moved from hands it over through `lnk box run`
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent model show' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+--secret:The name of the secret that address takes instead of an API key, if any
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent model show' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent model status' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent model status' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent model transcribe' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent model transcribe' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent model usage' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent model usage' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent move' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent move' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --cloud:A cloud account
 --here:This machine
 --image:A new box in the cloud account TO, from one of your images there (`lnk
@@ -635,10 +671,15 @@ usage:Show the agent'\''s measured model usage'
 --on:A machine
 --yes:Say yes to what it would ask
 --zone:A region or zone of the cloud
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent notepad' 'show:Show the notes your agent keeps for itself, which Notepad'\''s remember'
+  'lnk agent notepad show' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+--json:Print the answer as JSON for other programs
+--request:JSON request file (default: standard input)
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent permission' 'add:Let your agent do more, whichever harness runs it: a specification'\''s flags
 remove:Take a grant of your agent'\''s away again: a specification'\''s flags'
-  'lnk agent permission add' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent permission add' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --browser.hosts:Hosts a page may be on, or `["*"]` for any: each a name with a dot (`github.com`), the names under one (`*.github.com`) or an address, as `[internet] hosts`. `localhost` is refused.
 --browser.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there.
 --browser.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there.
@@ -647,9 +688,10 @@ remove:Take a grant of your agent'\''s away again: a specification'\''s flags'
 --commands.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there.
 --commands.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there.
 --commands.toolchains:Toolchains, each standing for the programs it names (`lnk sandbox permission list` lists each one'\''s programs).
---files.hide:Folders closed whatever else opens them.
---files.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there, but `hide`, which adds up.
---files.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there, but `hide`, which adds up.
+--files.hide:Folders and files closed whatever else opens them.
+--files.keep:Folders in those of `write` that it only reads.
+--files.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there, but `keep` and `hide`, which add up.
+--files.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there, but `keep` and `hide`, which add up.
 --files.read:Folders it reads; `"~"`, your whole home.
 --files.write:Folders it reads and writes.
 --files.write_dot_files:Folders of `write` whose outside dot files it writes too.
@@ -674,8 +716,9 @@ remove:Take a grant of your agent'\''s away again: a specification'\''s flags'
 --tools.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there.
 --tools.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there.
 --tools.names:Your tools'\'' names, as `lnk sandbox tool add` named them.
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent permission remove' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+--yes:Say yes to what it would ask
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent permission remove' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --browser.hosts:Hosts a page may be on, or `["*"]` for any: each a name with a dot (`github.com`), the names under one (`*.github.com`) or an address, as `[internet] hosts`. `localhost` is refused.
 --browser.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there.
 --browser.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there.
@@ -684,9 +727,10 @@ remove:Take a grant of your agent'\''s away again: a specification'\''s flags'
 --commands.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there.
 --commands.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there.
 --commands.toolchains:Toolchains, each standing for the programs it names (`lnk sandbox permission list` lists each one'\''s programs).
---files.hide:Folders closed whatever else opens them.
---files.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there, but `hide`, which adds up.
---files.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there, but `hide`, which adds up.
+--files.hide:Folders and files closed whatever else opens them.
+--files.keep:Folders in those of `write` that it only reads.
+--files.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there, but `keep` and `hide`, which add up.
+--files.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there, but `keep` and `hide`, which add up.
 --files.read:Folders it reads; `"~"`, your whole home.
 --files.write:Folders it reads and writes.
 --files.write_dot_files:Folders of `write` whose outside dot files it writes too.
@@ -711,16 +755,14 @@ remove:Take a grant of your agent'\''s away again: a specification'\''s flags'
 --tools.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there.
 --tools.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there.
 --tools.names:Your tools'\'' names, as `lnk sandbox tool add` named them.
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent question' 'list:Review owner questions, edit a draft or submit an exact response'
-  'lnk agent question list' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
---draft:Save a complete draft from a JSON set submission without sending it
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent question' 'list:List the questions waiting for you, or review and answer one'
+  'lnk agent question list' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
---reply:Submit this targeted text response
---submit:Submit exactly this saved draft revision
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+--reply:Answer the question with this text
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent restart' '--access.message:Who may message the agent, besides its owner: chats on its connections, whoever is in them, each `chat:<connection>:<chat id>` (`chat:slack:C0TEAM`).
---agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --command_response:Text shown before a command'\''s harness answer; empty disables it.
 --commands.ask:`/chat:ask`: a question answered apart, nothing kept.
 --commands.compact:`/chat:compact`: what'\''s before the last message summarized now.
@@ -744,11 +786,15 @@ remove:Take a grant of your agent'\''s away again: a specification'\''s flags'
 --connections.activity:How each tool it calls shows, a line each with what it works on (`› file read: notes/plan.md`, `› run command: cargo test`), where its harness tells its calls (ACP'\''s `tool_call`), as Link Harness does: `replace`, above the answer being written, the latest eight, the finished answer then shown alone; `keep`, the same, every line staying above the finished answer as a log; or `off`, none. Link'\''s specification sets `replace`; `/chat:verbose` turns it off and on for one conversation.
 --connections.activity_mark:What leads each tool call'\''s line (`"›"`): empty (`""`), nothing. Link'\''s specification sets `"›"`.
 --connections.activity_separator:What stands between a tool call and what it works on (`": "`), as `› run command: git commit`; a call with nothing to show it works on shows none (`› web search`). Link'\''s specification sets `": "`.
+--connections.ask_per_day:The most questions the agent asks you in a day, from 1. `[connections]`'\''s alone. Link'\''s specification sets 200.
 --connections.ask_wait:How long a question for you waits for your answer, a call of a tool that asks first or a page to open, a second to a day: no answer in time is no, and a tool'\''s call has its own `timeout` beside it. `[connections]`'\''s alone, since a question waits as long on every connection. Link'\''s specification sets `"10m"`.
+--connections.ask_waiting:The most of the agent'\''s questions that wait for you at once, from 1. `[connections]`'\''s alone. Link'\''s specification sets 100.
+--connections.at_once:The most conversations answered at once on the connection, from 2: one of them is left for you. Each is a model'\''s stream and its tools'\'' sessions, and the rest wait their turn. Each took 0.2 to 0.5 MiB of memory with Link Harness; other harnesses weren'\''t measured and may take far more. Link'\''s specification sets 16.
 --connections.cache:How long its provider'\''s cache is asked to keep a conversation'\''s prompt: `"auto"`, the lifetime expected to cost least, or one the provider offers (`"1h"`). Link'\''s specification sets `"auto"`.
 --connections.compact_after:When a quiet conversation on it is compacted by time: `"auto"`, just before its cache ends when that costs less than reading it again; a time of quiet, at least `"1m"`; or `"never"`. It needs the `scheduler` tool. Link'\''s specification sets `"auto"`, and `"never"` for `link`.
 --connections.documents:Whether a message'\''s documents (PDF or text) reach the agent; false or left out, each is left out and the agent told so.
---connections.groups:Which of the owner'\''s messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group'\''s members are answered on a mention or a reply whichever it is.
+--connections.file_max:The largest file a message brings that'\''s saved in the agent'\''s `work` folder; a larger one is left out, and its sender told. The platform may allow less. Link'\''s specification sets `"2 GB"`.
+--connections.groups:Which of the owner'\''s messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. Under `all` and `mention`, a shared group'\''s members are answered on a mention or a reply.
 --connections.images:Whether a message'\''s images reach the agent; false or left out, each is left out and the agent told so.
 --connections.pace:How often an answer being written is shown again, over 0; never more often than the platform documents a bot may write: Telegram once a second in a chat and every 3 seconds in a group, Slack every 1.2 seconds, and Discord its global 50 requests a second and the limits it answers with. Told by the platform to wait, Telegram and Slack show nothing more until then, and only the finished answer waits and tries again. Link'\''s specification sets `"1s"`.
 --connections.pauses:What `"auto"` assumes of a new conversation'\''s pauses, each counted as one it saw. Link'\''s specification sets a chat'\''s to `["1m", "1m", "20m", "8h"]`.
@@ -757,15 +803,14 @@ remove:Take a grant of your agent'\''s away again: a specification'\''s flags'
 --connections.voice:Whether a message'\''s voice notes reach the agent, heard as their words by its provider (`[model] transcribe`); false or left out, each is left out and the agent told so.
 --connections.working:A reaction on your message while it answers, by its name (`"eyes"`), where the connection has them; empty (`""`) or left out, none. Of Link'\''s connections Slack and Discord mark a message, so it'\''s refused for Telegram and Signal; Discord knows the names its `reactions.toml` lists. Link'\''s `[connection.slack]` and `[connection.discord]` set `"eyes"`.
 --env:Environment input for future agent creation, relative to this file.
---goals.tokens:The most tokens those turns spend, its prompts'\'' and answers'\'', at least 1000: Link'\''s specification sets 1000000.
---goals.turns:The most turns it takes on its own toward a goal, after the one that set it, from 1 to 1000. Link'\''s specification sets 10.
+--goals.tokens:The most tokens those turns spend, its prompts'\'', answers'\'' and summaries'\'', at least 1000: Link'\''s specification sets 1000000. An answer whose provider counts nothing is counted as Link estimates it. A turn that spends them ends there, whatever rounds it has left. The short question that judges the goal after each answer isn'\''t counted.
+--goals.turns:The most turns it takes on its own toward a goal, after the one that set it, from 1 to 65535. Link'\''s specification sets 100.
 --harness:The harness'\''s name, as `lnk agent harness list` names it (`link`, `openclaw`): lowercase letters, digits and dashes.
 --harness.name:The harness'\''s name, as `lnk agent harness list` names it (`link`, `openclaw`): lowercase letters, digits and dashes.
---instructions.base:The prompt'\''s first section, what any agent of yours is: `link` (Link'\''s, a personal agent who answers briefly), `none`, or a file in its files (`instructions/base.md`). Link'\''s specification sets `"link"`.
---instructions.environment:The fourth section, what it runs with here as Link resolved it at its start: where its files are, which folders it may change, its connections; `link`, `none` or a file. Link'\''s specification sets `"link"`.
+--instructions.base:A file in its files the prompt starts with (`instructions/base.md`), or `none`. Link has no words of its own, so Link'\''s specification sets `"none"`.
+--instructions.labels.notes:What the prompt says of the agent'\''s notes, on Link Harness: one line of at most 512 bytes, with no `"`, `<` or `>`, or `none` for no words.
 --instructions.max.base:The base section: its most (`"16 KB"`), past which it'\''s cut.
---instructions.max.environment:What it runs with here: its most (`"16 KB"`), past which it'\''s cut.
---instructions.max.model:The model'\''s own section, the second, from `instructions/models/<maker>/<model>/instruction.md` in its files: its most, past which it'\''s cut. It has no source key.
+--instructions.max.model:The model'\''s own section, from `instructions/models/<maker>/<model>/instruction.md` in its files: its most, past which it'\''s cut. It has no source key.
 --instructions.max.notes:What the agent noted for itself: its most (`"16 KB"`), past which it'\''s cut.
 --instructions.max.now:The date, connection and speaker at the head of each message: its most (`"16 KB"`), past which it'\''s cut.
 --instructions.max.owner:Who its owner is: its most (`"16 KB"`), past which it'\''s cut.
@@ -773,58 +818,63 @@ remove:Take a grant of your agent'\''s away again: a specification'\''s flags'
 --instructions.max.repository:What the repository it works in says of itself: its most (`"16 KB"`), past which it'\''s cut.
 --instructions.max.skills:Its skills: its most (`"16 KB"`), past which it'\''s cut.
 --instructions.max.standing:What its owner tells it to be: its most (`"16 KB"`), past which it'\''s cut.
---instructions.max.tools:The tools'\'' section, the third, what each tool says of itself: its most, past which tools are cut whole. It has no source key.
---instructions.notes:The ninth section, what the agent noted for itself, the file its memory'\''s `remember` writes, read at each message, or `none`. Link'\''s specification sets `"memory/notes.md"`; the old `instructions/notes.md` reads as it.
+--instructions.max.teams:Its place on each team: its most (`"16 KB"`), past which it'\''s cut.
+--instructions.max.tools:The tools'\'' section, what each tool says of itself: its most, past which tools are cut whole. It has no source key.
+--instructions.notes:What the agent noted for itself, the file Notepad'\''s `remember` writes, read at each message while the agent has Notepad, or `none`. Link'\''s specification sets `"memory/notes.md"`; the old `instructions/notes.md` reads as it.
 --instructions.now:The date, the time here, the connection and who'\''s speaking, at the head of each message, never in the system prompt: `link` or `none`. Link'\''s specification sets `"link"`.
---instructions.owner:The seventh section, who you are (your name, your work, the people in your life, how you like things): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/owner.md"`.
---instructions.persona:The sixth section, who it is apart from any task (its name, its voice, its character): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/persona.md"`.
+--instructions.owner:Who you are (your name, your work, the people in your life, how you like things): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/owner.md"`.
+--instructions.persona:Who it is apart from any task (its name, its voice, its character): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/persona.md"`.
 --instructions.repository:What the repository it works in says of itself: `link` (its `AGENTS.md`, else `CLAUDE.md`, nearest folder first) or `none`. A feature'\''s switch, off when left out.
---instructions.skills:The fifth section, each skill'\''s name and what it'\''s for, from `skills/<name>/SKILL.md` in its files, sorted by name; `link`, `none` or a file. Link'\''s specification sets `"link"`.
+--instructions.skills:Each skill'\''s name and what it'\''s for, from `skills/<name>/SKILL.md` in its files, sorted by name; `link`, `none` or a file. Link'\''s specification sets `"link"`.
 --instructions.source:The whole prompt'\''s source: `"link"`, as left out, assembles the sections below; a Markdown file in the agent'\''s files (`"instructions/instruction.md"`) supplies the whole system prompt, read again each turn without headings, templates, model overrides or message times; `"none"` supplies none.
---instructions.standing:The eighth section, your standing instructions: a file in its files it may edit, read at each message, or `none`. Link'\''s specification sets `"instructions/instruction.md"`.
+--instructions.standing:Your standing instructions, given first and as you wrote them: a file in its files it may edit, read at each message, or `none`. Link'\''s specification sets `"instructions/instruction.md"`.
 --isolation.vm:The VM specification a new agent is made in, relative to this file. This build has no VM provider, so a specification naming one is refused, never run in a sandbox instead.
 --model:The model, and how it'\''s asked.
 --model.allow:The only models it may run; left out, any.
 --model.answer:The longest answer, in tokens, as you set it, at least 256; left out, `[window] answer`'\''s share of the window, at most the model'\''s own.
 --model.anthropic.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.anthropic.answer:The longest answer, in tokens, at least 256.
---model.anthropic.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.anthropic.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.anthropic.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.anthropic.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.anthropic.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
 --model.default:The model when the agent names none.
 --model.fallback:Whether a turn its model can'\''t answer goes to the fallback model, `fallback_model`: the model is off, the turn'\''s prompt is past its window, or its provider is busy (429, or a 5xx). False, it fails, and the agent keeps no fallback.
---model.fallback_model:The hosted model used when falling back, named as `default` names one (`anthropic/claude-sonnet-5-5`), or one of `aliases`. Its credential is its provider'\''s, or `LNK_FALLBACK_CREDENTIAL`'\''s. Link Harness falls back; a harness that can'\''t says so.
+--model.fallback_model:The hosted model used when falling back, named as `default` names one (`anthropic/claude-sonnet-5-6`), or one of `aliases`. Its credential is its provider'\''s, or `LNK_FALLBACK_CREDENTIAL`'\''s. Link Harness falls back; a harness that can'\''t says so.
+--model.level:A model intelligence level: a score floor named after the Anthropic model that anchors it, `min` being below the lowest floor
 --model.local.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.local.answer:The longest answer, in tokens, at least 256.
---model.local.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.local.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.local.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.local.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.local.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
+--model.maker:The maker whose models are offered, by key or name; left out, every maker is offered
 --model.ollama.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.ollama.answer:The longest answer, in tokens, at least 256.
---model.ollama.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.ollama.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.ollama.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.ollama.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.ollama.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
 --model.openai.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.openai.answer:The longest answer, in tokens, at least 256.
---model.openai.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.openai.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.openai.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.openai.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.openai.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
 --model.openrouter.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.openrouter.answer:The longest answer, in tokens, at least 256.
---model.openrouter.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.openrouter.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.openrouter.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.openrouter.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.openrouter.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
+--model.service:The service that serves and bills the model; left out, startup asks
 --model.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget. Link'\''s specification sets 2048.
 --model.transcribe:The model of its provider a voice note is heard with, its words the message'\''s (`[connections] voice`); left out, or `"none"`, a voice note is left out, and the agent told so. Link'\''s specification sets OpenAI'\''s `gpt-4o-mini-transcribe`.
 --run.files:The agent'\''s workspace folder. A relative path is from the folder the start runs in; left out, it keeps the workspace it has. `lnk agent start --run.files <dir>` sets it.
---run.idle_after:How long it goes with no message, no turn and no background command before it stops, holding no process, memory or port, started again by its next message: at least `"1s"`, or `"never"`, memory kept against a start from cold. Link'\''s specification sets `"5m"`.
+--run.idle_after:How long it goes with no message, no turn and no background command before its harness and sandbox stop, holding no process or memory, started again by its next message: at least `"1s"`, `"never"`, memory kept against a start from cold, or `"auto"`, as its harness says, which is Link'\''s default. Link Harness wakes in about a second and says `"1h"`. The other harnesses stay awake, since they start more slowly.
 --run.let_sleep:Whether the machine may sleep while this agent runs: left out or false, the agent keeps it awake; true, the machine'\''s own sleep policy applies.
+--run.rest_after:How long the client of Hermes'\''s or OpenClaw'\''s gateway goes unused before Link ends it: at least `"1s"`, or `"never"`, as Link'\''s specification sets. The gateway and its schedules run on.
 --schedules:Schedule definitions owned by this agent, independent of its harness.
 --spec:The spec file, its fields overridden by field flags
 --spec.extends:What a specification starts from. `link`, link'\''s specification, as when it'\''s left out; `none`, nothing: every key is the file'\''s own.
@@ -838,11 +888,11 @@ remove:Take a grant of your agent'\''s away again: a specification'\''s flags'
 --storage.skills:Where it would keep its skills, which you edit. It'\''s a request: the machine'\''s `[storage]` has the last word, and a place it doesn'\''t support gets its default. Link'\''s specification sets `"file"`.
 --tools.answer:What'\''s kept of a tool'\''s answer, 1 KB to 16 MB; in `[tool.<name>]`, one tool'\''s. Link'\''s specification sets `"32 KB"`.
 --tools.ask:The scheduler'\''s: whether every call but those that only read asks you first. A recurring schedule asks you either way, unless its call says once or `recurring` is `allow`. Link'\''s specification sets false.
---tools.background:Run'\''s: the most background commands at once, 0 to 64; 0, none. Link'\''s specification sets 4.
+--tools.background:Run'\''s: the most background commands at once, 0 to 64; 0, none. Past 4, one starts only while the machine has 1 GB of memory free. Link'\''s specification sets 16.
 --tools.background_keep:Run'\''s: how long a background command'\''s record and output stay once it ended and the agent was told, 1m to 365d. Link'\''s specification sets `"1d"`.
 --tools.background_output:Run'\''s: what'\''s kept on disk of a background command'\''s output, its end, 1 KB to 1 GB. Link'\''s specification sets `"16 MB"`.
 --tools.background_per_day:Run'\''s: the most background commands started in a day, each of whose endings starts a turn, 1 to 65535. Link'\''s specification sets 100.
---tools.background_timeout:Run'\''s: the longest a background command runs before it'\''s stopped, 1s to 7d. Link'\''s specification sets `"1h"`.
+--tools.background_timeout:Run'\''s: the longest a background command runs before it'\''s stopped, 1s to 7d. Link'\''s specification sets `"24h"`.
 --tools.deadline:Memory'\''s: how long a search ranks before it answers with what it has. Link'\''s specification sets `"300ms"`.
 --tools.diffs:File'\''s: whether `write` and `replace` answer with the change as a diff. A feature'\''s switch, off when left out.
 --tools.dimensions:Memory'\''s: how many of the embedding model'\''s dimensions are kept: fewer cost less memory and disk, more rank a little better. Link'\''s specification sets 256.
@@ -855,72 +905,75 @@ remove:Take a grant of your agent'\''s away again: a specification'\''s flags'
 --tools.folders:Memory'\''s: the agent'\''s folders it indexes, `memory` (its Home'\''s) and `chats` (its conversations). Link'\''s specification sets both.
 --tools.hops:The scheduler'\''s: how deep a chain of messages goes, each sent by an agent on its own, from 1: a depth and not a count, as a recurring job'\''s firings start again. Link'\''s specification sets 8.
 --tools.hosts:Web'\''s: the only hosts it fetches, as `[internet] hosts` names them: a name (`docs.rs`), `*.` and a name for every name under it, or an address; each redirect is held to them too. `"*"` alone, or left out, is any public host, as Link'\''s specification leaves it, so `--tool.web.hosts '\''*'\''` widens a narrowed list back. Link Harness sends it with each call.
+--tools.idle:The browser'\''s: how long a page stays open unused, 10s to 1d, and the browser, hundreds of megabytes of memory, with the last. The next call finds the page'\''s address and sign-ins kept, but what was typed on it is gone. One you'\''re being asked about stays while the question waits. Left out, as Link'\''s specification leaves it, it'\''s a minute and a half for a page only read, and 30 minutes for one clicked, typed or chosen on.
 --tools.interval:The scheduler'\''s: the shortest a recurring schedule may repeat, 1m to 1d; a model'\''s `cron` that fires more often is refused when it'\''s made. Link'\''s specification sets `"5m"`.
---tools.keep:Memory'\''s: how long its session stays once no turn uses it. Link'\''s specification sets `"10m"`.
+--tools.keep:Memory'\''s: how long its session stays once no turn uses it. Link'\''s specification sets `"1m"`.
 --tools.kept_off:Memory'\''s: the largest index kept off the machine, fetched at each wake where the machine runs agents only while they answer. Link'\''s specification sets `"2 GB"`.
 --tools.late:What a firing missed while the machine slept does. `run`, it fires once, on waking; `skip`, it doesn'\''t; a recurring one fires at its next time.
 --tools.max_age:Memory'\''s: how long its session lives at most. Link'\''s specification sets `"1h"`.
---tools.memory:Memory'\''s: the most its service holds of its own for this agent'\''s index, besides the pages of files it maps. Link'\''s specification sets `"512 MB"`.
+--tools.memory:Memory'\''s: the most its service holds of its own for this agent'\''s index, besides the pages of files it maps. Agents used at once share the largest of their budgets. Link'\''s specification sets `"512 MB"`.
 --tools.model:Memory'\''s: the embedding model it ranks by; `none`, by words only, no model started. Link'\''s specification sets `qwen3-embedding`.
---tools.notes:Memory'\''s: how large the agent'\''s notes may grow, 64 B to 64 KB, past which `remember` refuses to write. Link'\''s specification sets `"4 KB"`.
+--tools.notes:Notepad'\''s: how large the agent'\''s notes may grow, 64 B to 64 KB, past which `remember` refuses to write. Link'\''s specification sets `"4 KB"`.
 --tools.output:Run'\''s: what'\''s kept of each of a command'\''s output and its errors, its start and its end, 1 KB to 16 MB. Link'\''s specification sets `"16 KB"`.
 --tools.per_day:The scheduler'\''s: messages its schedules send the agent a day, the day in its `zone`, from 1; subagents'\'' work is outside it. It bounds how many messages agents send each other, and caps what the agent takes from each teammate a day (UTC). Link'\''s specification sets 100.
 --tools.program:The browser'\''s: the Chromium-family program it starts, by its absolute path, in place of the one it finds on this machine. It'\''s an executable program, never a launcher script (a file starting with `#!`), which would run inside the browser'\''s sandbox and be refused the programs it calls; each start checks it, and refuses one that isn'\''t. Left out, the browser finds one, as Link'\''s specification leaves it.
 --tools.recurring:The scheduler'\''s: whether a recurring schedule the agent makes asks you first. `ask`, it waits for you to allow it unless its call says once; `allow`, it starts without asking, as a one-off reminder does, though `ask = true` still asks first of every call that writes. Link'\''s specification sets `ask`.
 --tools.reserve:Memory'\''s: the disk left free; below it indexing pauses, calls go on answering, and it resumes once there'\''s room. Link'\''s specification sets `"1 GB"`.
 --tools.strangers:`[tools]` only: the tools a stranger'\''s message may use, by the names the harness offers them (`web__fetch`), its conversation given these or fewer ([`crate::access::Standing::Stranger`]). Left out, none.
---tools.subagents:The scheduler'\''s: subagents at work at once, from 1. Link'\''s specification sets 5.
+--tools.subagents:The scheduler'\''s: subagents at work at once, from 1. Link'\''s specification sets 10.
 --tools.threads:Memory'\''s: the threads indexing takes, so a laptop isn'\''t taken over. Link'\''s specification sets 1.
 --tools.timeout:How long a tool'\''s call may take, at least a second; past it the model is told it didn'\''t answer. In `[tool.<name>]`, one tool'\''s: the run tool stops a command a tenth before it (2 s at least, half at most), with all it started, so what it printed comes back. Waiting for you to allow a call isn'\''t counted: a tool not Link'\''s own has `[connections] ask_wait` beside it. Link'\''s specification sets `"5m"`, and the run tool'\''s `"2m"`.
 --tools.tokens:Memory'\''s: the most tokens a search or a read gives, at least 100 and at most 6000, the most one answer holds. Link'\''s specification sets 6000.
 --tools.zone:The scheduler'\''s: the time zone its times are in, `local` (this machine'\''s) or a zone'\''s name (`Europe/Paris`). Link'\''s specification sets `local`.
 --turns.busy:What a message sent while a turn runs does. `queue`, it gets a turn of its own after; `steer`, it joins the running turn, at its next round; `interrupt`, the running turn ends now, and it gets a turn of its own.
---turns.calls:The most calls one answer makes, from 1. Link'\''s specification sets 16.
+--turns.calls:The most of one answer'\''s calls that run at once, from 1. Every call is made, the rest as those end. Link'\''s specification sets 16.
 --turns.lapse:How long a lease not renewed lasts before its turn is taken for crashed and finished, more than twice `renew`. Link'\''s specification sets `"60s"`.
+--turns.others_rounds:The most rounds of calls in a turn you didn'\''t begin, from 1: a webhook'\''s, one of someone else in a shared chat, and whatever such a turn starts, a subagent or a message to a teammate. Never more than `rounds`, which holds for your own messages, schedules, goals, subagents and team. Link'\''s specification sets 8.
 --turns.renew:How often a running turn renews its lease, at least `"1s"`. Link'\''s specification sets `"10s"`.
---turns.rounds:The most rounds of calls in one turn, from 1. Link'\''s specification sets 8.
+--turns.rounds:The most rounds of calls in one turn, from 1. Link'\''s specification sets 100.
 --window.answer:The share of the window kept for the answer, over 0 and under 1 and under 1 with `margin`, at most the model'\''s longest, where `[model] answer` doesn'\''t say. Link'\''s specification sets 0.25.
 --window.compact_at:When a conversation is compacted (`[window] compact_at`): once it fills this share of what the window holds of it, or `never`.
 --window.margin:The share of the window kept back, from 0 to under 0.5: tokens are counted roughly before a turn, exactly by the provider after (`0.125`, an eighth). Link'\''s specification sets 0.125.
 --window.max:The window a turn fills, in tokens, at least 1024: yours or a team'\''s as set, Link'\''s held to the model'\''s own window; left out, the model'\''s whole window. Link'\''s specification sets 128000.
 --window.past_price_jump:Whether a turn fills the window past its model'\''s first price jump, where a long prompt costs more (the model'\''s facts'\'' `above`, as `lnk model show` prints them).
---window.save_notes:Whether, before it compacts, the model is asked to save what matters to its notes, where it has a tool to (`memory__remember`), in a conversation you spoke in, never one of others'\'' messages alone. Link'\''s specification sets true.
+--window.save_notes:Whether, before it compacts, the model is asked to save what matters to its notes, where it has a tool to (`notepad__remember`), in a conversation you spoke in, never one of others'\'' messages alone. Link'\''s specification sets true.
 --window.unknown:The window of a model Link doesn'\''t know, in tokens, at least 1024. Link'\''s specification sets 32768.
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent share' 'add:Share a chat with your agent: a Slack connection, a Telegram group, a Discord connection
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent share' 'add:Share a chat with your agent: a Slack channel, a Telegram group, a Discord channel
 list:List the chats your agent is shared with
 remove:Stop sharing a chat with your agent'
-  'lnk agent share add' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent share add' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent share list' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent share list' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent share remove' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent share remove' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --connection:A connection the chat is on
 --json:Print the answer as JSON for other programs
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent show' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
---harness:A harness (`lnk agent harness list`) whose needs --permissions shows [default: your agent'\''s]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent show' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+--harness:A harness (`lnk agent harness list`) whose needs are shown among what your agent may do, as with --permissions [default: your agent'\''s]
 --instructions:Show the prompt your agent'\''s model gets, exactly as its harness sends it
 --json:Print the answer as JSON for other programs
 --on:A machine (`lnk agent show` there passes it): the one the agent runs on, as the computer asking says
 --permissions:Show what your agent may do beyond its harness'\''s home, here
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent skill' 'add:Copy a skill into your agent'\''s skills/, named as its SKILL.md says
 list:List your agent'\''s skills: each one'\''s name and what it'\''s for
 remove:Remove a skill from your agent'\''s skills/, by its name'
-  'lnk agent skill add' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent skill add' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --replace:Replace a skill of the same name your agent has
 --url:A git URL, a file:// URL or a GitHub folder page
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent skill list' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent skill remove' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent skill list' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent skill remove' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent start' '--access.message:Who may message the agent, besides its owner: chats on its connections, whoever is in them, each `chat:<connection>:<chat id>` (`chat:slack:C0TEAM`).
---agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --all:Start every agent here, each as its own start would, in the background
+--anyway:Start it though a cloud account can'\''t say how its last move ended: it may still run there too. An account that says it has the agent is believed
 --command_response:Text shown before a command'\''s harness answer; empty disables it.
 --commands.ask:`/chat:ask`: a question answered apart, nothing kept.
 --commands.compact:`/chat:compact`: what'\''s before the last message summarized now.
@@ -944,11 +997,15 @@ remove:Remove a skill from your agent'\''s skills/, by its name'
 --connections.activity:How each tool it calls shows, a line each with what it works on (`› file read: notes/plan.md`, `› run command: cargo test`), where its harness tells its calls (ACP'\''s `tool_call`), as Link Harness does: `replace`, above the answer being written, the latest eight, the finished answer then shown alone; `keep`, the same, every line staying above the finished answer as a log; or `off`, none. Link'\''s specification sets `replace`; `/chat:verbose` turns it off and on for one conversation.
 --connections.activity_mark:What leads each tool call'\''s line (`"›"`): empty (`""`), nothing. Link'\''s specification sets `"›"`.
 --connections.activity_separator:What stands between a tool call and what it works on (`": "`), as `› run command: git commit`; a call with nothing to show it works on shows none (`› web search`). Link'\''s specification sets `": "`.
+--connections.ask_per_day:The most questions the agent asks you in a day, from 1. `[connections]`'\''s alone. Link'\''s specification sets 200.
 --connections.ask_wait:How long a question for you waits for your answer, a call of a tool that asks first or a page to open, a second to a day: no answer in time is no, and a tool'\''s call has its own `timeout` beside it. `[connections]`'\''s alone, since a question waits as long on every connection. Link'\''s specification sets `"10m"`.
+--connections.ask_waiting:The most of the agent'\''s questions that wait for you at once, from 1. `[connections]`'\''s alone. Link'\''s specification sets 100.
+--connections.at_once:The most conversations answered at once on the connection, from 2: one of them is left for you. Each is a model'\''s stream and its tools'\'' sessions, and the rest wait their turn. Each took 0.2 to 0.5 MiB of memory with Link Harness; other harnesses weren'\''t measured and may take far more. Link'\''s specification sets 16.
 --connections.cache:How long its provider'\''s cache is asked to keep a conversation'\''s prompt: `"auto"`, the lifetime expected to cost least, or one the provider offers (`"1h"`). Link'\''s specification sets `"auto"`.
 --connections.compact_after:When a quiet conversation on it is compacted by time: `"auto"`, just before its cache ends when that costs less than reading it again; a time of quiet, at least `"1m"`; or `"never"`. It needs the `scheduler` tool. Link'\''s specification sets `"auto"`, and `"never"` for `link`.
 --connections.documents:Whether a message'\''s documents (PDF or text) reach the agent; false or left out, each is left out and the agent told so.
---connections.groups:Which of the owner'\''s messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group'\''s members are answered on a mention or a reply whichever it is.
+--connections.file_max:The largest file a message brings that'\''s saved in the agent'\''s `work` folder; a larger one is left out, and its sender told. The platform may allow less. Link'\''s specification sets `"2 GB"`.
+--connections.groups:Which of the owner'\''s messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. Under `all` and `mention`, a shared group'\''s members are answered on a mention or a reply.
 --connections.images:Whether a message'\''s images reach the agent; false or left out, each is left out and the agent told so.
 --connections.pace:How often an answer being written is shown again, over 0; never more often than the platform documents a bot may write: Telegram once a second in a chat and every 3 seconds in a group, Slack every 1.2 seconds, and Discord its global 50 requests a second and the limits it answers with. Told by the platform to wait, Telegram and Slack show nothing more until then, and only the finished answer waits and tries again. Link'\''s specification sets `"1s"`.
 --connections.pauses:What `"auto"` assumes of a new conversation'\''s pauses, each counted as one it saw. Link'\''s specification sets a chat'\''s to `["1m", "1m", "20m", "8h"]`.
@@ -959,15 +1016,15 @@ remove:Remove a skill from your agent'\''s skills/, by its name'
 --during-move:The move this start is part of (`lnk agent move` passes it): let through while that move, which this computer'\''s journal holds, holds the agent
 --env:Environment input for future agent creation, relative to this file.
 --foreground:Run it in this terminal instead of in the background
---goals.tokens:The most tokens those turns spend, its prompts'\'' and answers'\'', at least 1000: Link'\''s specification sets 1000000.
---goals.turns:The most turns it takes on its own toward a goal, after the one that set it, from 1 to 1000. Link'\''s specification sets 10.
+--found:What happens to what a files folder you chose holds that the harness would run or load by itself, now that your agent leaves Link'\''s: `set-aside` moves it to a folder of Link'\''s, `keep` leaves it [default: asks]
+--goals.tokens:The most tokens those turns spend, its prompts'\'', answers'\'' and summaries'\'', at least 1000: Link'\''s specification sets 1000000. An answer whose provider counts nothing is counted as Link estimates it. A turn that spends them ends there, whatever rounds it has left. The short question that judges the goal after each answer isn'\''t counted.
+--goals.turns:The most turns it takes on its own toward a goal, after the one that set it, from 1 to 65535. Link'\''s specification sets 100.
 --harness:The harness'\''s name, as `lnk agent harness list` names it (`link`, `openclaw`): lowercase letters, digits and dashes.
 --harness.name:The harness'\''s name, as `lnk agent harness list` names it (`link`, `openclaw`): lowercase letters, digits and dashes.
---instructions.base:The prompt'\''s first section, what any agent of yours is: `link` (Link'\''s, a personal agent who answers briefly), `none`, or a file in its files (`instructions/base.md`). Link'\''s specification sets `"link"`.
---instructions.environment:The fourth section, what it runs with here as Link resolved it at its start: where its files are, which folders it may change, its connections; `link`, `none` or a file. Link'\''s specification sets `"link"`.
+--instructions.base:A file in its files the prompt starts with (`instructions/base.md`), or `none`. Link has no words of its own, so Link'\''s specification sets `"none"`.
+--instructions.labels.notes:What the prompt says of the agent'\''s notes, on Link Harness: one line of at most 512 bytes, with no `"`, `<` or `>`, or `none` for no words.
 --instructions.max.base:The base section: its most (`"16 KB"`), past which it'\''s cut.
---instructions.max.environment:What it runs with here: its most (`"16 KB"`), past which it'\''s cut.
---instructions.max.model:The model'\''s own section, the second, from `instructions/models/<maker>/<model>/instruction.md` in its files: its most, past which it'\''s cut. It has no source key.
+--instructions.max.model:The model'\''s own section, from `instructions/models/<maker>/<model>/instruction.md` in its files: its most, past which it'\''s cut. It has no source key.
 --instructions.max.notes:What the agent noted for itself: its most (`"16 KB"`), past which it'\''s cut.
 --instructions.max.now:The date, connection and speaker at the head of each message: its most (`"16 KB"`), past which it'\''s cut.
 --instructions.max.owner:Who its owner is: its most (`"16 KB"`), past which it'\''s cut.
@@ -975,15 +1032,16 @@ remove:Remove a skill from your agent'\''s skills/, by its name'
 --instructions.max.repository:What the repository it works in says of itself: its most (`"16 KB"`), past which it'\''s cut.
 --instructions.max.skills:Its skills: its most (`"16 KB"`), past which it'\''s cut.
 --instructions.max.standing:What its owner tells it to be: its most (`"16 KB"`), past which it'\''s cut.
---instructions.max.tools:The tools'\'' section, the third, what each tool says of itself: its most, past which tools are cut whole. It has no source key.
---instructions.notes:The ninth section, what the agent noted for itself, the file its memory'\''s `remember` writes, read at each message, or `none`. Link'\''s specification sets `"memory/notes.md"`; the old `instructions/notes.md` reads as it.
+--instructions.max.teams:Its place on each team: its most (`"16 KB"`), past which it'\''s cut.
+--instructions.max.tools:The tools'\'' section, what each tool says of itself: its most, past which tools are cut whole. It has no source key.
+--instructions.notes:What the agent noted for itself, the file Notepad'\''s `remember` writes, read at each message while the agent has Notepad, or `none`. Link'\''s specification sets `"memory/notes.md"`; the old `instructions/notes.md` reads as it.
 --instructions.now:The date, the time here, the connection and who'\''s speaking, at the head of each message, never in the system prompt: `link` or `none`. Link'\''s specification sets `"link"`.
---instructions.owner:The seventh section, who you are (your name, your work, the people in your life, how you like things): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/owner.md"`.
---instructions.persona:The sixth section, who it is apart from any task (its name, its voice, its character): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/persona.md"`.
+--instructions.owner:Who you are (your name, your work, the people in your life, how you like things): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/owner.md"`.
+--instructions.persona:Who it is apart from any task (its name, its voice, its character): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/persona.md"`.
 --instructions.repository:What the repository it works in says of itself: `link` (its `AGENTS.md`, else `CLAUDE.md`, nearest folder first) or `none`. A feature'\''s switch, off when left out.
---instructions.skills:The fifth section, each skill'\''s name and what it'\''s for, from `skills/<name>/SKILL.md` in its files, sorted by name; `link`, `none` or a file. Link'\''s specification sets `"link"`.
+--instructions.skills:Each skill'\''s name and what it'\''s for, from `skills/<name>/SKILL.md` in its files, sorted by name; `link`, `none` or a file. Link'\''s specification sets `"link"`.
 --instructions.source:The whole prompt'\''s source: `"link"`, as left out, assembles the sections below; a Markdown file in the agent'\''s files (`"instructions/instruction.md"`) supplies the whole system prompt, read again each turn without headings, templates, model overrides or message times; `"none"` supplies none.
---instructions.standing:The eighth section, your standing instructions: a file in its files it may edit, read at each message, or `none`. Link'\''s specification sets `"instructions/instruction.md"`.
+--instructions.standing:Your standing instructions, given first and as you wrote them: a file in its files it may edit, read at each message, or `none`. Link'\''s specification sets `"instructions/instruction.md"`.
 --isolation.vm:The VM specification a new agent is made in, relative to this file. This build has no VM provider, so a specification naming one is refused, never run in a sandbox instead.
 --let-sleep:Let the machine sleep while it runs, this start alone: the next start keeps it awake again unless its specification'\''s `[run] let_sleep` says otherwise
 --model:The model, and how it'\''s asked.
@@ -991,44 +1049,48 @@ remove:Remove a skill from your agent'\''s skills/, by its name'
 --model.answer:The longest answer, in tokens, as you set it, at least 256; left out, `[window] answer`'\''s share of the window, at most the model'\''s own.
 --model.anthropic.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.anthropic.answer:The longest answer, in tokens, at least 256.
---model.anthropic.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.anthropic.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.anthropic.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.anthropic.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.anthropic.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
 --model.default:The model when the agent names none.
 --model.fallback:Whether a turn its model can'\''t answer goes to the fallback model, `fallback_model`: the model is off, the turn'\''s prompt is past its window, or its provider is busy (429, or a 5xx). False, it fails, and the agent keeps no fallback.
---model.fallback_model:The hosted model used when falling back, named as `default` names one (`anthropic/claude-sonnet-5-5`), or one of `aliases`. Its credential is its provider'\''s, or `LNK_FALLBACK_CREDENTIAL`'\''s. Link Harness falls back; a harness that can'\''t says so.
+--model.fallback_model:The hosted model used when falling back, named as `default` names one (`anthropic/claude-sonnet-5-6`), or one of `aliases`. Its credential is its provider'\''s, or `LNK_FALLBACK_CREDENTIAL`'\''s. Link Harness falls back; a harness that can'\''t says so.
+--model.level:A model intelligence level: a score floor named after the Anthropic model that anchors it, `min` being below the lowest floor
 --model.local.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.local.answer:The longest answer, in tokens, at least 256.
---model.local.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.local.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.local.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.local.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.local.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
+--model.maker:The maker whose models are offered, by key or name; left out, every maker is offered
 --model.ollama.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.ollama.answer:The longest answer, in tokens, at least 256.
---model.ollama.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.ollama.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.ollama.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.ollama.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.ollama.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
 --model.openai.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.openai.answer:The longest answer, in tokens, at least 256.
---model.openai.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.openai.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.openai.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.openai.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.openai.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
 --model.openrouter.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --model.openrouter.answer:The longest answer, in tokens, at least 256.
---model.openrouter.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--model.openrouter.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --model.openrouter.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.openrouter.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --model.openrouter.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
+--model.service:The service that serves and bills the model; left out, startup asks
 --model.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --model.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget. Link'\''s specification sets 2048.
 --model.transcribe:The model of its provider a voice note is heard with, its words the message'\''s (`[connections] voice`); left out, or `"none"`, a voice note is left out, and the agent told so. Link'\''s specification sets OpenAI'\''s `gpt-4o-mini-transcribe`.
 --no-sandbox:Run with no sandbox, from now on, until a start with --sandbox: the harness can then read your whole home folder (documents, SSH keys, browser data) and write outside its own. The only way to run without one, never implied by --yes. Available on a computer or box; refused where trusted machine policy forbids it (`unsandboxed = false` in agents.toml) or policy cannot be trusted
 --run.files:The agent'\''s workspace folder. A relative path is from the folder the start runs in; left out, it keeps the workspace it has. `lnk agent start --run.files <dir>` sets it.
---run.idle_after:How long it goes with no message, no turn and no background command before it stops, holding no process, memory or port, started again by its next message: at least `"1s"`, or `"never"`, memory kept against a start from cold. Link'\''s specification sets `"5m"`.
+--run.idle_after:How long it goes with no message, no turn and no background command before its harness and sandbox stop, holding no process or memory, started again by its next message: at least `"1s"`, `"never"`, memory kept against a start from cold, or `"auto"`, as its harness says, which is Link'\''s default. Link Harness wakes in about a second and says `"1h"`. The other harnesses stay awake, since they start more slowly.
 --run.let_sleep:Whether the machine may sleep while this agent runs: left out or false, the agent keeps it awake; true, the machine'\''s own sleep policy applies.
+--run.rest_after:How long the client of Hermes'\''s or OpenClaw'\''s gateway goes unused before Link ends it: at least `"1s"`, or `"never"`, as Link'\''s specification sets. The gateway and its schedules run on.
 --sandbox:A sandbox file, a TOML file of what you grant the agent whichever harness runs it (`lnk agent show --permissions` shows it): kept with its settings, in place of what `lnk agent permission add` and `remove` wrote. It runs in its sandbox from now on; given alone, as `--sandbox own`, it only runs in its own sandbox again, after --no-sandbox
 --schedules:Schedule definitions owned by this agent, independent of its harness.
 --spec:A specification file, a TOML file of its opinions over Link'\''s, its field flags laid over it (`lnk agent spec show` prints the whole): kept with its settings, read at every start
@@ -1043,11 +1105,11 @@ remove:Remove a skill from your agent'\''s skills/, by its name'
 --storage.skills:Where it would keep its skills, which you edit. It'\''s a request: the machine'\''s `[storage]` has the last word, and a place it doesn'\''t support gets its default. Link'\''s specification sets `"file"`.
 --tools.answer:What'\''s kept of a tool'\''s answer, 1 KB to 16 MB; in `[tool.<name>]`, one tool'\''s. Link'\''s specification sets `"32 KB"`.
 --tools.ask:The scheduler'\''s: whether every call but those that only read asks you first. A recurring schedule asks you either way, unless its call says once or `recurring` is `allow`. Link'\''s specification sets false.
---tools.background:Run'\''s: the most background commands at once, 0 to 64; 0, none. Link'\''s specification sets 4.
+--tools.background:Run'\''s: the most background commands at once, 0 to 64; 0, none. Past 4, one starts only while the machine has 1 GB of memory free. Link'\''s specification sets 16.
 --tools.background_keep:Run'\''s: how long a background command'\''s record and output stay once it ended and the agent was told, 1m to 365d. Link'\''s specification sets `"1d"`.
 --tools.background_output:Run'\''s: what'\''s kept on disk of a background command'\''s output, its end, 1 KB to 1 GB. Link'\''s specification sets `"16 MB"`.
 --tools.background_per_day:Run'\''s: the most background commands started in a day, each of whose endings starts a turn, 1 to 65535. Link'\''s specification sets 100.
---tools.background_timeout:Run'\''s: the longest a background command runs before it'\''s stopped, 1s to 7d. Link'\''s specification sets `"1h"`.
+--tools.background_timeout:Run'\''s: the longest a background command runs before it'\''s stopped, 1s to 7d. Link'\''s specification sets `"24h"`.
 --tools.deadline:Memory'\''s: how long a search ranks before it answers with what it has. Link'\''s specification sets `"300ms"`.
 --tools.diffs:File'\''s: whether `write` and `replace` answer with the change as a diff. A feature'\''s switch, off when left out.
 --tools.dimensions:Memory'\''s: how many of the embedding model'\''s dimensions are kept: fewer cost less memory and disk, more rank a little better. Link'\''s specification sets 256.
@@ -1060,76 +1122,78 @@ remove:Remove a skill from your agent'\''s skills/, by its name'
 --tools.folders:Memory'\''s: the agent'\''s folders it indexes, `memory` (its Home'\''s) and `chats` (its conversations). Link'\''s specification sets both.
 --tools.hops:The scheduler'\''s: how deep a chain of messages goes, each sent by an agent on its own, from 1: a depth and not a count, as a recurring job'\''s firings start again. Link'\''s specification sets 8.
 --tools.hosts:Web'\''s: the only hosts it fetches, as `[internet] hosts` names them: a name (`docs.rs`), `*.` and a name for every name under it, or an address; each redirect is held to them too. `"*"` alone, or left out, is any public host, as Link'\''s specification leaves it, so `--tool.web.hosts '\''*'\''` widens a narrowed list back. Link Harness sends it with each call.
+--tools.idle:The browser'\''s: how long a page stays open unused, 10s to 1d, and the browser, hundreds of megabytes of memory, with the last. The next call finds the page'\''s address and sign-ins kept, but what was typed on it is gone. One you'\''re being asked about stays while the question waits. Left out, as Link'\''s specification leaves it, it'\''s a minute and a half for a page only read, and 30 minutes for one clicked, typed or chosen on.
 --tools.interval:The scheduler'\''s: the shortest a recurring schedule may repeat, 1m to 1d; a model'\''s `cron` that fires more often is refused when it'\''s made. Link'\''s specification sets `"5m"`.
---tools.keep:Memory'\''s: how long its session stays once no turn uses it. Link'\''s specification sets `"10m"`.
+--tools.keep:Memory'\''s: how long its session stays once no turn uses it. Link'\''s specification sets `"1m"`.
 --tools.kept_off:Memory'\''s: the largest index kept off the machine, fetched at each wake where the machine runs agents only while they answer. Link'\''s specification sets `"2 GB"`.
 --tools.late:What a firing missed while the machine slept does. `run`, it fires once, on waking; `skip`, it doesn'\''t; a recurring one fires at its next time.
 --tools.max_age:Memory'\''s: how long its session lives at most. Link'\''s specification sets `"1h"`.
---tools.memory:Memory'\''s: the most its service holds of its own for this agent'\''s index, besides the pages of files it maps. Link'\''s specification sets `"512 MB"`.
+--tools.memory:Memory'\''s: the most its service holds of its own for this agent'\''s index, besides the pages of files it maps. Agents used at once share the largest of their budgets. Link'\''s specification sets `"512 MB"`.
 --tools.model:Memory'\''s: the embedding model it ranks by; `none`, by words only, no model started. Link'\''s specification sets `qwen3-embedding`.
---tools.notes:Memory'\''s: how large the agent'\''s notes may grow, 64 B to 64 KB, past which `remember` refuses to write. Link'\''s specification sets `"4 KB"`.
+--tools.notes:Notepad'\''s: how large the agent'\''s notes may grow, 64 B to 64 KB, past which `remember` refuses to write. Link'\''s specification sets `"4 KB"`.
 --tools.output:Run'\''s: what'\''s kept of each of a command'\''s output and its errors, its start and its end, 1 KB to 16 MB. Link'\''s specification sets `"16 KB"`.
 --tools.per_day:The scheduler'\''s: messages its schedules send the agent a day, the day in its `zone`, from 1; subagents'\'' work is outside it. It bounds how many messages agents send each other, and caps what the agent takes from each teammate a day (UTC). Link'\''s specification sets 100.
 --tools.program:The browser'\''s: the Chromium-family program it starts, by its absolute path, in place of the one it finds on this machine. It'\''s an executable program, never a launcher script (a file starting with `#!`), which would run inside the browser'\''s sandbox and be refused the programs it calls; each start checks it, and refuses one that isn'\''t. Left out, the browser finds one, as Link'\''s specification leaves it.
 --tools.recurring:The scheduler'\''s: whether a recurring schedule the agent makes asks you first. `ask`, it waits for you to allow it unless its call says once; `allow`, it starts without asking, as a one-off reminder does, though `ask = true` still asks first of every call that writes. Link'\''s specification sets `ask`.
 --tools.reserve:Memory'\''s: the disk left free; below it indexing pauses, calls go on answering, and it resumes once there'\''s room. Link'\''s specification sets `"1 GB"`.
 --tools.strangers:`[tools]` only: the tools a stranger'\''s message may use, by the names the harness offers them (`web__fetch`), its conversation given these or fewer ([`crate::access::Standing::Stranger`]). Left out, none.
---tools.subagents:The scheduler'\''s: subagents at work at once, from 1. Link'\''s specification sets 5.
+--tools.subagents:The scheduler'\''s: subagents at work at once, from 1. Link'\''s specification sets 10.
 --tools.threads:Memory'\''s: the threads indexing takes, so a laptop isn'\''t taken over. Link'\''s specification sets 1.
 --tools.timeout:How long a tool'\''s call may take, at least a second; past it the model is told it didn'\''t answer. In `[tool.<name>]`, one tool'\''s: the run tool stops a command a tenth before it (2 s at least, half at most), with all it started, so what it printed comes back. Waiting for you to allow a call isn'\''t counted: a tool not Link'\''s own has `[connections] ask_wait` beside it. Link'\''s specification sets `"5m"`, and the run tool'\''s `"2m"`.
 --tools.tokens:Memory'\''s: the most tokens a search or a read gives, at least 100 and at most 6000, the most one answer holds. Link'\''s specification sets 6000.
 --tools.zone:The scheduler'\''s: the time zone its times are in, `local` (this machine'\''s) or a zone'\''s name (`Europe/Paris`). Link'\''s specification sets `local`.
 --turns.busy:What a message sent while a turn runs does. `queue`, it gets a turn of its own after; `steer`, it joins the running turn, at its next round; `interrupt`, the running turn ends now, and it gets a turn of its own.
---turns.calls:The most calls one answer makes, from 1. Link'\''s specification sets 16.
+--turns.calls:The most of one answer'\''s calls that run at once, from 1. Every call is made, the rest as those end. Link'\''s specification sets 16.
 --turns.lapse:How long a lease not renewed lasts before its turn is taken for crashed and finished, more than twice `renew`. Link'\''s specification sets `"60s"`.
+--turns.others_rounds:The most rounds of calls in a turn you didn'\''t begin, from 1: a webhook'\''s, one of someone else in a shared chat, and whatever such a turn starts, a subagent or a message to a teammate. Never more than `rounds`, which holds for your own messages, schedules, goals, subagents and team. Link'\''s specification sets 8.
 --turns.renew:How often a running turn renews its lease, at least `"1s"`. Link'\''s specification sets `"10s"`.
---turns.rounds:The most rounds of calls in one turn, from 1. Link'\''s specification sets 8.
+--turns.rounds:The most rounds of calls in one turn, from 1. Link'\''s specification sets 100.
 --window.answer:The share of the window kept for the answer, over 0 and under 1 and under 1 with `margin`, at most the model'\''s longest, where `[model] answer` doesn'\''t say. Link'\''s specification sets 0.25.
 --window.compact_at:When a conversation is compacted (`[window] compact_at`): once it fills this share of what the window holds of it, or `never`.
 --window.margin:The share of the window kept back, from 0 to under 0.5: tokens are counted roughly before a turn, exactly by the provider after (`0.125`, an eighth). Link'\''s specification sets 0.125.
 --window.max:The window a turn fills, in tokens, at least 1024: yours or a team'\''s as set, Link'\''s held to the model'\''s own window; left out, the model'\''s whole window. Link'\''s specification sets 128000.
 --window.past_price_jump:Whether a turn fills the window past its model'\''s first price jump, where a long prompt costs more (the model'\''s facts'\'' `above`, as `lnk model show` prints them).
---window.save_notes:Whether, before it compacts, the model is asked to save what matters to its notes, where it has a tool to (`memory__remember`), in a conversation you spoke in, never one of others'\'' messages alone. Link'\''s specification sets true.
+--window.save_notes:Whether, before it compacts, the model is asked to save what matters to its notes, where it has a tool to (`notepad__remember`), in a conversation you spoke in, never one of others'\'' messages alone. Link'\''s specification sets true.
 --window.unknown:The window of a model Link doesn'\''t know, in tokens, at least 1024. Link'\''s specification sets 32768.
 --yes:Say yes to what it would ask
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent state' 'export:Export portable state, including retained conversation evidence where supported'
-  'lnk agent state export' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent state export' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent stop' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent stop' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --agent-id:The agent'\''s ID, which a move names it by: refused when the agent of this name has another
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent task' 'agent:Give a task to an agent
 list:List the agent'\''s tasks
 read:Read a task'\''s output
 run:Run a shell command, waiting for it or in the background
 stop:Stop a task'
-  'lnk agent task agent' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent task agent' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent task list' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent task list' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --all:Every conversation'\''s scheduled work and subagents, yours to see from this machine'\''s command line, not only one conversation'\''s
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent task read' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent task read' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent task run' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent task run' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent task stop' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent task stop' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent team' 'add:Add an agent to a team, or change its purpose or folders there
 backup:Back up a hosted team'\''s shared folder
 create:Make a team, with these agents on it, or as its specification says
-delete:Delete a team: its members leave it, and its folder stays
+delete:Delete a team: its members leave it; here its folder is put aside, and on a cloud its folder goes
 join:Accept a hosted agent'\''s invitation to another account'\''s team
 leave:End your hosted agent'\''s membership in another account'\''s team
 list:List the teams, each member'\''s purpose and what it reaches
@@ -1144,12 +1208,14 @@ stop:Stop the team'\''s members, preserving agents, identities and files'
 --purpose:What it'\''s for on the team, a line its teammates are told
 --read:A folder of the shared folder it only reads (repeatable; . for all of it)
 --write:A folder of the shared folder it writes (repeatable; . for all of it)'
-  'lnk agent team backup' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent team backup' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --cloud:A cloud account, as `lnk cloud list` names it
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent team create' '--access.member:Which agents of other accounts may be on the team, each the service it acts as, `service:<agent id>`: the team owner'\''s yes; the agent'\''s owner says the other, by joining.
+--archive:A team'\''s archive to make it from, the `.tar.gz` file `lnk archive export --select team.<name>` writes: a cloud that hosts teams is sent it whole and makes its members and the team, all or none, with new IDs. Here, `lnk archive import` brings it in
 --cloud:A cloud account, as `lnk cloud list` names it
---files.shared:The shared folder, from the home folder (`~/Link/Teams/research`).
+--files.shared:The shared folder, from the home folder (`~/Link/Teams/research/shared`). No other folder in `~/Link/Teams` can be one.
+--from:A team'\''s archive to make it from, the one `lnk archive export --select team.<name>` writes, sent to a cloud that hosts teams as a transfer, `transfer:<id>`: its members and the team are made there with new IDs, all or none
 --id:The team'\''s permanent ID, which keeps it the same team through renames, restarts and moves; left out, the first apply assigns it.
 --lead:The member a message addressed to the team reaches, by its name; left out, the team takes none until you name one.
 --no-folder:No shared folder, and so no memory of the team'\''s
@@ -1178,11 +1244,15 @@ stop:Stop the team'\''s members, preserving agents, identities and files'
 --settings.agent.connections.activity:How each tool it calls shows, a line each with what it works on (`› file read: notes/plan.md`, `› run command: cargo test`), where its harness tells its calls (ACP'\''s `tool_call`), as Link Harness does: `replace`, above the answer being written, the latest eight, the finished answer then shown alone; `keep`, the same, every line staying above the finished answer as a log; or `off`, none. Link'\''s specification sets `replace`; `/chat:verbose` turns it off and on for one conversation.
 --settings.agent.connections.activity_mark:What leads each tool call'\''s line (`"›"`): empty (`""`), nothing. Link'\''s specification sets `"›"`.
 --settings.agent.connections.activity_separator:What stands between a tool call and what it works on (`": "`), as `› run command: git commit`; a call with nothing to show it works on shows none (`› web search`). Link'\''s specification sets `": "`.
+--settings.agent.connections.ask_per_day:The most questions the agent asks you in a day, from 1. `[connections]`'\''s alone. Link'\''s specification sets 200.
 --settings.agent.connections.ask_wait:How long a question for you waits for your answer, a call of a tool that asks first or a page to open, a second to a day: no answer in time is no, and a tool'\''s call has its own `timeout` beside it. `[connections]`'\''s alone, since a question waits as long on every connection. Link'\''s specification sets `"10m"`.
+--settings.agent.connections.ask_waiting:The most of the agent'\''s questions that wait for you at once, from 1. `[connections]`'\''s alone. Link'\''s specification sets 100.
+--settings.agent.connections.at_once:The most conversations answered at once on the connection, from 2: one of them is left for you. Each is a model'\''s stream and its tools'\'' sessions, and the rest wait their turn. Each took 0.2 to 0.5 MiB of memory with Link Harness; other harnesses weren'\''t measured and may take far more. Link'\''s specification sets 16.
 --settings.agent.connections.cache:How long its provider'\''s cache is asked to keep a conversation'\''s prompt: `"auto"`, the lifetime expected to cost least, or one the provider offers (`"1h"`). Link'\''s specification sets `"auto"`.
 --settings.agent.connections.compact_after:When a quiet conversation on it is compacted by time: `"auto"`, just before its cache ends when that costs less than reading it again; a time of quiet, at least `"1m"`; or `"never"`. It needs the `scheduler` tool. Link'\''s specification sets `"auto"`, and `"never"` for `link`.
 --settings.agent.connections.documents:Whether a message'\''s documents (PDF or text) reach the agent; false or left out, each is left out and the agent told so.
---settings.agent.connections.groups:Which of the owner'\''s messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group'\''s members are answered on a mention or a reply whichever it is.
+--settings.agent.connections.file_max:The largest file a message brings that'\''s saved in the agent'\''s `work` folder; a larger one is left out, and its sender told. The platform may allow less. Link'\''s specification sets `"2 GB"`.
+--settings.agent.connections.groups:Which of the owner'\''s messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. Under `all` and `mention`, a shared group'\''s members are answered on a mention or a reply.
 --settings.agent.connections.images:Whether a message'\''s images reach the agent; false or left out, each is left out and the agent told so.
 --settings.agent.connections.pace:How often an answer being written is shown again, over 0; never more often than the platform documents a bot may write: Telegram once a second in a chat and every 3 seconds in a group, Slack every 1.2 seconds, and Discord its global 50 requests a second and the limits it answers with. Told by the platform to wait, Telegram and Slack show nothing more until then, and only the finished answer waits and tries again. Link'\''s specification sets `"1s"`.
 --settings.agent.connections.pauses:What `"auto"` assumes of a new conversation'\''s pauses, each counted as one it saw. Link'\''s specification sets a chat'\''s to `["1m", "1m", "20m", "8h"]`.
@@ -1192,15 +1262,14 @@ stop:Stop the team'\''s members, preserving agents, identities and files'
 --settings.agent.connections.working:A reaction on your message while it answers, by its name (`"eyes"`), where the connection has them; empty (`""`) or left out, none. Of Link'\''s connections Slack and Discord mark a message, so it'\''s refused for Telegram and Signal; Discord knows the names its `reactions.toml` lists. Link'\''s `[connection.slack]` and `[connection.discord]` set `"eyes"`.
 --settings.agent.env:Environment input for future agent creation, relative to this file.
 --settings.agent.extends:What a specification starts from. `link`, link'\''s specification, as when it'\''s left out; `none`, nothing: every key is the file'\''s own.
---settings.agent.goals.tokens:The most tokens those turns spend, its prompts'\'' and answers'\'', at least 1000: Link'\''s specification sets 1000000.
---settings.agent.goals.turns:The most turns it takes on its own toward a goal, after the one that set it, from 1 to 1000. Link'\''s specification sets 10.
+--settings.agent.goals.tokens:The most tokens those turns spend, its prompts'\'', answers'\'' and summaries'\'', at least 1000: Link'\''s specification sets 1000000. An answer whose provider counts nothing is counted as Link estimates it. A turn that spends them ends there, whatever rounds it has left. The short question that judges the goal after each answer isn'\''t counted.
+--settings.agent.goals.turns:The most turns it takes on its own toward a goal, after the one that set it, from 1 to 65535. Link'\''s specification sets 100.
 --settings.agent.harness:The harness'\''s name, as `lnk agent harness list` names it (`link`, `openclaw`): lowercase letters, digits and dashes.
 --settings.agent.harness.name:The harness'\''s name, as `lnk agent harness list` names it (`link`, `openclaw`): lowercase letters, digits and dashes.
---settings.agent.instructions.base:The prompt'\''s first section, what any agent of yours is: `link` (Link'\''s, a personal agent who answers briefly), `none`, or a file in its files (`instructions/base.md`). Link'\''s specification sets `"link"`.
---settings.agent.instructions.environment:The fourth section, what it runs with here as Link resolved it at its start: where its files are, which folders it may change, its connections; `link`, `none` or a file. Link'\''s specification sets `"link"`.
+--settings.agent.instructions.base:A file in its files the prompt starts with (`instructions/base.md`), or `none`. Link has no words of its own, so Link'\''s specification sets `"none"`.
+--settings.agent.instructions.labels.notes:What the prompt says of the agent'\''s notes, on Link Harness: one line of at most 512 bytes, with no `"`, `<` or `>`, or `none` for no words.
 --settings.agent.instructions.max.base:The base section: its most (`"16 KB"`), past which it'\''s cut.
---settings.agent.instructions.max.environment:What it runs with here: its most (`"16 KB"`), past which it'\''s cut.
---settings.agent.instructions.max.model:The model'\''s own section, the second, from `instructions/models/<maker>/<model>/instruction.md` in its files: its most, past which it'\''s cut. It has no source key.
+--settings.agent.instructions.max.model:The model'\''s own section, from `instructions/models/<maker>/<model>/instruction.md` in its files: its most, past which it'\''s cut. It has no source key.
 --settings.agent.instructions.max.notes:What the agent noted for itself: its most (`"16 KB"`), past which it'\''s cut.
 --settings.agent.instructions.max.now:The date, connection and speaker at the head of each message: its most (`"16 KB"`), past which it'\''s cut.
 --settings.agent.instructions.max.owner:Who its owner is: its most (`"16 KB"`), past which it'\''s cut.
@@ -1208,59 +1277,64 @@ stop:Stop the team'\''s members, preserving agents, identities and files'
 --settings.agent.instructions.max.repository:What the repository it works in says of itself: its most (`"16 KB"`), past which it'\''s cut.
 --settings.agent.instructions.max.skills:Its skills: its most (`"16 KB"`), past which it'\''s cut.
 --settings.agent.instructions.max.standing:What its owner tells it to be: its most (`"16 KB"`), past which it'\''s cut.
---settings.agent.instructions.max.tools:The tools'\'' section, the third, what each tool says of itself: its most, past which tools are cut whole. It has no source key.
---settings.agent.instructions.notes:The ninth section, what the agent noted for itself, the file its memory'\''s `remember` writes, read at each message, or `none`. Link'\''s specification sets `"memory/notes.md"`; the old `instructions/notes.md` reads as it.
+--settings.agent.instructions.max.teams:Its place on each team: its most (`"16 KB"`), past which it'\''s cut.
+--settings.agent.instructions.max.tools:The tools'\'' section, what each tool says of itself: its most, past which tools are cut whole. It has no source key.
+--settings.agent.instructions.notes:What the agent noted for itself, the file Notepad'\''s `remember` writes, read at each message while the agent has Notepad, or `none`. Link'\''s specification sets `"memory/notes.md"`; the old `instructions/notes.md` reads as it.
 --settings.agent.instructions.now:The date, the time here, the connection and who'\''s speaking, at the head of each message, never in the system prompt: `link` or `none`. Link'\''s specification sets `"link"`.
---settings.agent.instructions.owner:The seventh section, who you are (your name, your work, the people in your life, how you like things): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/owner.md"`.
---settings.agent.instructions.persona:The sixth section, who it is apart from any task (its name, its voice, its character): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/persona.md"`.
+--settings.agent.instructions.owner:Who you are (your name, your work, the people in your life, how you like things): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/owner.md"`.
+--settings.agent.instructions.persona:Who it is apart from any task (its name, its voice, its character): a file of yours in its files, read at each message, or `none`. Link'\''s specification sets `"instructions/persona.md"`.
 --settings.agent.instructions.repository:What the repository it works in says of itself: `link` (its `AGENTS.md`, else `CLAUDE.md`, nearest folder first) or `none`. A feature'\''s switch, off when left out.
---settings.agent.instructions.skills:The fifth section, each skill'\''s name and what it'\''s for, from `skills/<name>/SKILL.md` in its files, sorted by name; `link`, `none` or a file. Link'\''s specification sets `"link"`.
+--settings.agent.instructions.skills:Each skill'\''s name and what it'\''s for, from `skills/<name>/SKILL.md` in its files, sorted by name; `link`, `none` or a file. Link'\''s specification sets `"link"`.
 --settings.agent.instructions.source:The whole prompt'\''s source: `"link"`, as left out, assembles the sections below; a Markdown file in the agent'\''s files (`"instructions/instruction.md"`) supplies the whole system prompt, read again each turn without headings, templates, model overrides or message times; `"none"` supplies none.
---settings.agent.instructions.standing:The eighth section, your standing instructions: a file in its files it may edit, read at each message, or `none`. Link'\''s specification sets `"instructions/instruction.md"`.
+--settings.agent.instructions.standing:Your standing instructions, given first and as you wrote them: a file in its files it may edit, read at each message, or `none`. Link'\''s specification sets `"instructions/instruction.md"`.
 --settings.agent.isolation.vm:The VM specification a new agent is made in, relative to this file. This build has no VM provider, so a specification naming one is refused, never run in a sandbox instead.
 --settings.agent.model:The model, and how it'\''s asked.
 --settings.agent.model.allow:The only models it may run; left out, any.
 --settings.agent.model.answer:The longest answer, in tokens, as you set it, at least 256; left out, `[window] answer`'\''s share of the window, at most the model'\''s own.
 --settings.agent.model.anthropic.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --settings.agent.model.anthropic.answer:The longest answer, in tokens, at least 256.
---settings.agent.model.anthropic.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--settings.agent.model.anthropic.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --settings.agent.model.anthropic.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --settings.agent.model.anthropic.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --settings.agent.model.anthropic.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
 --settings.agent.model.default:The model when the agent names none.
 --settings.agent.model.fallback:Whether a turn its model can'\''t answer goes to the fallback model, `fallback_model`: the model is off, the turn'\''s prompt is past its window, or its provider is busy (429, or a 5xx). False, it fails, and the agent keeps no fallback.
---settings.agent.model.fallback_model:The hosted model used when falling back, named as `default` names one (`anthropic/claude-sonnet-5-5`), or one of `aliases`. Its credential is its provider'\''s, or `LNK_FALLBACK_CREDENTIAL`'\''s. Link Harness falls back; a harness that can'\''t says so.
+--settings.agent.model.fallback_model:The hosted model used when falling back, named as `default` names one (`anthropic/claude-sonnet-5-6`), or one of `aliases`. Its credential is its provider'\''s, or `LNK_FALLBACK_CREDENTIAL`'\''s. Link Harness falls back; a harness that can'\''t says so.
+--settings.agent.model.level:A model intelligence level: a score floor named after the Anthropic model that anchors it, `min` being below the lowest floor
 --settings.agent.model.local.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --settings.agent.model.local.answer:The longest answer, in tokens, at least 256.
---settings.agent.model.local.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--settings.agent.model.local.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --settings.agent.model.local.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --settings.agent.model.local.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --settings.agent.model.local.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
+--settings.agent.model.maker:The maker whose models are offered, by key or name; left out, every maker is offered
 --settings.agent.model.ollama.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --settings.agent.model.ollama.answer:The longest answer, in tokens, at least 256.
---settings.agent.model.ollama.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--settings.agent.model.ollama.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --settings.agent.model.ollama.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --settings.agent.model.ollama.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --settings.agent.model.ollama.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
 --settings.agent.model.openai.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --settings.agent.model.openai.answer:The longest answer, in tokens, at least 256.
---settings.agent.model.openai.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--settings.agent.model.openai.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --settings.agent.model.openai.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --settings.agent.model.openai.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --settings.agent.model.openai.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
 --settings.agent.model.openrouter.allow:The only models of this provider it may run; left out, `[model]`'\''s.
 --settings.agent.model.openrouter.answer:The longest answer, in tokens, at least 256.
---settings.agent.model.openrouter.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-5`).
+--settings.agent.model.openrouter.default:The model when the agent names none, as this provider names it (`claude-sonnet-5-6`), or a role of Link'\''s roles file (`coding`). A role naming another provider'\''s model is refused, naming this provider'\''s roles.
 --settings.agent.model.openrouter.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --settings.agent.model.openrouter.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget.
 --settings.agent.model.openrouter.transcribe:The model of this provider a voice note is heard with; `"none"`, none.
+--settings.agent.model.service:The service that serves and bills the model; left out, startup asks
 --settings.agent.model.thinking:How hard a model thinks: `off`, `low`, `medium` or `high`.
 --settings.agent.model.thinking_budget:The most tokens it thinks, at least 1024, for a model that thinks within a budget. Link'\''s specification sets 2048.
 --settings.agent.model.transcribe:The model of its provider a voice note is heard with, its words the message'\''s (`[connections] voice`); left out, or `"none"`, a voice note is left out, and the agent told so. Link'\''s specification sets OpenAI'\''s `gpt-4o-mini-transcribe`.
 --settings.agent.name:The agent'\''s own name, no other: lowercase letters, digits and dashes. A specification naming another agent is refused.
 --settings.agent.run.files:The agent'\''s workspace folder. A relative path is from the folder the start runs in; left out, it keeps the workspace it has. `lnk agent start --run.files <dir>` sets it.
---settings.agent.run.idle_after:How long it goes with no message, no turn and no background command before it stops, holding no process, memory or port, started again by its next message: at least `"1s"`, or `"never"`, memory kept against a start from cold. Link'\''s specification sets `"5m"`.
+--settings.agent.run.idle_after:How long it goes with no message, no turn and no background command before its harness and sandbox stop, holding no process or memory, started again by its next message: at least `"1s"`, `"never"`, memory kept against a start from cold, or `"auto"`, as its harness says, which is Link'\''s default. Link Harness wakes in about a second and says `"1h"`. The other harnesses stay awake, since they start more slowly.
 --settings.agent.run.let_sleep:Whether the machine may sleep while this agent runs: left out or false, the agent keeps it awake; true, the machine'\''s own sleep policy applies.
+--settings.agent.run.rest_after:How long the client of Hermes'\''s or OpenClaw'\''s gateway goes unused before Link ends it: at least `"1s"`, or `"never"`, as Link'\''s specification sets. The gateway and its schedules run on.
 --settings.agent.schedules:Schedule definitions owned by this agent, independent of its harness.
 --settings.agent.storage.conversations:Where a new conversation is kept: a place (`file` or a driver'\''s name, `sqlite` the program `lnk-sqlite-store`, a store), or `log` or `compact`, each `file`. A conversation already kept is read where it is: `lnk agent chat export --format` converts it.
 --settings.agent.storage.home:Where it would keep its home, the person'\''s documents and work (`Home/`): a place'\''s name, lowercase letters, digits and dashes. It'\''s a request: the machine'\''s `[storage]` has the last word, and a place it doesn'\''t support gets its default. Link'\''s specification sets `"file"`.
@@ -1270,11 +1344,11 @@ stop:Stop the team'\''s members, preserving agents, identities and files'
 --settings.agent.storage.skills:Where it would keep its skills, which you edit. It'\''s a request: the machine'\''s `[storage]` has the last word, and a place it doesn'\''t support gets its default. Link'\''s specification sets `"file"`.
 --settings.agent.tools.answer:What'\''s kept of a tool'\''s answer, 1 KB to 16 MB; in `[tool.<name>]`, one tool'\''s. Link'\''s specification sets `"32 KB"`.
 --settings.agent.tools.ask:The scheduler'\''s: whether every call but those that only read asks you first. A recurring schedule asks you either way, unless its call says once or `recurring` is `allow`. Link'\''s specification sets false.
---settings.agent.tools.background:Run'\''s: the most background commands at once, 0 to 64; 0, none. Link'\''s specification sets 4.
+--settings.agent.tools.background:Run'\''s: the most background commands at once, 0 to 64; 0, none. Past 4, one starts only while the machine has 1 GB of memory free. Link'\''s specification sets 16.
 --settings.agent.tools.background_keep:Run'\''s: how long a background command'\''s record and output stay once it ended and the agent was told, 1m to 365d. Link'\''s specification sets `"1d"`.
 --settings.agent.tools.background_output:Run'\''s: what'\''s kept on disk of a background command'\''s output, its end, 1 KB to 1 GB. Link'\''s specification sets `"16 MB"`.
 --settings.agent.tools.background_per_day:Run'\''s: the most background commands started in a day, each of whose endings starts a turn, 1 to 65535. Link'\''s specification sets 100.
---settings.agent.tools.background_timeout:Run'\''s: the longest a background command runs before it'\''s stopped, 1s to 7d. Link'\''s specification sets `"1h"`.
+--settings.agent.tools.background_timeout:Run'\''s: the longest a background command runs before it'\''s stopped, 1s to 7d. Link'\''s specification sets `"24h"`.
 --settings.agent.tools.deadline:Memory'\''s: how long a search ranks before it answers with what it has. Link'\''s specification sets `"300ms"`.
 --settings.agent.tools.diffs:File'\''s: whether `write` and `replace` answer with the change as a diff. A feature'\''s switch, off when left out.
 --settings.agent.tools.dimensions:Memory'\''s: how many of the embedding model'\''s dimensions are kept: fewer cost less memory and disk, more rank a little better. Link'\''s specification sets 256.
@@ -1287,37 +1361,39 @@ stop:Stop the team'\''s members, preserving agents, identities and files'
 --settings.agent.tools.folders:Memory'\''s: the agent'\''s folders it indexes, `memory` (its Home'\''s) and `chats` (its conversations). Link'\''s specification sets both.
 --settings.agent.tools.hops:The scheduler'\''s: how deep a chain of messages goes, each sent by an agent on its own, from 1: a depth and not a count, as a recurring job'\''s firings start again. Link'\''s specification sets 8.
 --settings.agent.tools.hosts:Web'\''s: the only hosts it fetches, as `[internet] hosts` names them: a name (`docs.rs`), `*.` and a name for every name under it, or an address; each redirect is held to them too. `"*"` alone, or left out, is any public host, as Link'\''s specification leaves it, so `--tool.web.hosts '\''*'\''` widens a narrowed list back. Link Harness sends it with each call.
+--settings.agent.tools.idle:The browser'\''s: how long a page stays open unused, 10s to 1d, and the browser, hundreds of megabytes of memory, with the last. The next call finds the page'\''s address and sign-ins kept, but what was typed on it is gone. One you'\''re being asked about stays while the question waits. Left out, as Link'\''s specification leaves it, it'\''s a minute and a half for a page only read, and 30 minutes for one clicked, typed or chosen on.
 --settings.agent.tools.interval:The scheduler'\''s: the shortest a recurring schedule may repeat, 1m to 1d; a model'\''s `cron` that fires more often is refused when it'\''s made. Link'\''s specification sets `"5m"`.
---settings.agent.tools.keep:Memory'\''s: how long its session stays once no turn uses it. Link'\''s specification sets `"10m"`.
+--settings.agent.tools.keep:Memory'\''s: how long its session stays once no turn uses it. Link'\''s specification sets `"1m"`.
 --settings.agent.tools.kept_off:Memory'\''s: the largest index kept off the machine, fetched at each wake where the machine runs agents only while they answer. Link'\''s specification sets `"2 GB"`.
 --settings.agent.tools.late:What a firing missed while the machine slept does. `run`, it fires once, on waking; `skip`, it doesn'\''t; a recurring one fires at its next time.
 --settings.agent.tools.max_age:Memory'\''s: how long its session lives at most. Link'\''s specification sets `"1h"`.
---settings.agent.tools.memory:Memory'\''s: the most its service holds of its own for this agent'\''s index, besides the pages of files it maps. Link'\''s specification sets `"512 MB"`.
+--settings.agent.tools.memory:Memory'\''s: the most its service holds of its own for this agent'\''s index, besides the pages of files it maps. Agents used at once share the largest of their budgets. Link'\''s specification sets `"512 MB"`.
 --settings.agent.tools.model:Memory'\''s: the embedding model it ranks by; `none`, by words only, no model started. Link'\''s specification sets `qwen3-embedding`.
---settings.agent.tools.notes:Memory'\''s: how large the agent'\''s notes may grow, 64 B to 64 KB, past which `remember` refuses to write. Link'\''s specification sets `"4 KB"`.
+--settings.agent.tools.notes:Notepad'\''s: how large the agent'\''s notes may grow, 64 B to 64 KB, past which `remember` refuses to write. Link'\''s specification sets `"4 KB"`.
 --settings.agent.tools.output:Run'\''s: what'\''s kept of each of a command'\''s output and its errors, its start and its end, 1 KB to 16 MB. Link'\''s specification sets `"16 KB"`.
 --settings.agent.tools.per_day:The scheduler'\''s: messages its schedules send the agent a day, the day in its `zone`, from 1; subagents'\'' work is outside it. It bounds how many messages agents send each other, and caps what the agent takes from each teammate a day (UTC). Link'\''s specification sets 100.
 --settings.agent.tools.program:The browser'\''s: the Chromium-family program it starts, by its absolute path, in place of the one it finds on this machine. It'\''s an executable program, never a launcher script (a file starting with `#!`), which would run inside the browser'\''s sandbox and be refused the programs it calls; each start checks it, and refuses one that isn'\''t. Left out, the browser finds one, as Link'\''s specification leaves it.
 --settings.agent.tools.recurring:The scheduler'\''s: whether a recurring schedule the agent makes asks you first. `ask`, it waits for you to allow it unless its call says once; `allow`, it starts without asking, as a one-off reminder does, though `ask = true` still asks first of every call that writes. Link'\''s specification sets `ask`.
 --settings.agent.tools.reserve:Memory'\''s: the disk left free; below it indexing pauses, calls go on answering, and it resumes once there'\''s room. Link'\''s specification sets `"1 GB"`.
 --settings.agent.tools.strangers:`[tools]` only: the tools a stranger'\''s message may use, by the names the harness offers them (`web__fetch`), its conversation given these or fewer ([`crate::access::Standing::Stranger`]). Left out, none.
---settings.agent.tools.subagents:The scheduler'\''s: subagents at work at once, from 1. Link'\''s specification sets 5.
+--settings.agent.tools.subagents:The scheduler'\''s: subagents at work at once, from 1. Link'\''s specification sets 10.
 --settings.agent.tools.threads:Memory'\''s: the threads indexing takes, so a laptop isn'\''t taken over. Link'\''s specification sets 1.
 --settings.agent.tools.timeout:How long a tool'\''s call may take, at least a second; past it the model is told it didn'\''t answer. In `[tool.<name>]`, one tool'\''s: the run tool stops a command a tenth before it (2 s at least, half at most), with all it started, so what it printed comes back. Waiting for you to allow a call isn'\''t counted: a tool not Link'\''s own has `[connections] ask_wait` beside it. Link'\''s specification sets `"5m"`, and the run tool'\''s `"2m"`.
 --settings.agent.tools.tokens:Memory'\''s: the most tokens a search or a read gives, at least 100 and at most 6000, the most one answer holds. Link'\''s specification sets 6000.
 --settings.agent.tools.zone:The scheduler'\''s: the time zone its times are in, `local` (this machine'\''s) or a zone'\''s name (`Europe/Paris`). Link'\''s specification sets `local`.
 --settings.agent.turns.busy:What a message sent while a turn runs does. `queue`, it gets a turn of its own after; `steer`, it joins the running turn, at its next round; `interrupt`, the running turn ends now, and it gets a turn of its own.
---settings.agent.turns.calls:The most calls one answer makes, from 1. Link'\''s specification sets 16.
+--settings.agent.turns.calls:The most of one answer'\''s calls that run at once, from 1. Every call is made, the rest as those end. Link'\''s specification sets 16.
 --settings.agent.turns.lapse:How long a lease not renewed lasts before its turn is taken for crashed and finished, more than twice `renew`. Link'\''s specification sets `"60s"`.
+--settings.agent.turns.others_rounds:The most rounds of calls in a turn you didn'\''t begin, from 1: a webhook'\''s, one of someone else in a shared chat, and whatever such a turn starts, a subagent or a message to a teammate. Never more than `rounds`, which holds for your own messages, schedules, goals, subagents and team. Link'\''s specification sets 8.
 --settings.agent.turns.renew:How often a running turn renews its lease, at least `"1s"`. Link'\''s specification sets `"10s"`.
---settings.agent.turns.rounds:The most rounds of calls in one turn, from 1. Link'\''s specification sets 8.
+--settings.agent.turns.rounds:The most rounds of calls in one turn, from 1. Link'\''s specification sets 100.
 --settings.agent.version:A whole number of yours, to say which revision of the specification this is; Link reads nothing from it.
 --settings.agent.window.answer:The share of the window kept for the answer, over 0 and under 1 and under 1 with `margin`, at most the model'\''s longest, where `[model] answer` doesn'\''t say. Link'\''s specification sets 0.25.
 --settings.agent.window.compact_at:When a conversation is compacted (`[window] compact_at`): once it fills this share of what the window holds of it, or `never`.
 --settings.agent.window.margin:The share of the window kept back, from 0 to under 0.5: tokens are counted roughly before a turn, exactly by the provider after (`0.125`, an eighth). Link'\''s specification sets 0.125.
 --settings.agent.window.max:The window a turn fills, in tokens, at least 1024: yours or a team'\''s as set, Link'\''s held to the model'\''s own window; left out, the model'\''s whole window. Link'\''s specification sets 128000.
 --settings.agent.window.past_price_jump:Whether a turn fills the window past its model'\''s first price jump, where a long prompt costs more (the model'\''s facts'\'' `above`, as `lnk model show` prints them).
---settings.agent.window.save_notes:Whether, before it compacts, the model is asked to save what matters to its notes, where it has a tool to (`memory__remember`), in a conversation you spoke in, never one of others'\'' messages alone. Link'\''s specification sets true.
+--settings.agent.window.save_notes:Whether, before it compacts, the model is asked to save what matters to its notes, where it has a tool to (`notepad__remember`), in a conversation you spoke in, never one of others'\'' messages alone. Link'\''s specification sets true.
 --settings.agent.window.unknown:The window of a model Link doesn'\''t know, in tokens, at least 1024. Link'\''s specification sets 32768.
 --settings.memory.daily_credits:Shared daily memory spending in credits; required when enabling semantic search. All callers debit the same team budget.
 --settings.memory.enabled:Whether the team has a memory over its shared folder, handed to the members granted all of it: off until the owner turns it on (`lnk agent team-memory start`).
@@ -1331,43 +1407,43 @@ stop:Stop the team'\''s members, preserving agents, identities and files'
 --spec.version:A whole number of yours, to say which revision of the file this is; Link reads nothing from it.
 --with:An agent (`lnk agent list`) to put on the team (repeatable); --lead names the one that receives messages addressed to the team
 --write:A folder of the shared folder each member named writes (repeatable; . for all of it)'
-  'lnk agent team delete' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent team delete' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --cloud:A cloud account, as `lnk cloud list` names it
 --yes:Say yes to what it would ask
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent team join' '--account:A Link account, by its username or ID
 --cloud:A cloud account, as `lnk cloud list` names it
 --member:Your hosted agent'\''s name or permanent ID'
   'lnk agent team leave' '--account:A Link account, by its username or ID
 --cloud:A cloud account, as `lnk cloud list` names it
 --member:Your hosted agent'\''s name or permanent ID'
-  'lnk agent team list' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent team list' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent team move' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent team move' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --cloud:A cloud account
 --here:This machine
 --no-start:Put every member in place on a box without starting it (tests)
 --on:A machine
 --yes:Say yes to what it would ask
 --zone:A region or zone of the cloud
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent team remove' '--cloud:A cloud account, as `lnk cloud list` names it
 --member:An agent (`lnk agent list`)'
-  'lnk agent team restore' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent team restore' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --cloud:A cloud account, as `lnk cloud list` names it
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent team show' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent team show' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --cloud:A cloud account, as `lnk cloud list` names it
 --json:Print the answer as JSON for other programs
 --member:One member of the team
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent team start' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent team start' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --cloud:A cloud account, as `lnk cloud list` names it
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent team stop' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent team stop' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --cloud:A cloud account, as `lnk cloud list` names it
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent team-member' 'add:Add another account'\''s hosted agent to a hosted team; its owner must join'
   'lnk agent team-member add' '--as:Its name in the team (its ID, else)
 --cloud:A cloud account, as `lnk cloud list` names it
@@ -1377,53 +1453,54 @@ stop:Stop the team'\''s members, preserving agents, identities and files'
 --write:A shared folder it writes (repeatable; . for all, the default)'
   'lnk agent team-memory' 'start:Turn a team'\''s memory on: one memory over its shared folder, handed to
 stop:Turn a team'\''s memory off (its folder and what it kept stay)'
-  'lnk agent tool' 'add:Give your agent a tool: memory, web, browser, desktop, scheduler, run, file, code or your own
+  'lnk agent tool' 'add:Give your agent a tool: memory, notepad, web, browser, desktop, scheduler, run, file, code or your own
 list:List the tools your agent has
 remove:Take a tool from your agent (what it kept stays)'
-  'lnk agent tool add' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent tool add' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --yes:Say yes to what it would ask
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent tool list' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent tool list' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent tool remove' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent tool remove' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent web' 'fetch:Fetch a web page
 search:Search the web'
-  'lnk agent web fetch' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent web fetch' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent web search' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent web search' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
 --request:JSON request file (default: standard input)
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk agent webhook' 'create:Create a webhook, and print its address and its secret, once
 delete:Delete a webhook: its address takes no more posts, and its secrets are forgotten
 list:List the agent'\''s webhooks: each name, who signs it and its address, never its secret
 rotate:Give a webhook a new secret, printed once'
-  'lnk agent webhook create' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+  'lnk agent webhook create' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --questions-per-day:How many questions ({"question": "..."}) it may ask you on your chats a
 --sender:The scheme that signs the posts: link or github
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent webhook delete' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent webhook list' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent webhook delete' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent webhook list' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --json:Print the answer as JSON for other programs
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
-  'lnk agent webhook rotate' '--agent:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
+  'lnk agent webhook rotate' '--agent:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]
 --done:Its sender has the new secret: stop taking the previous one now, and make none
--a:The agent, by its ID, agent:<id>; on the command line its name too, which is looked up in your agents and sent as its ID [default: the only one here]'
+-a:The agent, by its ID, agent:<id>, or on the command line its name [default: the only one here]'
   'lnk archive' 'export:Write the things you select to one archive
 import:Import the things in an archive on disk, each as a new one'
   'lnk archive export' '--all:Every thing here of every kind that exports
 --from:An archive kept as a folder, archive.toml at its top, to write as one .tar.gz [default name: the folder'\''s]
 --select:The things to export, comma-separated, each as <kind>.<name>: agent.vibe-coder,agent.work
---to:The archive to write, a new .tar.gz file [default: in `~/Link/Archive`]'
+--to:The archive to write, a new .tar.gz file [default: in `~/Link/Archive`]
+--without:A file or folder of a thing'\''s to leave out, by its path in the thing'\''s folder or files folder: repeat it for each. What'\''s here stays as it is'
   'lnk archive import' '--select:Only these things, each as <kind>.<name>, or <kind>.<name>=<kind>.<new name> to import it under another name'
   'lnk box' 'check:Check a specification'\''s attachments in a cloud account, or plan it for a cloud of
-copy:Copy files from this computer to a box, over SSH
+copy:Copy files and folders from this computer to a box, over SSH
 create:Make a box in a cloud account, with `lnk` on it
 delete:Delete a box and its disk
 forward:Offer a box a SOCKS proxy whose connections leave from this computer
@@ -1442,7 +1519,7 @@ user:Commands: add, list, remove'
 --attach.identity:Who it acts as in its cloud: a service account'\''s name or email on Google Cloud; on AWS, an instance profile'\''s name.
 --attach.network:The network it joins: a network'\''s name on Google Cloud; on AWS, a subnet'\''s ID whose VPC has an `lnk-box` security group.
 --cloud:A cloud account (`lnk cloud list`)
---deadline:How long the box lives, from one second through seven days, such as `30m`, `4h` or `7d`. Left out, it lives until it'\''s deleted.
+--deadline:How long the box lives, any length from one second, such as `30m`, `4h` or `30d`. Left out, it lives until it'\''s deleted.
 --env:The environment file the box is set up from, at every placement, captured once when the box is made and started again at each `lnk box start`. Left out, the box has no application setup.
 --isolation.no_sandbox:Whether it runs directly, with your own access and no sandbox; refused where this machine'\''s policy says `unsandboxed = false`.
 --isolation.sandbox:The sandbox specification it runs in; given with no file, it only runs in its sandbox again.
@@ -1465,8 +1542,8 @@ user:Commands: add, list, remove'
 --machine.memory.max:At most this much
 --machine.memory.min:At least this much
 --machine.os:The system, `ubuntu-24.04` by default.
---machine.region:Where the box is made: a cloud'\''s region, or on Google Cloud a zone in it, in a cloud'\''s own table only. `--zone` with `--cloud` sets the named cloud'\''s. Left out, the account'\''s.
---machine.size:A machine type, such as `t3.large`, in a cloud'\''s own table only, in place of `cpus`, `memory` and `gpus`, which it has built in. Left out, the smallest that fits is picked.
+--machine.region:Where the box is made: a cloud'\''s region, or on Google Cloud a zone in it, in a cloud'\''s own table only, or as a flag where the command names the cloud. `--zone` with `--cloud` sets the named cloud'\''s. Left out, the account'\''s.
+--machine.size:A machine type, such as `t3.large`, in a cloud'\''s own table only, or as a flag where the command names the cloud, in place of `cpus`, `memory` and `gpus`, which it has built in. Left out, the smallest that fits is picked.
 --machine.spot:Whether it'\''s a spot machine: cheaper, but the cloud may stop it and start it again. `false` by default.
 --plan:A cloud'\''s kind (`aws`, as `lnk cloud list` says): print what the specification asks of a box there instead, reading no account
 --self_remove:Whether the machine may remove itself when its work ends, as a box a job made does.
@@ -1480,9 +1557,9 @@ user:Commands: add, list, remove'
 --attach.network:The network it joins: a network'\''s name on Google Cloud; on AWS, a subnet'\''s ID whose VPC has an `lnk-box` security group.
 --bundle:Make it from a bundle you built: the name of one `lnk bundle create` kept, such as devbox (`lnk bundle list`), or its folder by a path, such as ./devbox. That bundle'\''s own `lnk` makes the box and installs the bundle on it
 --cloud:The one to make the box in (`lnk cloud list`)
---deadline:How long the box lives, from one second through seven days, such as `30m`, `4h` or `7d`. Left out, it lives until it'\''s deleted.
+--deadline:How long the box lives, any length from one second, such as `30m`, `4h` or `30d`. Left out, it lives until it'\''s deleted.
 --env:The environment file the box is set up from, at every placement, captured once when the box is made and started again at each `lnk box start`. Left out, the box has no application setup.
---here:Make a box here, in its sandbox (or none, with --no-sandbox), its home in ~/Link/Boxes
+--here:Make a box here, in its sandbox (or none, with --isolation.no_sandbox), its home in ~/Link/Boxes
 --image:A new box'\''s disk from one of your images in that account (`lnk box image list`)
 --image-hash:A new box'\''s disk from your newest ready image in that account saved with this hash (`lnk box image create --hash`)
 --isolation.no_sandbox:Whether it runs directly, with your own access and no sandbox; refused where this machine'\''s policy says `unsandboxed = false`.
@@ -1505,8 +1582,8 @@ user:Commands: add, list, remove'
 --machine.memory.max:At most this much
 --machine.memory.min:At least this much
 --machine.os:The system, `ubuntu-24.04` by default.
---machine.region:Where the box is made: a cloud'\''s region, or on Google Cloud a zone in it, in a cloud'\''s own table only. `--zone` with `--cloud` sets the named cloud'\''s. Left out, the account'\''s.
---machine.size:A machine type, such as `t3.large`, in a cloud'\''s own table only, in place of `cpus`, `memory` and `gpus`, which it has built in. Left out, the smallest that fits is picked.
+--machine.region:Where the box is made: a cloud'\''s region, or on Google Cloud a zone in it, in a cloud'\''s own table only, or as a flag where the command names the cloud. `--zone` with `--cloud` sets the named cloud'\''s. Left out, the account'\''s.
+--machine.size:A machine type, such as `t3.large`, in a cloud'\''s own table only, or as a flag where the command names the cloud, in place of `cpus`, `memory` and `gpus`, which it has built in. Left out, the smallest that fits is picked.
 --machine.spot:Whether it'\''s a spot machine: cheaper, but the cloud may stop it and start it again. `false` by default.
 --name:What to call a new box [default: <specification name, else account>-<n>]
 --on:Not taken: use --cloud or --here when creating a box
@@ -1516,8 +1593,8 @@ user:Commands: add, list, remove'
 --spec.version:A whole number, yours to bump, which each box remembers it was made from.
 --yes:Say yes to what it would ask
 --zone:A region or zone of the cloud'
-  'lnk box delete' '--cloud:The cloud account of the machine --id names (`lnk cloud list`)
---id:Remove by immutable cloud ID; already gone is success
+  'lnk box delete' '--cloud:The cloud account of the machine --id names (`lnk cloud list`), or here
+--id:The cloud ID of a machine Link made, whatever lives there; one not there is said
 --yes:Say yes to what it would ask
 --zone:The region or zone containing --id'
   'lnk box forward' '--port:The port on the box'\''s loopback
@@ -1548,7 +1625,7 @@ list:List the images Link made for you in a cloud account'
 --attach.identity:Who it acts as in its cloud: a service account'\''s name or email on Google Cloud; on AWS, an instance profile'\''s name.
 --attach.network:The network it joins: a network'\''s name on Google Cloud; on AWS, a subnet'\''s ID whose VPC has an `lnk-box` security group.
 --cloud:A cloud account (`lnk cloud list`)
---deadline:How long the box lives, from one second through seven days, such as `30m`, `4h` or `7d`. Left out, it lives until it'\''s deleted.
+--deadline:How long the box lives, any length from one second, such as `30m`, `4h` or `30d`. Left out, it lives until it'\''s deleted.
 --env:The environment file the box is set up from, at every placement, captured once when the box is made and started again at each `lnk box start`. Left out, the box has no application setup.
 --isolation.no_sandbox:Whether it runs directly, with your own access and no sandbox; refused where this machine'\''s policy says `unsandboxed = false`.
 --isolation.sandbox:The sandbox specification it runs in; given with no file, it only runs in its sandbox again.
@@ -1571,14 +1648,17 @@ list:List the images Link made for you in a cloud account'
 --machine.memory.max:At most this much
 --machine.memory.min:At least this much
 --machine.os:The system, `ubuntu-24.04` by default.
---machine.region:Where the box is made: a cloud'\''s region, or on Google Cloud a zone in it, in a cloud'\''s own table only. `--zone` with `--cloud` sets the named cloud'\''s. Left out, the account'\''s.
---machine.size:A machine type, such as `t3.large`, in a cloud'\''s own table only, in place of `cpus`, `memory` and `gpus`, which it has built in. Left out, the smallest that fits is picked.
+--machine.region:Where the box is made: a cloud'\''s region, or on Google Cloud a zone in it, in a cloud'\''s own table only, or as a flag where the command names the cloud. `--zone` with `--cloud` sets the named cloud'\''s. Left out, the account'\''s.
+--machine.size:A machine type, such as `t3.large`, in a cloud'\''s own table only, or as a flag where the command names the cloud, in place of `cpus`, `memory` and `gpus`, which it has built in. Left out, the smallest that fits is picked.
 --machine.spot:Whether it'\''s a spot machine: cheaper, but the cloud may stop it and start it again. `false` by default.
 --self_remove:Whether the machine may remove itself when its work ends, as a box a job made does.
 --spec:The spec file, its fields overridden by field flags
 --spec.name:What its boxes are named after: `web` makes `web-1`, `web-2` and so on. Lowercase letters, digits and dashes, starting with a letter, at most 27. Left out, the account'\''s name; `--name` still names one box exactly.
 --spec.version:A whole number, yours to bump, which each box remembers it was made from.
 --zone:A region or zone of the cloud'
+  'lnk box stop' '--cloud:The cloud account of the machine --id names (`lnk cloud list`)
+--id:Stop by immutable cloud ID, a machine Link made that this computer may not know
+--zone:The region or zone containing --id'
   'lnk box user' 'add:Let someone SSH into this box as a Linux user of their own, in their sandbox
 list:List this box'\''s users
 remove:Remove a user and their key (their folder stays unless asked)'
@@ -1597,11 +1677,13 @@ signer:Commands: create, show'
 --file:A file sealed beside the programs, such as a manifest its installer reads, repeated for more.
 --from:Parts built before, unsigned, sealed instead of building, repeated for each part.
 --ml-dsa-secret:The signer'\''s ML-DSA-65 secret file, which signs SHA256SUMS a second time, post-quantum [default: the named signer'\''s, in `~/.lnk/safe/bundles/signers/<name>/ml-dsa-secret`]
---out:Where the bundle goes, `~/.lnk/data/bundles/<name>/<version>` when none is given.
+--out:Where the bundle goes, `~/.lnk/data/bundles/<name>/<version>-g<commit>` when none is given, a dev or staging build'\''s version, which names its commit, alone.
 --outside:A TOML file declaring programs Link doesn'\''t build, such as Caddy, repeated for more.
---program:A program to build, by its file name, such as `lnk-measure` or a program of your own, repeated for more. It'\''s `lnk` and every module of the first source when none is given.
+--program:A program to build, by its file name, such as `lnk-measure` or a program of your own, repeated for more. It'\''s `lnk` and every module of the first source and the named components when none is given.
+--releases:The release download source this bundle'\''s installed programs follow for their modules and updates. Supports the same locations as `LNK_RELEASES_URL`. Its installer installs this build'\''s own version, and so does any lookup of the latest release there. Local release copies and an explicit `LNK_RELEASES_URL` take precedence. When unset, programs follow Local Link'\''s public releases.
 --signer:Who signs it: `link`, `staging`, a signer of your own by name, kept in `~/.lnk/safe/bundles/signers` and made on first use, or an allowed-signers file. Dev and prod require a signer, including unsigned parts that must embed its trust. Staging may omit it for unsigned parts.
 --signing-secret:The signer'\''s secret file, read only once every program is built [default: the named signer'\''s, in `~/.lnk/safe/bundles/signers/<name>/secret`]
+--signing-secret-variable:The variable holding the signer'\''s secret, an OpenSSH key whose line breaks may be lost: written in OpenSSH'\''s form to a file only you read while it signs, and removed after. A signer of your own that isn'\''t kept here is that secret'\''s
 --source:A workspace to find programs in, repeated for more. It'\''s this folder when none is given.
 --spec:The spec file, its fields overridden by field flags
 --spec.version:Its version. It'\''s the workspace'\''s, stamped for staging and dev, when none is given.
@@ -1704,11 +1786,18 @@ show:Whether you'\''ve said yes to giving the environment file a secret'
 --spec.version:The environment file'\''s version this Link reads, `1`.
 --stage:The stages, in order: the first that fails ends the build, the start or the job, naming it.
 --timeout:How long it may run, as 30m or 2h; reaching it fails the setup
---workdir:Where work starts, from the home folder; none, the home folder.'
+--workdir:Where work starts, from the home folder; none, the home folder.
+--yes:Say yes to what it would ask'
   'lnk help' '--json:Print the answer as JSON for other programs'
   'lnk issue' 'create:Turn the last failure into a bug report: its fields, scrubbed of what'\''s'
   'lnk issue create' '--json:Print the answer as JSON for other programs
 --open:Open the bug form in your browser with what fits filled in'
+  'lnk label' 'get:Get the words of one label Link puts beside other people'\''s text
+list:List the labels Link puts beside other people'\''s text, their words, and
+set:Change one label Link puts beside other people'\''s text'
+  'lnk label get' '--json:Print the answer as JSON for other programs'
+  'lnk label list' '--json:Print the answer as JSON for other programs'
+  'lnk label set' '--json:Print the answer as JSON for other programs'
   'lnk loc' 'check:List old atomic-write staging files in your data without deleting them
 create:Make a new, empty Link folder at `~/Link`, in place of one that'\''s gone
 list:List the map: each location, by its ID, and where it is on this machine,
@@ -1785,6 +1874,8 @@ delete:Delete a model from Ollama
 embed:Embed texts with the granted model
 install:Install a model (and Ollama, if it'\''s missing)
 list:List plain model names, from the granted provider or this machine
+provider:Commands: set
+recommendations:Commands: list
 runtime:Commands: add, list, remove
 serve:Serve a model'\''s OpenAI-compatible API on a local port
 show:What Link knows of a model: its window, longest answer, how it thinks,
@@ -1803,6 +1894,29 @@ usage:The calling agent’s measured model usage'
   'lnk model list' '--fit:Only the model that suits this machine, the one `lnk model install` picks, and why
 --json:Print the answer as JSON for other programs
 --start:Start Ollama first if it'\''s installed but not running, so its models are listed too'
+  'lnk model provider' 'set:Set what answers a hosted provider'\''s models: the provider, or the stand-in'
+  'lnk model provider set' '--kind:What answers its models: hosted, the provider itself, or stand-in, the stand-in model on this machine'
+  'lnk model recommendations' 'list:List the models Link recommends through a service, cheapest first'
+  'lnk model recommendations list' '--all:List every model your policy'\''s filters and --maker leave, with every column
+--filter.countries:Only models of makers whose country is one of these, as two-letter codes
+--filter.data:What a host may do with your prompts: `no_training` refuses any host that trains on them, `zero_retention` also refuses any host that keeps them, and `training_allowed` lifts the rule
+--filter.license:Only models whose license Link has read as permissive; a restricted one is never recommended
+--filter.makers:Only models of these makers, by their keys
+--filter.max_price:No model that costs more, input plus output, in dollars per million tokens
+--filter.min_score:No model that scores less on the pinned index
+--filter.not_countries:Never models of makers whose country is known to be one of these, as two-letter codes; a maker with no known country stays
+--filter.not_makers:Never models of these makers, by their keys
+--filter.not_regions:Never models of makers whose country is known to be in these regions; a maker with no known country stays
+--filter.pick:Which of a level'\''s three picks a harness uses: the cheapest model, the recommended one, or the top score
+--filter.regions:Only models of makers whose country is in these regions
+--filter.weights:Only models whose weights are open, or only closed
+--filter.window_months:How recent a model must be, in months since its release; Link'\''s default is 6
+--filter.zero_retention_agreements:Services you confirm keep none of your prompts, to which your requests are sent under `zero_retention`: a provider your account has a zero-retention agreement with (`anthropic`, `openai`), or the host of a server of your own, which you also confirm doesn'\''t train on them
+--json:Print the answer as JSON for other programs
+--level:The level whose score floor the recommendations reach
+--maker:Only this maker'\''s models, by its key or the name the table prints
+--rows:How many rows the short table holds; Link'\''s default is 6
+--spec:A recommendations specification to preview instead of the saved policy'
   'lnk model runtime' 'add:Add a model runtime at an address of its own
 list:List the model runtimes on this machine, and the models each runs
 remove:Remove a runtime `lnk model runtime add` added'
@@ -1858,9 +1972,11 @@ tool-call:Commands: list'
 --commands.toolchains:Toolchains, each standing for the programs it names (`lnk sandbox permission list` lists each one'\''s programs).
 --dot-files-closed:A folder it writes whose dot files it must not (repeatable)
 --dot-files-open:A folder it writes whose dot files it must write too (repeatable)
---files.hide:Folders closed whatever else opens them.
---files.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there, but `hide`, which adds up.
---files.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there, but `hide`, which adds up.
+--file-writes:For other `lnk` commands: read the folders a file asks to write, and those
+--files.hide:Folders and files closed whatever else opens them.
+--files.keep:Folders in those of `write` that it only reads.
+--files.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there, but `keep` and `hide`, which add up.
+--files.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there, but `keep` and `hide`, which add up.
 --files.read:Folders it reads; `"~"`, your whole home.
 --files.write:Folders it reads and writes.
 --files.write_dot_files:Folders of `write` whose outside dot files it writes too.
@@ -1903,9 +2019,10 @@ tool-call:Commands: list'
 --commands.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there.
 --commands.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there.
 --commands.toolchains:Toolchains, each standing for the programs it names (`lnk sandbox permission list` lists each one'\''s programs).
---files.hide:Folders closed whatever else opens them.
---files.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there, but `hide`, which adds up.
---files.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there, but `hide`, which adds up.
+--files.hide:Folders and files closed whatever else opens them.
+--files.keep:Folders in those of `write` that it only reads.
+--files.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there, but `keep` and `hide`, which add up.
+--files.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there, but `keep` and `hide`, which add up.
 --files.read:Folders it reads; `"~"`, your whole home.
 --files.write:Folders it reads and writes.
 --files.write_dot_files:Folders of `write` whose outside dot files it writes too.
@@ -1951,9 +2068,10 @@ tool-call:Commands: list'
 --commands.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there.
 --commands.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there.
 --commands.toolchains:Toolchains, each standing for the programs it names (`lnk sandbox permission list` lists each one'\''s programs).
---files.hide:Folders closed whatever else opens them.
---files.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there, but `hide`, which adds up.
---files.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there, but `hide`, which adds up.
+--files.hide:Folders and files closed whatever else opens them.
+--files.keep:Folders in those of `write` that it only reads.
+--files.linux:Linux'\''s own keys for this section: each one given replaces the section'\''s there, but `keep` and `hide`, which add up.
+--files.macos:macOS'\''s own keys for this section: each one given replaces the section'\''s there, but `keep` and `hide`, which add up.
 --files.read:Folders it reads; `"~"`, your whole home.
 --files.write:Folders it reads and writes.
 --files.write_dot_files:Folders of `write` whose outside dot files it writes too.
@@ -1986,13 +2104,15 @@ tool-call:Commands: list'
 list:List the tools, and which calls ask
 remove:Remove a tool: no sandbox reaches it anymore'
   'lnk sandbox tool add' '--add:A call that doesn'\''t ask (repeatable): the server'\''s own name for it, as
---ask:Which calls ask you: all but those allowed, or none [default: all]
+--ask:Which calls ask you: all but those allowed, none, or only once someone
 --ask-if:A call that asks by one of its boolean arguments, <call>.<argument>
 --ask-if-hint:With --ask-if, what lets a call it asks by through, in the words of
 --env:A variable for its environment, NAME=value, or NAME for its value here
 --header-file:With --url, a file of headers sent with each request, `Name: value` a
+--keep-grants:For a tool Link defines itself: leave what an earlier tool by the name was granted
 --shared:One server for every session of every sandbox naming it, started when
---url:A server at a URL instead (streamable HTTP): https://, or http:// on'
+--url:A server at a URL instead (streamable HTTP): https://, or http:// on
+--yes:Say yes to what it would ask'
   'lnk sandbox tool list' '--json:Print the answer as JSON for other programs'
   'lnk sandbox tool-call' 'list:List a tool'\''s calls, from its server, started here'
   'lnk secret' 'add:Give a secret kept (`lnk secret create`) to a workload here, such as an
@@ -2006,8 +2126,9 @@ show:Show how one secret is given and where it is granted, never its value'
   'lnk secret create' '--basic-user:The user name of HTTP Basic'\''s credentials, with the secret as its password:
 --format:The header'\''s value, {} where the secret goes [default: Bearer {} for
 --header:The header it goes in: Authorization, or one named for an API key
---internet-host:The one host the proxy adds it to requests for (api.stripe.com); left
+--internet-host:The one host the proxy adds it to requests for (api.stripe.com), with its
 --json:Print the answer as JSON for other programs
+--value:Its value, in a request'\''s body on REST; the command line reads it from
 --yes:Say yes to what it would ask'
   'lnk secret delete' '--here:From this machine alone, and nothing to remove isn'\''t an error: what
 --json:Print the answer as JSON for other programs
@@ -2050,7 +2171,7 @@ show:Show how one cloud is set up and what it holds, never a secret'
 --profile:aws: connecting its account, the `~/.aws` profile to use [default:
 --project:gcp: the project new buckets go in [default: the `lnk cloud` account'\''s]
 --region:Where new buckets go (aws: [default: the `lnk cloud` account'\''s region];
---setting:An rclone type'\''s setting, KEY=VALUE (repeatable; rclone asks for the rest)'
+--setting:An rclone type'\''s setting, KEY=VALUE (repeatable; the rest are asked for)'
   'lnk storage create' '--cloud:aws, gcp: the cloud account it is (`lnk cloud list`), and is named as
 --encrypt:Encrypt files and their names before they leave this machine. Lose the
 --endpoint:s3: the endpoint URL
@@ -2060,9 +2181,9 @@ show:Show how one cloud is set up and what it holds, never a secret'
 --profile:aws: connecting its account, the `~/.aws` profile to use [default:
 --project:gcp: the project new buckets go in [default: the `lnk cloud` account'\''s]
 --region:Where new buckets go (aws: [default: the `lnk cloud` account'\''s region];
---setting:An rclone type'\''s setting, KEY=VALUE (repeatable; rclone asks for the rest)
+--setting:An rclone type'\''s setting, KEY=VALUE (repeatable; the rest are asked for)
 --yes:Say yes to what it would ask'
-  'lnk storage delete' '--everywhere:Delete it even where it holds the only copy of some files
+  'lnk storage delete' '--everywhere:Delete it even where it holds the only copy of some files, or files Link can'\''t read
 --yes:Say yes to what it would ask'
   'lnk storage disconnect' '--yes:Say yes to what it would ask'
   'lnk storage list' '--dirs-only:With --tree, folders only, like `tree -d`
@@ -2105,6 +2226,7 @@ _lnk_values=(
   'lnk agent create --connections.activity' 'replace keep off'
   'lnk agent create --connections.groups' 'all mention never'
   'lnk agent create --model.anthropic.thinking' 'off low medium high'
+  'lnk agent create --model.level' 'min low medium high max'
   'lnk agent create --model.local.thinking' 'off low medium high'
   'lnk agent create --model.ollama.thinking' 'off low medium high'
   'lnk agent create --model.openai.thinking' 'off low medium high'
@@ -2115,8 +2237,10 @@ _lnk_values=(
   'lnk agent create --tools.late' 'run skip'
   'lnk agent create --tools.recurring' 'ask allow'
   'lnk agent create --turns.busy' 'queue steer interrupt'
+  'lnk agent harness set --found' 'set-aside keep'
   'lnk agent harness-permission add --network.mode' 'proxy host'
   'lnk agent harness-permission remove --network.mode' 'proxy host'
+  'lnk agent migrate --found' 'set-aside keep'
   'lnk agent migrate --from' 'link hermes openclaw deepseek'
   'lnk agent migrate --to' 'link hermes openclaw deepseek'
   'lnk agent permission add --network.mode' 'proxy host'
@@ -2124,6 +2248,7 @@ _lnk_values=(
   'lnk agent restart --connections.activity' 'replace keep off'
   'lnk agent restart --connections.groups' 'all mention never'
   'lnk agent restart --model.anthropic.thinking' 'off low medium high'
+  'lnk agent restart --model.level' 'min low medium high max'
   'lnk agent restart --model.local.thinking' 'off low medium high'
   'lnk agent restart --model.ollama.thinking' 'off low medium high'
   'lnk agent restart --model.openai.thinking' 'off low medium high'
@@ -2136,7 +2261,9 @@ _lnk_values=(
   'lnk agent restart --turns.busy' 'queue steer interrupt'
   'lnk agent start --connections.activity' 'replace keep off'
   'lnk agent start --connections.groups' 'all mention never'
+  'lnk agent start --found' 'set-aside keep'
   'lnk agent start --model.anthropic.thinking' 'off low medium high'
+  'lnk agent start --model.level' 'min low medium high max'
   'lnk agent start --model.local.thinking' 'off low medium high'
   'lnk agent start --model.ollama.thinking' 'off low medium high'
   'lnk agent start --model.openai.thinking' 'off low medium high'
@@ -2151,6 +2278,7 @@ _lnk_values=(
   'lnk agent team create --settings.agent.connections.groups' 'all mention never'
   'lnk agent team create --settings.agent.extends' 'link none'
   'lnk agent team create --settings.agent.model.anthropic.thinking' 'off low medium high'
+  'lnk agent team create --settings.agent.model.level' 'min low medium high max'
   'lnk agent team create --settings.agent.model.local.thinking' 'off low medium high'
   'lnk agent team create --settings.agent.model.ollama.thinking' 'off low medium high'
   'lnk agent team create --settings.agent.model.openai.thinking' 'off low medium high'
@@ -2181,10 +2309,15 @@ _lnk_values=(
   'lnk env image create --os' 'ubuntu-24.04 ubuntu-22.04 debian-13 macos'
   'lnk env reset --os' 'ubuntu-24.04 ubuntu-22.04 debian-13 macos'
   'lnk env setup --os' 'ubuntu-24.04 ubuntu-22.04 debian-13 macos'
+  'lnk model provider set --kind' 'hosted stand-in'
+  'lnk model recommendations list --filter.data' 'no_training zero_retention training_allowed'
+  'lnk model recommendations list --filter.pick' 'cheapest recommended top'
+  'lnk model recommendations list --filter.weights' 'open closed'
+  'lnk model recommendations list --level' 'min low medium high max'
   'lnk sandbox check --network.mode' 'proxy host'
   'lnk sandbox learn --network.mode' 'proxy host'
   'lnk sandbox run --network.mode' 'proxy host'
-  'lnk sandbox tool add --ask' 'all none'
+  'lnk sandbox tool add --ask' 'all none others owners'
 )
 
 _lnk() {

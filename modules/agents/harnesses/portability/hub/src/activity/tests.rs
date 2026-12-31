@@ -2,6 +2,12 @@
 
 use super::*;
 use futures_util::poll;
+use link_interactions::stops::Lost;
+
+const OWNERS: Work = Work {
+    number: link_interactions::stops::Number(0),
+    owners: true,
+};
 
 #[tokio::test]
 async fn different_sessions_can_run_together_but_one_session_is_serialized() {
@@ -72,4 +78,75 @@ async fn blocking_capture_ownership_outlives_its_waiting_caller() {
     assert!(poll!(later.as_mut()).is_pending());
     drop(retained);
     later.await;
+}
+
+/// A stop marks the turn that runs, and the turn ends by itself before the
+/// harness is told: the harness isn't told then, since the next message's
+/// turn may have reached it, waiting already or come in since.
+#[tokio::test]
+async fn a_stop_whose_turns_ended_ends_no_later_turn() {
+    for waiting in [true, false] {
+        let activity = Activity::new(false);
+        let mut told = 0;
+        let (mut first, _) = activity.turn("one", OWNERS);
+        first.admitted().await;
+        let stopping = activity.stop("one").unwrap();
+        activity.tell("one", Some(&stopping), || told += 1);
+        assert_eq!(told, 1, "its turn runs");
+        let next = waiting.then(|| activity.turn("one", OWNERS));
+        drop(first);
+        let (mut next, stop) = next.unwrap_or_else(|| activity.turn("one", OWNERS));
+        next.admitted().await;
+        assert!(!stop.asked());
+        activity.tell("one", Some(&stopping), || told += 1);
+        assert_eq!(told, 1, "only the next message's turn runs");
+        drop(next);
+        activity.tell("one", Some(&stopping), || told += 1);
+        assert_eq!(told, 2, "nothing runs, so nothing is cut short");
+    }
+}
+
+/// A stop can be lost with the file that held it. Only the owner's newer
+/// messages go on then, so a firing's turn under way ends.
+#[tokio::test]
+async fn a_firings_turn_ends_when_the_stops_are_lost() {
+    let activity = Activity::new(false);
+    let lost = News {
+        lost: Some(Lost {
+            below: OWNERS.number,
+            told: false,
+        }),
+        ..News::default()
+    };
+    for (work, ends) in [
+        (OWNERS, false),
+        (
+            Work {
+                owners: false,
+                ..OWNERS
+            },
+            true,
+        ),
+    ] {
+        let (mut turn, stop) = activity.turn("one", work);
+        turn.admitted().await;
+        assert_eq!(activity.end("one", &lost).is_some(), ends);
+        assert_eq!(stop.asked(), ends);
+    }
+}
+
+/// Each turn counts from the moment it comes in, waiting or running, until
+/// it ends; an operation that's no turn doesn't.
+#[tokio::test]
+async fn a_turn_is_open_from_when_it_comes_until_it_ends() {
+    let activity = Activity::new(false);
+    let other = activity.enter("one").await;
+    assert_eq!(activity.open(), 0);
+    let first = activity.turn("one", OWNERS).0;
+    let second = activity.turn("two", OWNERS).0;
+    assert_eq!(activity.open(), 2);
+    drop((other, first));
+    assert_eq!(activity.open(), 1);
+    drop(second);
+    assert_eq!(activity.open(), 0);
 }

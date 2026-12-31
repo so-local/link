@@ -2,10 +2,9 @@
 
 > Specifications and Settings You Can Inspect
 
-**Configuration is the TOML you write to tell Local Link what you want,
-and it comes in two kinds: specifications and settings.** You can read
-it, inspect it and keep it in git, so you get the same agent, machine,
-or sandbox every time.
+**Configuration is the specifications and settings that tell Local Link
+what you want.** You can read it, inspect it and keep it in git, so you
+get the same agent, machine, or sandbox every time.
 
 <!-- quickstart -->
 
@@ -17,7 +16,7 @@ its shape is declared in a checked reference. Settings are the standing
 choices that aren't a specification: yours, a machine's, or a module's,
 which no one thing owns. Each setting is one value in a `settings.toml`
 or a module's settings file, read with `get` and written with `set`.
-Configuration means both together, and nothing more.
+Configuration means both together.
 
 ## Start an Agent from a File
 
@@ -52,16 +51,15 @@ lnk sandbox run --spec app.toml -- npm test
 
 Find the [reference](specs/README.md) for an agent, team, box, environment,
 sandbox, or policy. The references also explain the TOML format and the
-defaults those files share. Every specification is held to [its
-cases](../../tests/specs/README.md), each a specification and what must come of it.
+defaults those files share.
 
 ## Where Control Files Live
 
 Every setting, specification, and grant that steers Local Link is a control file, kept
 in [Link Safe](../../modules/storage/safe/docs/config/safe/README.md), which
-no run reaches, so nothing a run does can change what steers it. That
-page explains what Link Safe holds and how its files are listed, read, and
-written.
+no sandboxed run reaches, so nothing such a run does can change what steers it. That
+page explains what Link Safe holds, how the files are guarded, and which actions
+are declared for them.
 
 ## Where an Agent's Things Are Kept
 
@@ -94,14 +92,15 @@ and where agents' things may be kept.
 
 ### Every Other File
 
-Local Link keeps every other file under `~/.lnk`. [Where Local Link Keeps
-Things](../more/reference/locations.md) explains the layout and lists
+Local Link keeps every other file under `~/.lnk`. [File Locations](../more/reference/locations.md) explains the layout and lists
 every location, and each file is on its module's Files page.
 [`lnk loc list`](../../core/cli/docs/config/locations.md#list-the-locations)
 lists where each location is on this machine. [`lnk output list`](../../core/cli/docs/config/output.md#list-the-settings)
 lists how output looks, and [`lnk output set`](../../core/cli/docs/config/output.md#set-a-setting) changes it.
 [`lnk variable list <command>`](../../core/cli/docs/config/variables.md#list-a-commands-variables) lists the
 environment variables a command reads.
+[Labels](../../core/cli/docs/config/labels.md) are the words Link puts beside
+text that other people wrote, and [`lnk label`](../../core/cli/docs/config/labels.md#get-one-label) changes them.
 
 ## Secrets
 
@@ -122,6 +121,6 @@ conversion. [Specifications](../../packages/spec/docs/more/reference/specs.md) e
 
 ## Docs
 
-- [Specifications](specs/README.md): Choose a complete TOML format for an agent, team or cloud resource
+- [Specifications](specs/README.md): Each specification describes one agent, team or cloud resource in full
 
 <!-- docs-tree:end -->

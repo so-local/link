@@ -23,8 +23,10 @@ use aws_lc_rs::{digest, signature};
 use base64::Engine;
 use link_format::WithinExt;
 
+mod github;
 mod ml_dsa;
 mod source;
+pub use github::Github;
 pub use ml_dsa::{
     LINK_ML_DSA, ML_DSA, ML_DSA_SIG, TRUSTED_ML_DSA, ml_dsa_keys, ml_dsa_message, verify_ml_dsa,
 };
@@ -145,6 +147,8 @@ pub const TEST_SIGNERS: &str = "LNK_TEST_RELEASE_SIGNERS";
 /// and in a debug build, a test's own ([`TEST_SIGNERS`]).
 pub mod advisories;
 pub mod archive;
+mod root_copy;
+pub use root_copy::{TEST_NEWER_COPY, newer_copy, newer_than, version_of};
 
 ///
 /// Both kinds of line, Ed25519 allowed-signers lines and [`ML_DSA`] lines,
@@ -170,9 +174,29 @@ pub const LINK_RELEASES: &str = "https://github.com/so-local/link-releases/relea
 pub const BUNDLE_VERSION: &str = "latest/download/VERSION";
 
 /// Where release `version` of `source` is (`<source>/download/v<version>`),
-/// or the latest (`<source>/latest/download`).
+/// or the latest (`<source>/latest/download`). The latest of the releases
+/// this build was made to follow ([`Source::built`]) is this build's own
+/// version: they may hold only prereleases, which no host's latest
+/// counts, so their latest is never asked for.
 pub fn base(source: &Source, version: Option<&link_version::Version>) -> anyhow::Result<Source> {
-    match version {
+    base_of(
+        source,
+        version,
+        Source::built()?.as_ref(),
+        &link_version::version(),
+    )
+}
+
+/// [`base`], with `built` the releases this build follows and `own` its
+/// version.
+fn base_of(
+    source: &Source,
+    version: Option<&link_version::Version>,
+    built: Option<&Source>,
+    own: &link_version::Version,
+) -> anyhow::Result<Source> {
+    let pinned = (built == Some(source)).then_some(own);
+    match version.or(pinned) {
         Some(version) => source.join(&format!("download/v{version}")),
         None => source.join("latest/download"),
     }
@@ -781,6 +805,39 @@ yMBPHfVbN3oJI4DCn0jxwsJt7ik8IX9gNdvQ4=
         );
     }
 
+    /// The releases a build was made to follow may hold only prereleases,
+    /// which no host's latest counts: their latest is the build's own
+    /// version, and any other releases' latest is theirs.
+    #[test]
+    fn the_latest_of_a_builds_own_releases_is_its_own_version() {
+        let v = |t: &str| t.parse::<link_version::Version>().unwrap();
+        let own = v("0.0.4-staging.2");
+        for built in [
+            "github://example/builds",
+            "https://github.com/example/builds/releases",
+        ] {
+            let built: Source = built.parse().unwrap();
+            assert_eq!(
+                base_of(&built, None, Some(&built), &own).unwrap(),
+                base_of(&built, Some(&own), None, &own).unwrap(),
+                "{built}"
+            );
+            assert_eq!(
+                base_of(&built, Some(&v("0.0.4-staging.1")), Some(&built), &own)
+                    .unwrap()
+                    .to_string(),
+                format!("{built}/download/v0.0.4-staging.1")
+            );
+            let other: Source = "https://builds.example/other".parse().unwrap();
+            assert_eq!(
+                base_of(&other, None, Some(&built), &own)
+                    .unwrap()
+                    .to_string(),
+                "https://builds.example/other/latest/download"
+            );
+        }
+    }
+
     #[test]
     fn the_shipped_signers_file_parses() {
         assert!(!signer_keys(TRUSTED_SIGNERS).unwrap().is_empty());
@@ -797,7 +854,7 @@ yMBPHfVbN3oJI4DCn0jxwsJt7ik8IX9gNdvQ4=
         assert_eq!(Build::from(Some("dev")), Build::Dev);
         assert_eq!(Build::from(Some("prod")), Build::Prod);
         for other in [
-            "", "1", "Staging", "release", "qa", "staging1", "Dev", "dev ",
+            "", "1", "Staging", "release", "test", "staging1", "Dev", "dev ",
         ] {
             assert!(
                 std::panic::catch_unwind(|| Build::from(Some(other))).is_err(),

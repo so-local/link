@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Duration;
 
 #[test]
 fn an_owners_own_place_is_under_a_system_root_and_never_leaves_it() {
@@ -582,4 +583,35 @@ fn a_memory_bridge_socket_fits_whatever_its_owner() {
         MemoryBridges::at(mine.folder().to_path_buf()).socket("main"),
         mine.socket("main")
     );
+}
+
+/// While the map can't be read, where the Link folder is isn't known: its
+/// error reaches a caller that takes one, and any other stops, told the
+/// file. Neither is ever given a folder of wherever the program runs.
+#[test]
+fn a_link_folder_that_cant_be_told_is_never_a_relative_one() {
+    const FIXTURE: &str = "LNK_TEST_UNREADABLE_MAP_FIXTURE";
+    if std::env::var_os(FIXTURE).is_none() {
+        let home = link_test_kit::TempDir::new("unreadable-map");
+        let log = home.join("fixture.log");
+        let thread = std::thread::current();
+        let test = thread.name().expect("libtest names its thread");
+        let mut command = link_test_kit::process::rerun(test, &home, &log).unwrap();
+        let ran = link_test_kit::ChildGroup::spawn(command.env(FIXTURE, "1")).unwrap();
+        let status = link_test_kit::eventually("the fixture", Duration::from_secs(30), || {
+            ran.try_status().unwrap()
+        });
+        let said = link_test_kit::process::rerun_said(&log);
+        assert!(status.success(), "{said}");
+        return;
+    }
+    let map = Hidden::Map.path();
+    // No one can read a folder as a file, root among them.
+    std::fs::create_dir_all(&map).unwrap();
+    let map = map.display().to_string();
+    let why = Home::AgentSettings.try_path().unwrap_err();
+    assert!(format!("{why:#}").contains(&map), "{why:#}");
+    let stopped = std::panic::catch_unwind(|| Home::AgentSettings.path()).unwrap_err();
+    let said = stopped.downcast_ref::<String>().expect("why it stopped");
+    assert!(said.contains(&map), "{said}");
 }

@@ -220,8 +220,8 @@ fn a_file_written_during_a_build_is_written_next() {
     assert_eq!(index.list(&Filter::default(), 10).unwrap().total, 5);
 }
 
-/// A path noted that can't be reached now is tried again at the next
-/// turn, never dropped until a walk.
+/// A path noted that can't be reached now is tried again a while later,
+/// never dropped until a walk, and never at once, turn after turn.
 #[test]
 fn a_noted_path_not_reached_is_tried_again() {
     let root = notes("indexer-unreached", 1);
@@ -234,7 +234,12 @@ fn a_noted_path_not_reached_is_tried_again() {
     std::fs::write(root.join("memory/later.md"), "We fly by zeppelin.\n").unwrap();
     index.common().noted("memory/later.md");
     index.turn().unwrap();
-    assert!(index.waiting(), "kept to be tried again");
+    let left = index.status().unwrap().indexing.map(|left| left.waiting);
+    assert_eq!(left, Some(1), "kept to be tried again");
+    assert!(!index.waiting(), "tried again at once");
+    link_test_kit::eventually("its next try", std::time::Duration::from_secs(20), || {
+        index.waiting()
+    });
     index.turn().unwrap();
     assert_eq!(index.search("zeppelin", None, 10).unwrap().len(), 1);
 }

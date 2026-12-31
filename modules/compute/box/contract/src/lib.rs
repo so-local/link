@@ -7,6 +7,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 mod common;
 pub mod forward;
+pub mod going;
 mod listed;
 mod provider;
 pub use common::*;
@@ -45,7 +46,7 @@ pub struct Held {
     pub lives: Vec<String>,
 }
 
-/// `lnk box delete`'s question, asked once a box is gone from its cloud
+/// `lnk box delete`'s question, asked once a box is deleted
 /// ([`BoxIdentity`], [`Released`]): each module that gave the box
 /// something to hold (a key to its storage) takes it back, and says what
 /// it couldn't.

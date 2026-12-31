@@ -118,3 +118,20 @@ fn shared_file_reading_does_not_validate_a_field_that_flags_replace() {
     let made = read_with::<Agent>(Some(&file), &flags(&["--spec.version", "2"])).unwrap();
     assert_eq!(made.spec.version, Some(2));
 }
+
+/// A command runs in a folder that's gone, as one that deleted it does:
+/// only a path from that folder is refused, for naming nothing.
+#[test]
+fn the_current_folder_is_read_only_for_a_path_from_it() {
+    let binding = Binding::of::<Confined>();
+    let home = Path::new("/home/me");
+    let split = |words: &[&str]| {
+        let gone = || anyhow::bail!("the folder is gone");
+        super::super::given::split_in(args(words), Some(&binding), None, &[], &gone, home)
+    };
+    split(&["delete", "--yes"]).unwrap();
+    split(&["--source", "/work"]).unwrap();
+    split(&["--source", "~/work"]).unwrap();
+    let refused = split(&["--source", "work"]).unwrap_err();
+    assert!(format!("{refused:#}").contains("the folder is gone"));
+}

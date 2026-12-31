@@ -66,6 +66,9 @@ pub struct Namespace {
 pub struct Send {
     pub to: String,
     pub message: String,
+    /// A file in the agent's files folder to send after the message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
     pub thread: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection: Option<String>,
@@ -80,11 +83,6 @@ pub struct Sent {
 pub struct Recipient {
     pub to: String,
     pub id: String,
-    /// For a teammate's message sent within tracked work: what became of
-    /// it as a delegation of that work. None for one of no tracked work,
-    /// and for a message to the owner.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delegation: Option<link_interactions::runtime::ProposalState>,
     /// For a message to the owner's terminal (`cli`): kept on this
     /// computer for an open `lnk agent chat`, or the next one, rather than
     /// delivered to a service.
@@ -106,7 +104,12 @@ pub enum Reply {
     Failed { why: String },
     /// No answer yet: it comes back to the conversation as a message
     /// from the teammate, and why.
-    Later { why: String },
+    Later {
+        why: String,
+        /// Whether a try came to nothing, rather than the call's wait ending.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        put_off: bool,
+    },
 }
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -133,10 +136,6 @@ pub struct Scheduled {
     /// The time zone its cron is in, where the job names one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub zone: Option<String>,
-    /// What became of a subagent's start where its harness retains
-    /// delegations.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub delegation: Option<serde_json::Value>,
     /// Kept, but something after went wrong: not to be made again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warning: Option<String>,

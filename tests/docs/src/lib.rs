@@ -9,12 +9,14 @@ pub mod asides;
 pub mod clicks;
 mod commands;
 pub mod doc_tests;
+pub mod docs_tree;
 pub mod examples;
 pub mod md;
 pub mod navigation;
 pub mod outlines;
 mod plurals;
 
+pub mod chain_dropped;
 mod groups;
 mod heading_links;
 pub mod kinds;
@@ -22,6 +24,7 @@ mod layers;
 pub mod layout;
 mod limits;
 mod list_titles;
+mod opening;
 mod output;
 pub mod pages;
 pub mod priority;
@@ -34,6 +37,7 @@ pub mod site;
 pub mod spec_sources;
 pub mod structure;
 pub mod terminals;
+pub mod thrown_away;
 mod words;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,6 +45,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub use limits::{Exception, Large, Limit, Limits, check_exceptions};
+pub use words::{prose_words, says};
 
 /// The file at the top of an archive kept as a folder, such as each of
 /// Link's agents in `agents/`: what's below it is the archive's data, an
@@ -168,10 +173,13 @@ pub fn rules() -> Vec<Rule> {
         .chain(layout::RULES)
         .chain(doc_tests::RULES)
         .chain(output::RULES)
+        .chain(thrown_away::RULES)
+        .chain(chain_dropped::RULES)
         .chain(structure::RULES)
         .chain(words::RULES)
         .chain(heading_links::RULES)
         .chain(list_titles::RULES)
+        .chain(opening::RULES)
         .chain(plurals::RULES)
         .chain(asides::RULES)
         .chain(rust_names::RULES)
@@ -284,6 +292,16 @@ impl Tree {
         tree
     }
 
+    /// The files in `folder`, however deep, or the file it names. Files
+    /// sort by path, so a folder's are together, and a rule that asks for
+    /// each folder's never reads every file for each.
+    pub fn below<'a>(&'a self, folder: &Path) -> impl Iterator<Item = (&'a PathBuf, &'a String)> {
+        let folder = folder.to_path_buf();
+        self.files
+            .range::<PathBuf, _>(&folder..)
+            .take_while(move |(path, _)| path.starts_with(&folder))
+    }
+
     /// A file's text, when it was read.
     pub fn text(&self, path: &Path) -> Option<&str> {
         self.files.get(path).map(String::as_str)
@@ -378,7 +396,7 @@ impl Tree {
             .flat_map(|w| w.folders.iter().map(move |f| (w, f)))
         {
             let docs = folder.join("docs");
-            for path in self.files.keys().filter(|p| p.starts_with(&docs)) {
+            for (path, _) in self.below(&docs) {
                 if !navigation::selected(self, &packages, path)
                     || outlines::metadata(self, path)
                     || navigation::translation(path).is_some()

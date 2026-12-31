@@ -16,7 +16,7 @@ mod tests;
 mod worker;
 pub use state::saved;
 use state::{Desired, Record, Store};
-pub(crate) use state::{Identity, service_dir};
+pub(crate) use state::{Identity, Stands, service_dir};
 const MAX_STATE: u64 = 256 * 1024;
 const CONTROL_TIMEOUT: Duration = Duration::from_secs(10);
 const RESTART_DELAY: Duration = Duration::from_secs(10);
@@ -79,6 +79,7 @@ fn configured(path: &Path, owners: &[u32]) -> anyhow::Result<bool> {
                 link_files::fs::Trust {
                     owners,
                     deny_mode: 0o022,
+                    group: None,
                     ancestors: true,
                     no_link: true,
                 },
@@ -96,6 +97,7 @@ fn configured(path: &Path, owners: &[u32]) -> anyhow::Result<bool> {
         link_files::fs::Trust {
             owners,
             deny_mode: 0o022,
+            group: None,
             ancestors: true,
             no_link: true,
         },
@@ -124,7 +126,7 @@ impl Driver {
         unit: &str,
         epoch: &str,
     ) -> anyhow::Result<std::process::Command> {
-        let mut command = link_secretive::process::command(std::env::current_exe()?);
+        let mut command = link_secretive::process::command(link_secretive::process::program()?);
         #[cfg(test)]
         if self.fixture {
             command
@@ -300,7 +302,7 @@ impl Driver {
                 command
                     .stdin(Stdio::null())
                     .stdout(Stdio::null())
-                    .stderr(Stdio::null());
+                    .stderr(store.stderr_of("supervisor")?);
                 Some(OwnedChild::spawn(&mut command)?)
             } else {
                 None
@@ -322,7 +324,10 @@ impl Driver {
                     // the controller when it eventually exits; it never signals its PID.
                     let mut child = owner.release();
                     std::thread::spawn(move || {
-                        let _ = child.wait();
+                        link_format::Reported::reported(
+                            child.wait(),
+                            "wait for the guest service's controller",
+                        );
                     });
                 }
             }
@@ -349,7 +354,11 @@ impl Driver {
             if !record.guardian_live()? {
                 let cleaned = record.cleanup_confirmed()?;
                 if !running {
-                    anyhow::ensure!(cleaned, "guest service owner lost; cleanup is uncertain");
+                    anyhow::ensure!(
+                        cleaned,
+                        "guest service owner lost; cleanup is uncertain{}",
+                        said(store)
+                    );
                     return Ok(true);
                 }
                 let starting = pending.is_some_and(|owner| !owner.exited().unwrap_or(true))
@@ -373,7 +382,8 @@ impl Driver {
             }
             anyhow::ensure!(
                 Instant::now() < deadline,
-                "guest service did not acknowledge its requested state"
+                "guest service did not acknowledge its requested state{}",
+                said(store)
             );
             poll();
         }
@@ -398,7 +408,18 @@ impl Driver {
                 runs: Some(record.runs),
             })
         };
-        read().unwrap_or_default()
+        read().unwrap_or_else(|why| {
+            link_format::daemon::debug!("couldn't read {unit}'s status: {why:#}");
+            Status::default()
+        })
+    }
+}
+/// What the service's controller last said on its stderr, as the end of an
+/// error: nothing when it said nothing.
+fn said(store: &Store) -> String {
+    match store.stderr_tail("supervisor") {
+        said if said.is_empty() => String::new(),
+        said => format!("; its controller said: {said}"),
     }
 }
 pub(crate) fn pause(driver: &Driver, unit: &str) -> anyhow::Result<()> {

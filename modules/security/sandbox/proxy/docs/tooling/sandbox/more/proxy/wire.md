@@ -24,6 +24,21 @@ bytes each way.
 - The names in it are what a sandbox asked for: cut at 300 characters,
   and shown without control characters.
 
+### Why a Call Ended
+
+A line says why a call ended early, was refused or failed, where Link
+knows, in its own words, never an error's text, which a sandbox's
+request may have chosen. It says `nothing crossed for 600s` for a call
+idle too long, and names a stopped or paused wire or an upstream socket
+that's another user's. The kind of socket error beneath follows, such
+as `connection reset`. An `ended` line with no reason ended whole.
+
+### What Ended a Route's Call
+
+A route's call names what ended it: `the client left`, `by the model
+route's bridge`, `the model route's bridge couldn't be reached` or `the
+model route's answer broke off`.
+
 ### Its size
 
 Past 8 MB it becomes `wire.log.1`, the older ones move up to
@@ -58,7 +73,7 @@ proxy.
 Each running proxy writes what it has carried, two byte counts (a
 refused call's request among them) and its sandbox's name, to
 `sandbox/traffic/<pid>.json` in the user's runtime folder, every 5
-seconds while they change, which [`lnk sandbox show`](../../../../../../docs/tooling/sandbox/guide.md#see-what-each-sandbox-sent) reads. Link
+seconds while they change, which [`lnk sandbox show`](../../../../../../docs/tooling/sandbox/README.md#see-what-a-sandbox-reached) reads. Link
 tells each proxy that folder too (`--traffic`), found where the sandbox
 starts, since the program's environment may not name the runtime folder
 (`XDG_RUNTIME_DIR`).
@@ -87,13 +102,13 @@ reaches, and brings it to light; it doesn't prevent it.
 While `~/.lnk/safe/sandboxes/stopped` exists, every proxy refuses every call
 with a 403 and ends the calls it has open within a second. Each proxy
 looks at the file itself, for each call and every second while one is
-open, so no sandbox can hold it up or undo it. [`lnk sandbox start`](../../../../../../docs/tooling/sandbox/guide.md#stop-a-sandbox) removes
+open, so no sandbox can hold it up or undo it. [`lnk sandbox start`](../../../../../../docs/tooling/sandbox/README.md#stop-a-sandbox) removes
 the file; agents stay stopped until started.
 
 ### What runs with it
 
 Then `stop` runs what asked to stop with it (`lnk sandbox on-stop`,
-kept in Link's settings, which no sandbox reaches): [`lnk agent stop`](../../../../../../../../agents/agent/docs/agents/harnesses/use/README.md#one-running-in-a-terminal)
+kept in Link's settings, which no sandbox reaches): [`lnk agent stop`](../../../../../../../../agents/agent/docs/agents/harnesses/use/how-it-works.md#one-running-in-a-terminal)
 for each agent here, which every agent's start registers, since an
 agent with `[network] mode = "host"` has no proxy.
 
@@ -108,7 +123,7 @@ For a sandbox running or one that has run, while
 `~/.lnk/safe/sandboxes/paused/<name>` exists (a run's goes when it ends), that
 sandbox's proxy
 refuses every call and ends those open, as with the kill switch, until
-[`lnk sandbox start <name>`](../../../../../../docs/tooling/sandbox/guide.md#stop-a-sandbox) removes it.
+[`lnk sandbox start <name>`](../../../../../../docs/tooling/sandbox/README.md#stop-a-sandbox) removes it.
 
 ### A proxy pausing itself
 
@@ -121,7 +136,7 @@ by the address a name or number resolves to.
 ### Said
 
 It logs a `pause` line and shows a notification where it can. Where it
-can't, on a box, [`lnk agent show`](../../../../../../../../agents/agent/docs/agents/models/agent/README.md#set-its-model-and-how-hard-it-thinks) and [`lnk sandbox list --paused`](../../../../../../docs/tooling/sandbox/guide.md#stop-a-sandbox) say so.
+can't, on a box, [`lnk agent show`](../../../../../../../../agents/agent/docs/agents/models/agent/README.md#set-its-model-and-how-hard-it-thinks) and [`lnk sandbox list --paused`](../../../../../../docs/tooling/sandbox/README.md#stop-a-sandbox) say so.
 
 ### Never failing open
 

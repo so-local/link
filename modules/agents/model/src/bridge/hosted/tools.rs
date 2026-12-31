@@ -1,197 +1,251 @@
 //! A provider's own tools, run on its servers: removed from a request
-//! unless the policy allows them, and a URL it would fetch refused.
+//! unless the policy allows them, with what names them.
+
+use std::collections::BTreeSet;
+
+use serde_json::{Map, json};
+
+use super::dropped::Dropped;
+use super::named::{NAMES, named};
+use super::shapes::Rules;
 
 use super::*;
 
-/// The tool types a provider runs on the program's side: kept. Any other
-/// is the provider's own, run on its servers: removed.
-fn client_tool(provider: &str, tool: &Value) -> bool {
-    let kind = tool.get("type").and_then(Value::as_str);
-    match provider {
-        "anthropic" => match kind {
-            None | Some("custom") => true,
-            Some(kind) => ["bash_", "text_editor_", "computer_", "memory_"]
-                .iter()
-                .any(|p| kind.starts_with(p)),
-        },
-        _ => match kind {
-            Some(
-                "function" | "custom" | "local_shell" | "apply_patch" | "computer_use_preview",
-            ) => true,
-            // A shell the program runs, not one in the provider's container.
-            Some("shell") => tool
-                .pointer("/environment/type")
-                .and_then(Value::as_str)
-                .is_none_or(|env| env == "local"),
-            _ => false,
-        },
-    }
-}
-
-/// Removes from a request what makes the provider reach out for the
-/// program: its server-side tools (and a `tool_choice` naming one), MCP
-/// servers, containers, OpenRouter's web modules and `:online` models.
-pub fn strip_server_tools(provider: &str, request: &mut Value) {
+/// Holds a request at `path` to `rules` ([`Rules::hold`]), so that nothing
+/// in it makes the provider reach out for the program, and takes off a
+/// `tool_choice` naming a tool that's gone and OpenRouter's `:online`
+/// models: the names of what was dropped, or why it can't be taken.
+pub(super) fn strip_server_tools(
+    rules: Rules<'_>,
+    path: &str,
+    request: &mut Value,
+) -> Result<Dropped, String> {
+    let before = Tools::of(request);
+    let dropped = rules.hold(path, request)?;
     let Some(object) = request.as_object_mut() else {
-        return;
+        return Ok(dropped);
     };
-    let mut removed = Vec::new();
-    if let Some(Value::Array(tools)) = object.get_mut("tools") {
-        tools.retain(|tool| {
-            let keep = client_tool(provider, tool);
-            if !keep {
-                removed.push(tool.clone());
-            }
-            keep
-        });
-        if tools.is_empty() {
-            object.remove("tools");
+    let emptied = |tools: &Value| tools.as_array().is_some_and(Vec::is_empty) && !before.is_empty();
+    if object.get("tools").is_some_and(emptied) {
+        object.remove("tools");
+    }
+    let offered = object.contains_key("tools");
+    let left = Tools::of(request);
+    let object = request.as_object_mut().unwrap_or_else(|| unreachable!());
+    if let Some(choice) = object.get_mut("tool_choice").filter(|c| c.is_object())
+        && !(offered && chosen(choice, &before, &left))
+    {
+        object.remove("tool_choice");
+    }
+    if rules.provider == "openrouter" {
+        ask_offline(object);
+        if object.contains_key("plugins") || SEARCHES.contains(&path) {
+            search_nothing(object);
         }
     }
-    if let Some(choice) = object.get("tool_choice").filter(|c| c.is_object()) {
-        let kind = choice.get("type").and_then(Value::as_str);
-        let named = choice
-            .get("name")
-            .or_else(|| choice.pointer("/function/name"));
-        let names_removed = named.is_some_and(|name| {
-            removed.iter().any(|tool| {
-                tool.get("name") == Some(name) || tool.pointer("/function/name") == Some(name)
-            })
-        });
-        let a_server_tool = !matches!(
-            kind,
-            None | Some("auto" | "any" | "none" | "required" | "tool" | "function" | "custom")
-                | Some("allowed_tools")
-        ) && !client_tool(provider, choice);
-        if names_removed || a_server_tool || !object.contains_key("tools") {
-            object.remove("tool_choice");
-        }
+    Ok(dropped)
+}
+
+/// Holds `request` at `path` to the program's own tools, by the rules of
+/// `provider`'s API, for a runtime here that speaks it; or why it can't.
+pub(in crate::bridge) fn only_own_tools(
+    provider: &str,
+    path: &str,
+    request: &mut Value,
+) -> Result<(), String> {
+    if let Some(why) = brings_tools(path, request) {
+        return Err(why);
     }
-    for field in ["mcp_servers", "container", "web_search_options", "modules"] {
-        object.remove(field);
-    }
-    if provider == "openrouter" {
-        // `:online` on the model, or on any of its fallbacks.
-        let offline = |model: &mut Value| {
-            if let Value::String(name) = model
-                && let Some(base) = name.strip_suffix(":online")
-            {
-                *name = base.to_string();
-            }
-        };
-        if let Some(model) = object.get_mut("model") {
-            offline(model);
-        }
-        if let Some(Value::Array(models)) = object.get_mut("models") {
-            models.iter_mut().for_each(offline);
+    let rules = Rules {
+        provider,
+        own: false,
+    };
+    // Dropped in silence, as for a hosted model with no log of its own.
+    strip_server_tools(rules, path, request).map(drop)
+}
+
+/// The APIs where an account's own settings can have OpenRouter search
+/// the web for a request that never asked.
+const SEARCHES: &[&str] = &["/v1/chat/completions", "/v1/responses", "/v1/messages"];
+
+/// Turns OpenRouter's web search off in `request`.
+fn search_nothing(request: &mut Map<String, Value>) {
+    let off = json!({"id": "web", "enabled": false});
+    match request.get_mut("plugins") {
+        Some(Value::Array(plugins)) => plugins.push(off),
+        _ => {
+            request.insert("plugins".into(), json!([off]));
         }
     }
 }
 
-/// Why a request's model can't be taken with server-side tools off: an
-/// OpenRouter preset (`@preset/...`), which can bring its own modules.
-pub(super) fn preset(provider: &str, request: &Value) -> Option<String> {
-    if provider != "openrouter" {
-        return None;
+/// The tools a request offers, by name and by type.
+#[derive(Default)]
+struct Tools {
+    names: BTreeSet<String>,
+    types: BTreeSet<String>,
+}
+
+impl Tools {
+    fn of(request: &Value) -> Self {
+        let mut tools = Self::default();
+        let list = request.get("tools").and_then(Value::as_array);
+        for tool in list.into_iter().flatten() {
+            tools.names.extend(name(tool).map(str::to_owned));
+            let kind = tool.get("type").and_then(Value::as_str);
+            tools.types.extend(kind.map(str::to_owned));
+        }
+        tools
     }
-    let models = request.get("models").and_then(Value::as_array);
-    std::iter::once(request.get("model"))
-        .chain(models.into_iter().flatten().map(Some))
-        .flatten()
-        .filter_map(Value::as_str)
-        .find(|model| model.trim_start().starts_with('@'))
-        .map(|model| model.chars().take(80).collect())
+
+    fn is_empty(&self) -> bool {
+        self.names.is_empty() && self.types.is_empty()
+    }
+}
+
+/// The name of a tool, or of the one a choice names.
+fn name(tool: &Value) -> Option<&str> {
+    ["/name", "/function/name", "/custom/name"]
+        .iter()
+        .find_map(|at| tool.pointer(at)?.as_str())
+}
+
+/// Whether `choice` still names tools that are `left` of those there
+/// `before`; a list of them keeps those that are.
+fn chosen(choice: &mut Value, before: &Tools, left: &Tools) -> bool {
+    for at in ["/tools", "/allowed_tools/tools"] {
+        if let Some(Value::Array(tools)) = choice.pointer_mut(at) {
+            tools.retain_mut(|tool| chosen(tool, before, left));
+            return !tools.is_empty();
+        }
+    }
+    match name(choice) {
+        // One a conversation adds partway was never in the list.
+        Some(name) => left.names.contains(name) || !before.names.contains(name),
+        None => {
+            let kind = choice.get("type").and_then(Value::as_str);
+            kind.is_none_or(|kind| left.types.contains(kind) || !before.types.contains(kind))
+        }
+    }
+}
+
+/// Takes `:online` off the model a request to OpenRouter names, and off
+/// each of its fallbacks.
+pub(super) fn ask_offline(request: &mut Map<String, Value>) {
+    for field in NAMES {
+        match request.get_mut(field) {
+            Some(Value::Array(models)) => models.iter_mut().for_each(offline),
+            Some(model) => offline(model),
+            None => {}
+        }
+    }
+}
+
+/// Takes `:online` out of a model's name, wherever it is in it.
+fn offline(model: &mut Value) {
+    let model = match model {
+        Value::Object(fallback) => match fallback.get_mut("model") {
+            Some(name) => name,
+            None => return,
+        },
+        name => name,
+    };
+    if let Value::String(name) = model {
+        let mut parts = name.split(':');
+        let mut kept = parts.next().unwrap_or_default().to_string();
+        for part in parts.filter(|part| !part.trim().eq_ignore_ascii_case("online")) {
+            kept.push(':');
+            kept.push_str(part);
+        }
+        *name = kept;
+    }
+}
+
+/// Every model a request names, which was held to its route's first.
+fn models(request: &Value) -> impl Iterator<Item = &str> {
+    let named = request.as_object().map(named).and_then(Result::ok);
+    named.into_iter().flatten()
+}
+
+/// A model's name, cut to what a refusal shows.
+fn shown(model: &str) -> String {
+    model.chars().take(80).collect()
+}
+
+/// Whether `model` is asked for by a preset saved at OpenRouter.
+pub(super) fn is_preset(model: &str) -> bool {
+    let model = model.trim_start().to_ascii_lowercase();
+    model.starts_with('@') || model.contains("@preset/")
+}
+
+/// Why a request can't be taken with server-side tools off, if it can't:
+/// it names something saved at the provider that can bring tools of its
+/// own (OpenRouter's preset, OpenAI's prompt), or a model that is itself a
+/// provider's tool.
+pub(super) fn brings_tools(path: &str, request: &Value) -> Option<String> {
+    const OFF: &str = "(server-side tools are off)";
+    if let Some(model) = models(request).find(|model| is_preset(model)) {
+        return Some(format!(
+            "{} is a preset, which can search the web for the sandbox {OFF}",
+            shown(model)
+        ));
+    }
+    if request
+        .get("preset")
+        .is_some_and(|preset| !preset.is_null())
+    {
+        return Some(format!(
+            "the request names a preset, which can search the web for the sandbox {OFF}"
+        ));
+    }
+    // A completion's own `prompt` is its text.
+    if path == "/v1/responses"
+        && request
+            .get("prompt")
+            .is_some_and(|prompt| !prompt.is_null())
+    {
+        return Some(format!(
+            "the request names a saved prompt, which can bring tools of its own: send its \
+             instructions instead {OFF}"
+        ));
+    }
+    let fusion = |model: &&str| {
+        let model = model.trim().to_ascii_lowercase();
+        model.split(':').next() == Some("openrouter/fusion")
+    };
+    models(request).find(fusion).map(|model| {
+        format!(
+            "{} searches the web for the sandbox {OFF}",
+            shown(model.trim())
+        )
+    })
 }
 
 /// A request's model, or one of its fallbacks, that searches the web
 /// whatever the request asks ([`link_model_contract::route::searches_by_nature`]).
 pub(super) fn searching(provider: &str, request: &Value) -> Option<String> {
-    let models = request.get("models").and_then(Value::as_array);
-    std::iter::once(request.get("model"))
-        .chain(models.into_iter().flatten().map(Some))
-        .flatten()
-        .filter_map(Value::as_str)
+    models(request)
         .find(|model| link_model_contract::route::searches_by_nature(provider, model))
-        .map(|model| model.chars().take(80).collect())
-}
-
-/// The keys whose value, a web address, the provider fetches: an image's,
-/// a file's, a document's. Any key ending in `url` or `_data` is one too
-/// ([`fetches`]): OpenRouter fetches a PDF's `file_data`.
-const URL_KEYS: &[&str] = &[
-    "url",
-    "image_url",
-    "file_url",
-    "file_data",
-    "document_url",
-    "audio_url",
-    "video_url",
-];
-
-/// The blocks that are a tool's call, whose `input` is what the tool was
-/// given as data, never something the provider fetches.
-const TOOL_CALLS: &[&str] = &[
-    "tool_use",
-    "server_tool_use",
-    "mcp_tool_use",
-    "function_call",
-    "custom_tool_call",
-];
-
-/// Whether the provider reads a web address under key `name` as one to
-/// fetch: one of [`URL_KEYS`], or any key ending in `url` or `_data`, in
-/// any case (`imageUrl`).
-fn fetches(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    URL_KEYS.contains(&name.as_str()) || name.ends_with("url") || name.ends_with("_data")
-}
-
-/// A URL the request asks the provider to fetch (an image, a document,
-/// a file), if any: a web address under a key that [`fetches`], in any
-/// block, whatever its type (`HTTPS://` too), but never in a tool's
-/// call's input ([`TOOL_CALLS`]), and never the request's own `input`,
-/// whatever `type` it has beside it.
-pub(super) fn fetched_url(request: &Value) -> Option<String> {
-    fetched_in(request, true)
-}
-
-/// [`fetched_url`] in `value`, the request itself if `top`.
-fn fetched_in(value: &Value, top: bool) -> Option<String> {
-    let web = |url: &str| {
-        let url = url.trim_start().to_ascii_lowercase();
-        url.starts_with("http://") || url.starts_with("https://")
-    };
-    match value {
-        Value::Object(object) => {
-            let tool_call = !top
-                && object
-                    .get("type")
-                    .and_then(Value::as_str)
-                    .is_some_and(|kind| TOOL_CALLS.contains(&kind));
-            object
-                .iter()
-                // Not into what a tool was given as data.
-                .filter(|(name, _)| !(tool_call && name.as_str() == "input"))
-                .find_map(|(name, value)| match value.as_str() {
-                    Some(url) if fetches(name) && web(url) => Some(url.chars().take(200).collect()),
-                    _ => fetched_in(value, false),
-                })
-        }
-        Value::Array(items) => items.iter().find_map(|item| fetched_in(item, false)),
-        _ => None,
-    }
+        .map(shown)
 }
 
 #[cfg(test)]
 mod tests {
     use super::super::tests::{key, sent, wired};
     use super::*;
-    use serde_json::json;
+
+    fn strip(provider: &str, path: &str, request: &mut Value) {
+        let rules = Rules {
+            provider,
+            own: false,
+        };
+        strip_server_tools(rules, path, request).unwrap();
+    }
 
     #[test]
     fn server_side_tools_are_removed() {
         let mut request = json!({
-            "model": "claude-opus-5-5",
+            "model": "claude-opus-5-6",
             "tools": [
                 {"name": "read_file", "input_schema": {}},
                 {"type": "custom", "name": "run", "input_schema": {}},
@@ -206,7 +260,7 @@ mod tests {
             "mcp_servers": [{"type": "url", "url": "https://example.com/mcp"}],
             "container": {"skills": []},
         });
-        strip_server_tools("anthropic", &mut request);
+        strip("anthropic", "/v1/messages", &mut request);
         let names: Vec<_> = request["tools"]
             .as_array()
             .unwrap()
@@ -222,7 +276,7 @@ mod tests {
         }
 
         let mut request = json!({
-            "model": "gpt-6.1-sol",
+            "model": "gpt-6.2-sol",
             "tools": [
                 {"type": "function", "name": "read_file"},
                 {"type": "web_search"},
@@ -235,26 +289,26 @@ mod tests {
             ],
             "tool_choice": {"type": "web_search"},
         });
-        strip_server_tools("openai", &mut request);
+        strip("openai", "/v1/responses", &mut request);
         assert_eq!(
             request["tools"],
-            json!([{"type": "function", "name": "read_file"}, {"type": "shell"}])
+            json!([{"type": "function", "name": "read_file"}])
         );
         assert!(request.get("tool_choice").is_none());
 
         let mut request = json!({
-            "model": "anthropic/claude-opus-5.5:online",
+            "model": "anthropic/claude-opus-5.6:online",
             "models": ["openai/gpt-6:online", "x/y"],
-            "modules": [{"id": "web"}],
+            "plugins": [{"id": "web"}],
             "web_search_options": {},
             "tools": [{"type": "openrouter:web_search"}],
             "tool_choice": "auto",
         });
-        strip_server_tools("openrouter", &mut request);
+        strip("openrouter", "/v1/chat/completions", &mut request);
         assert_eq!(
             request,
-            json!({"model": "anthropic/claude-opus-5.5", "models": ["openai/gpt-6", "x/y"],
-                "tool_choice": "auto"})
+            json!({"model": "anthropic/claude-opus-5.6", "models": ["openai/gpt-6", "x/y"],
+                "plugins": [{"id": "web", "enabled": false}], "tool_choice": "auto"})
         );
 
         // A function the program runs, chosen by name, stays chosen.
@@ -263,13 +317,16 @@ mod tests {
             "tool_choice": {"type": "function", "function": {"name": "f"}},
         });
         let before = request.clone();
-        strip_server_tools("openai", &mut request);
+        strip("openai", "/v1/chat/completions", &mut request);
         assert_eq!(request, before);
     }
 
+    /// One where a file may be is refused, and one anywhere else is dropped
+    /// with what holds it.
     #[test]
-    fn a_url_the_provider_would_fetch_is_refused() {
+    fn a_url_the_provider_would_fetch_never_reaches_it() {
         let head = b"POST /_link/model/v1/messages HTTP/1.1\r\nContent-Length: 1\r\n\r\n";
+        let responses = b"POST /_link/model/v1/responses HTTP/1.1\r\nContent-Length: 1\r\n\r\n";
         for body in [
             json!({"messages": [{"role": "user", "content": [
                 {"type": "image", "source": {"type": "url", "url": "https://x.example/?secret"}}
@@ -303,11 +360,18 @@ mod tests {
                 {"type": "input_image", "image_url": "https://x.example/?secret"}
             ]}]}),
         ] {
+            // A request's `input` is Responses', its `messages` Anthropic's.
+            let (provider, head) = match body.get("input") {
+                Some(_) => ("openai", &responses[..]),
+                None => ("anthropic", &head[..]),
+            };
             let body = serde_json::to_vec(&body).unwrap();
-            let err = prepare(&key("anthropic"), &wired(head), &body, false).unwrap_err();
-            assert!(err.contains("would fetch"), "{err}");
+            match prepare(&key(provider), &wired(head), &body, false) {
+                Ok(prepared) => assert!(!sent(&prepared).contains("x.example"), "{body:?}"),
+                Err(err) => assert!(err.contains("would fetch"), "{err}"),
+            }
         }
-        // An OpenRouter preset can bring its own modules.
+        // An OpenRouter preset can bring its own tools.
         let chat = b"POST /_link/model/v1/chat/completions HTTP/1.1\r\nContent-Length: 1\r\n\r\n";
         for body in [
             json!({"model": "@preset/research"}),
@@ -328,7 +392,7 @@ mod tests {
             assert!(err.contains("searches the web"), "{err}");
             assert!(prepare(&key("openrouter"), &wired(chat), &body, false).is_ok());
         }
-        let body = serde_json::to_vec(&json!({"model": "openai/gpt-6.1-sol"})).unwrap();
+        let body = serde_json::to_vec(&json!({"model": "openai/gpt-6.2-sol"})).unwrap();
         assert!(prepare(&key("openrouter"), &wired(chat), &body, true).is_ok());
         // A tool's input isn't fetched.
         for block in [

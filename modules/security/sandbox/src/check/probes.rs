@@ -134,6 +134,7 @@ pub fn probes(sandbox: &Confinement, bait: &Bait, os: Os, unlisted: Option<&str>
     for dir in &bait.writable {
         all.push(Probe {
             lands: Some(dir.join(CHECK_FILE)),
+            required: true,
             ..probe(
                 &format!("write {}", tilde(dir, &bait.home)),
                 r#"echo x > "$LNK_PROBE_TARGET""#,

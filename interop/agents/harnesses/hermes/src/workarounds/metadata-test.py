@@ -2,6 +2,8 @@ for base in (
     'http://127.0.0.1:40781/_link/model',
     'http://localhost:40781/_link/model',
     'http://[::1]:40781/_link/model',
+    'http://127.0.0.1:40781/_link/model-at',
+    'http://127.0.0.1:40781/_link/model-at-fallback',
 ):
     assert _link_hosted_relay(base)
     assert _normalize_base_url(base) == base + '/v1'
@@ -11,6 +13,7 @@ for base in (
 for base in (
     'http://127.0.0.1:11434/v1',
     'http://127.0.0.1:40781/_link/here/11434/v1',
+    'http://127.0.0.1:40781/_link/model-other',
     'https://api.anthropic.com',
     'http://example.com/_link/model',
     'http://127.0.0.1.evil.example/_link/model',

@@ -9,28 +9,46 @@ lnk sandbox check --ready
 
 ## It can't start here
 
-Told "the sandbox needs bubblewrap", run `sudo apt install bubblewrap`.
-On Ubuntu, when bubblewrap can't make the sandbox, run `lnk sandbox
-check --ready`, and let it add the profile.
+Told "the sandbox needs bubblewrap", run the install command the refusal
+names for your system. On Ubuntu, when bubblewrap can't make the sandbox,
+run `lnk sandbox check --ready`, and let it add the profile.
+
+### The Kernel Has User Namespaces Off
+
+The check names the `sysctl` line that turns them on until the machine
+restarts.
+
+### Link Runs in a Container
+
+A container's default rules stop bubblewrap. Start the container with
+`--security-opt seccomp=unconfined`, `--security-opt apparmor=unconfined`,
+and `--security-opt systempaths=unconfined`. Those options take away part
+of the container's own protection. Podman names the last one
+`unmask=ALL`.
 
 ## It can't write its cache or temp files
 
-`--files.write` a folder, and point `TMPDIR` there, so the program keeps them
-in a folder it may change.
+`--files.write` the folder it keeps its cache in. Temporary files need no
+grant: `TMPDIR` on a Mac, and `/tmp` on Linux, is a folder of the sandbox's
+own, gone when it ends. A program that fails on a path in `/var/folders`
+ignores `TMPDIR`, so give it that folder by its own flag or setting.
 
 ## A program is refused
 
-"Permission denied" running a program: add it to `[commands] allow`, or
-`--commands.allow`. `gdb`, `strace` or Docker failing on Linux are refused
+"Permission denied" running a program: grant the toolchain that has it
+(`--commands.toolchains shell` for `sh`, `ls` and the like), or add it to
+`[commands] allow`, or `--commands.allow`. `gdb`, `strace` or Docker failing on Linux are refused
 inside, so run them outside.
 
 ### A program in a folder it writes
 
-A program built in a folder the sandbox writes, or in `/tmp`, never runs,
-and an allow entry there is refused too, so the refusal says the folder
-is written instead of naming `[commands] allow`. Build it into a
-toolchain's [build folder](reach.md#build-folders), such as `target/`
-beside `Cargo.toml` or `build/` beside a `Makefile`, and run it from there.
+A program in a folder the sandbox writes runs once the toolchain that
+compiles it is granted, such as `--commands.toolchains c`. An allow entry
+there is refused without one, so the refusal names the toolchains instead of
+`[commands] allow`. Nothing runs from `/tmp`. [Compiled
+programs](reach.md#compiled-programs) go in a folder the sandbox writes. [A
+script](reach.md#scripts) there runs by its name on Linux, and by its
+interpreter on a Mac, as the refusal says.
 
 ## A commit or `git config` fails, read only
 
@@ -83,7 +101,7 @@ One of three: `~/.lnk/safe/agents/policy.toml` says `unsandboxed = false`; the
 machine is a box (root's `/etc/lnk/kind.toml`), whose agents always run
 in their sandbox; or `agents.toml`, or a folder on its way, is one
 others than you and root could write (or could have removed it from).
-Use a harness that runs in the sandbox, or fix the folder's mode.
+Run the agent in its sandbox, or fix the folder's mode.
 
 ### It can't reach a server on this computer, a NAS or Home Assistant
 

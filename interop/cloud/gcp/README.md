@@ -10,11 +10,11 @@ the adapter for you, so you never type `lnk-gcp` yourself.
 
 ### Pages
 
-- [Google Cloud](docs/services/cloud/gcp.md): `lnk-gcp` is the Google Cloud adapter: accounts, buckets, boxes and images on Google Cloud, through gcloud
+- [Google Cloud](docs/services/cloud/gcp.md): Run your boxes and keep your storage in your own Google Cloud account
 
 ### More
 
-- [Google Cloud Credential Isolation](docs/services/cloud/gcp/security.md): Every account operation uses that account's saved credential file, or the machine's own service account for an account connected with `--machine`
+- [Credential Isolation](docs/services/cloud/gcp/security.md): Every account operation uses that account's saved credential file, or the machine's own service account for an account connected with `--machine`
 
 <!-- docs-tree:end -->
 

@@ -30,9 +30,14 @@ fn listed() -> &'static Listed {
 
 /// bubblewrap's arguments covering the sockets in [`Listed`]'s folders
 /// under `home` that the sandbox reads: the whole home (`read_home`), or a
-/// grant in `read` holding the folder or inside it. Mounted after the
-/// grants, so each covers what a grant shows.
-pub fn args(home: &Path, read_home: bool, read: &[PathBuf]) -> Vec<String> {
+/// grant in `read` holding the folder or inside it, but for what's `hidden`
+/// already. Mounted after the grants, so each covers what a grant shows.
+pub fn args(
+    home: &Path,
+    read_home: bool,
+    read: &[PathBuf],
+    hidden: impl Fn(&Path) -> bool,
+) -> Vec<String> {
     let listed = listed();
     let mut args = Vec::new();
     for (folder, runtime) in listed
@@ -43,11 +48,12 @@ pub fn args(home: &Path, read_home: bool, read: &[PathBuf]) -> Vec<String> {
     {
         for reached in reached(&home.join(folder), read_home, read) {
             if runtime {
-                if real_folder(&reached) {
+                if real_folder(&reached) && !hidden(&reached) {
                     args.extend(["--tmpfs".into(), reached.display().to_string()]);
                 }
             } else {
-                for socket in sockets(&reached, listed.depth, listed.entries) {
+                let sockets = sockets(&reached, listed.depth, listed.entries);
+                for socket in sockets.into_iter().filter(|socket| !hidden(socket)) {
                     args.extend([
                         "--ro-bind".into(),
                         "/dev/null".into(),
@@ -150,6 +156,7 @@ mod tests {
             .collect();
         std::os::unix::fs::symlink(&shared, ssh.join("linked")).unwrap();
 
+        let args = |home: &Path, whole, read: &[PathBuf]| args(home, whole, read, |_| false);
         let covered = args(&home, true, &[]);
         let has = |flag: &str, path: &Path| {
             let path = path.display().to_string();
@@ -172,6 +179,9 @@ mod tests {
                 left.display()
             );
         }
+        // One in what's hidden already isn't made there again.
+        let hidden = |path: &Path| path.starts_with(&ssh);
+        assert_eq!(super::args(&home, true, &[], hidden).len(), 2);
         // A grant holding them, or one inside a runtime folder, is a read
         // of them; a grant beside them isn't.
         assert_eq!(args(&home, false, std::slice::from_ref(&ssh)).len(), 6);

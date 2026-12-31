@@ -1,7 +1,7 @@
 # Environment Images
 
-An environment image is a box's disk with the environment's setup stages
-already run, saved in your cloud account. A box made from it skips those
+**An environment image is a box's disk with the environment's setup stages
+already run, saved in your cloud account.** A box made from it skips those
 stages, so it's ready sooner, and every box made from it starts the same.
 
 ## Create an Image
@@ -23,9 +23,38 @@ Local Link makes a box for the build, the least machine that works on
 the file's OS, and runs each stage saved in the image there, in order,
 each in its own sandbox or as root where the file says so. It then saves
 the box's disk as the image, with the file's hash, and deletes the box,
-whatever happened. A box Local Link never got to delete ends itself at
-its deadline: the build's `--timeout` and a quarter hour, or four hours
-without one.
+even one whose own setup failed.
+
+### Boxes of Stopped Builds
+
+Ctrl-C while an image is built deletes the box it's built on before the
+command ends, and says so. A box its cloud is still making is waited for,
+so it's never left unknown, and nothing goes on to use the image. A
+closed terminal or a plain `kill` does the same.
+
+#### Build Stopped While Saving
+
+A cloud goes on saving an image it was asked for, so a build stopped
+then names [`lnk box image list`](../../../../../box/docs/services/boxes/image/README.md#list-images), which shows it. The next build waits
+for one still being saved, and deletes one that failed before it builds
+the image again. One that's ready is said, and nothing is built or
+billed.
+
+#### What Can Leave a Box
+
+A second Ctrl-C quits at once and names the [`lnk box delete`](../../../../../box/docs/services/boxes/lifecycle/delete.md#what-deletion-does) that deletes
+the box, and a build ended by `kill -9`, or a computer that lost power,
+says nothing. Until then [`lnk box list`](../../../../../box/docs/services/boxes/README.md#list-your-boxes) shows it. The next build of that
+environment on your computer deletes it first, even when its file has
+changed since. Otherwise it ends itself at its deadline, the build's
+`--timeout` and a quarter hour, or four hours without one.
+
+#### Which Boxes Are Deleted
+
+The box is tagged `lnk-image-build` with its environment and image, and
+only one your computer made with that environment's tag, whose build no
+longer runs, is deleted. A box of the same name that you or another
+computer made stays, and the build makes its own under the next name.
 
 ### What Goes in an Image
 
@@ -61,7 +90,7 @@ and a box made from the image is given the file as it is now.
 
 ### Built Once
 
-`lnk env create` and [`lnk box create --env`](../../../../../box/docs/services/boxes/guide.md#create-a-box) look for a ready image with
+`lnk env create` and [`lnk box create --env`](../../../../../box/docs/services/boxes/README.md#create-a-box) look for a ready image with
 the file's hash, and build one only when there's none. Several starts of
 one image begun at once on one computer build it once: each waits for
 the build under way, then starts from its image. An environment with no

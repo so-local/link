@@ -16,9 +16,10 @@ use crate::event::{self, Event};
 mod conversations;
 pub mod models;
 pub mod skills;
+pub(crate) use conversations::line;
 pub use conversations::{
-    Began, Conversation, Done, began, conversation, conversations, fork, is_new, needs_all, rename,
-    resume,
+    Began, Conversation, Done, began, conversation, conversations, fork, held, is_new, needs_all,
+    rename, resume,
 };
 pub use models::{Chosen, chosen};
 
@@ -176,9 +177,34 @@ pub const BUSY_NOT_COMPACTED: &str = "Not compacted: a turn is running, which ke
 /// What it says when the model wrote no summary.
 pub const NOT_COMPACTED: &str = "It couldn't be summarized now: nothing left the window.";
 
+/// What `/chat:compact` says where nothing may start.
+pub fn not_compacted(why: &link_connection_contract::acp::NotStarted) -> String {
+    use link_connection_contract::acp::NotStarted;
+    use link_interactions::stops::Holds;
+    let why = match why {
+        NotStarted::Held(holds) | NotStarted::Kept(holds) => match holds {
+            Holds::Stopped => "you stopped it",
+            Holds::Paused => "this chat is paused",
+            Holds::Archived => "this chat is archived",
+            Holds::Deleting => "this chat is being deleted",
+            Holds::Lost => "what you stopped was lost",
+            Holds::NotGiven => "its number was never given",
+        },
+        _ => "something before it isn't settled",
+    };
+    format!("Not compacted: {why}.")
+}
+
 /// What `/chat:compact` says once `events` events before the owner's
-/// last message are summarized, and notes saved first if `saved`.
-pub fn compacted(events: usize, saved: bool) -> String {
+/// last message are summarized, and notes saved first if `saved`: `all` of
+/// them, or the oldest, which are all the model took at once.
+pub fn compacted(events: usize, saved: bool, all: bool) -> String {
+    if !all {
+        return format!(
+            "Compacted: the oldest {events} events summarized, as many as the model takes at \
+             once. Send /chat:compact again to summarize the rest."
+        );
+    }
     let notes = match saved {
         true => ", what mattered saved to its notes first",
         false => "",
@@ -207,7 +233,11 @@ pub fn with_model(arguments: &str, model: Option<&str>) -> String {
 /// What the owner is told once `/stop` has run, an answer stopped or
 /// none running.
 pub const STOPPED: &str = "Stopped: what it wrote so far is kept.";
-pub const NOTHING_TO_STOP: &str = "Nothing to stop: no answer is being written here.";
+pub use link_connection_contract::constants::NOTHING_TO_STOP;
+/// The same, where the chat pursued a goal, which ends too.
+pub const STOPPED_GOAL: &str = "Stopped, and its goal is ended: what it wrote so far is kept.";
+/// The same, with no answer being written.
+pub const GOAL_STOPPED: &str = "Goal ended: it won't go on toward it.";
 
 /// Link's `learn` skill, which `/learn` asks a turn with: what's said
 /// after it ends it.
@@ -239,21 +269,17 @@ fn may_learn(config: &crate::config::Config) -> bool {
 /// module's `actions.toml` says them, `/skill:write` only where it may
 /// learn and `/chat:goal` only where `[goals] turns` is set.
 pub fn list(config: &crate::config::Config) -> Vec<Command> {
-    let on = config.opinions().commands.unwrap_or_default();
-    let goals = config.opinions().goals.and_then(|g| g.turns).is_some();
+    let opinions = config.opinions();
+    let on = opinions.commands.unwrap_or_default();
+    let goals = opinions.goals.and_then(|g| g.turns).is_some();
     let help = Command {
         name: "help".into(),
         description: "List these commands".into(),
         does: Does::Help,
         aliases: Vec::new(),
     };
-    let agents = namespace(link_agent_contract::actions());
-    let models = namespace(link_model_contract::actions());
-    let (skills, chats): (Vec<_>, Vec<_>) = agents.into_iter().partition(|c| c.does == Does::Learn);
-    std::iter::once(help)
-        .chain(chats)
-        .chain(models)
-        .chain(skills)
+    std::iter::once(&help)
+        .chain(OFFERED.iter())
         .filter(|c| {
             let switch = match &c.does {
                 Does::Action(path) => Some(
@@ -283,8 +309,19 @@ pub fn list(config: &crate::config::Config) -> Vec<Command> {
             };
             switch == Some(true)
         })
+        .cloned()
         .collect()
 }
+
+/// The commands its modules' `actions.toml` offer an agent, in `/help`'s
+/// order: read once, and only these kept. The files hold every command of
+/// Link's, flags and all, and each message asks for this list.
+static OFFERED: std::sync::LazyLock<Vec<Command>> = std::sync::LazyLock::new(|| {
+    let agents = namespace(link_agent_contract::read_actions());
+    let models = namespace(link_model_contract::actions());
+    let (skills, chats): (Vec<_>, Vec<_>) = agents.into_iter().partition(|c| c.does == Does::Learn);
+    [chats, models, skills].concat()
+});
 
 /// The actions of `actions` an agent offers, as its module's
 /// `actions.toml` says them: one Link Harness can't run isn't offered.
@@ -296,7 +333,7 @@ fn namespace(actions: link_component::actions::Actions) -> Vec<Command> {
         .filter_map(|(path, action)| {
             let does = match path.as_str() {
                 "chat status" => Does::Status,
-                "chat create" => Does::New,
+                "chat reset" => Does::New,
                 "chat stop" => Does::Stop,
                 "chat goal" => Does::Goal,
                 "model show" => Does::ModelShow,
@@ -404,7 +441,7 @@ impl Status {
     /// What the owner is told.
     pub fn told(&self) -> String {
         let since = match self.new {
-            true => "since /chat:create",
+            true => "since /chat:reset",
             false => "since it began",
         };
         format!(
@@ -599,20 +636,20 @@ mod tests {
     #[test]
     fn plumbing_namespace_actions_and_their_aliases_are_not_offered() {
         let mut actions = link_component::actions::parse(
-            "schema = 1\n[actions.'chat.chat.create']\ndescription = 'New chat'\n\
+            "schema = 1\n[actions.'chat.chat.reset']\ndescription = 'New chat'\n\
              role = 'secondary'\noutput = 'core.report'\nsurfaces = []\n\
              route = { bridge = 'harness', callers = ['agent'], command = true }\n",
         )
         .unwrap();
         actions
-            .get_mut("chat create")
+            .get_mut("chat reset")
             .unwrap()
             .aliases
             .push("/new".into());
         let visible = namespace(actions.clone());
         assert_eq!(visible.len(), 1);
-        assert_eq!(visible[0].name, "chat:create");
-        actions.get_mut("chat create").unwrap().role = link_component::actions::Role::Plumbing;
+        assert_eq!(visible[0].name, "chat:reset");
+        actions.get_mut("chat reset").unwrap().role = link_component::actions::Role::Plumbing;
         assert!(
             namespace(actions).is_empty(),
             "plumbing never reaches the real command reader"
@@ -778,7 +815,7 @@ mod tests {
         for name in [
             "/help",
             "/chat:status",
-            "/chat:create",
+            "/chat:reset",
             "/chat:stop",
             "/model:show",
             "/model:list",
@@ -792,13 +829,13 @@ mod tests {
         };
         let told = help(&list(&config));
         assert!(
-            told.contains("/help") && !told.contains("/chat:create"),
+            told.contains("/help") && !told.contains("/chat:reset"),
             "{told}"
         );
         // Each runs by its name and by the root-level name it had.
         let commands = list(&crate::config::Config::default());
         for (text, does) in [
-            ("/chat:create", Does::New),
+            ("/chat:reset", Does::New),
             ("/new", Does::New),
             ("/chat:stop", Does::Stop),
             ("/stop", Does::Stop),
@@ -809,13 +846,13 @@ mod tests {
                 Some(does)
             );
         }
-        // A `/chat:create` that ran starts a conversation, as a `/new` does.
+        // A `/chat:reset` that ran starts a conversation, as a `/new` does.
         let ran = |text: &str| Event {
             role: event::COMMAND.into(),
             text: text.into(),
             ..Event::default()
         };
-        assert!(is_new(&ran("/chat:create")) && is_new(&ran("/new")));
+        assert!(is_new(&ran("/chat:reset")) && is_new(&ran("/new")));
     }
 
     #[test]
@@ -955,7 +992,7 @@ mod tests {
         assert!(status.tokens > 0);
         let told = status.told();
         assert!(
-            told.contains("Model: m (local)") && told.contains("since /chat:create"),
+            told.contains("Model: m (local)") && told.contains("since /chat:reset"),
             "{told}"
         );
         assert!(!Status::of(&events[1..], "m".into(), "local".into(), "default", 1).new);

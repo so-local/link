@@ -9,9 +9,25 @@
 pub const DEADLINE_SERVICE: &str = "/etc/systemd/system/lnk-deadline.service";
 pub const DEADLINE_TIMER: &str = "/etc/systemd/system/lnk-deadline.timer";
 
-/// What starts the deadline's timer, last in `runcmd:`.
-const DEADLINE_COMMANDS: &str = "  - [systemctl, daemon-reload]\n  \
-                                 - [systemctl, enable, --now, lnk-deadline.timer]\n";
+/// The deadline's end when its time is already past, read from its timer:
+/// systemd never fires a calendar timer first started after its time, so
+/// a box whose first boot outlasts its deadline would never end.
+macro_rules! end_if_past {
+    () => {
+        "[ \"$(date +%s)\" -lt \"$(sed -n s/^OnCalendar=@//p \
+         /etc/systemd/system/lnk-deadline.timer)\" ] || "
+    };
+}
+
+/// What starts the deadline's timer, first in `runcmd:`, and ends the box
+/// there and then when its time is already past.
+const DEADLINE_COMMANDS: &str = concat!(
+    "  - [systemctl, daemon-reload]\n",
+    "  - [systemctl, enable, --now, lnk-deadline.timer]\n",
+    "  - [sh, -c, '",
+    end_if_past!(),
+    "systemctl start lnk-deadline.service']\n"
+);
 
 /// A file under `write_files:`, root's, `0644`, holding `lines`.
 pub fn file(path: &str, lines: &[&str]) -> String {
@@ -29,6 +45,12 @@ pub fn with(init: &str, files: &str, commands: &str) -> String {
     init
 }
 
+/// [`with`], its `commands` before every other: what must happen however
+/// the rest of the first boot goes.
+pub fn with_first(init: &str, files: &str, commands: &str) -> String {
+    with(init, files, "").replacen("\nruncmd:\n", &format!("\nruncmd:\n{commands}"), 1)
+}
+
 /// The files and commands of a root-owned calendar timer that powers the
 /// machine off at Unix time `until`: it survives a reboot and a missed
 /// deadline.
@@ -43,7 +65,9 @@ pub fn deadline(until: u64) -> (String, String) {
 /// [`deadline`]'s timer as shell lines run on the box as its user, with
 /// sudo: what puts it back on a running box whose first boot is over.
 pub fn deadline_script(until: u64) -> String {
-    let mut script = String::new();
+    // Any step's failure is the script's: its last line alone would say
+    // that the timer is back when it isn't.
+    let mut script = String::from("set -e\n");
     for (path, lines) in deadline_units(until) {
         let quoted: Vec<String> = lines.iter().map(|l| format!("'{l}'")).collect();
         script.push_str(&format!(
@@ -54,7 +78,9 @@ pub fn deadline_script(until: u64) -> String {
     script.push_str(&format!(
         "sudo -n chmod 0644 {DEADLINE_SERVICE} {DEADLINE_TIMER}\n\
          sudo -n systemctl daemon-reload\n\
-         sudo -n systemctl enable --now lnk-deadline.timer\n"
+         sudo -n systemctl enable --now lnk-deadline.timer\n\
+         {}sudo -n systemctl start lnk-deadline.service\n",
+        end_if_past!()
     ));
     script
 }
@@ -124,15 +150,17 @@ mod tests {
     #[test]
     fn a_deadline_is_two_spaces_in_and_comes_out_whole() {
         let (files, commands) = deadline(14500);
-        let init = with(BOOT, &files, &commands);
+        let init = with_first(BOOT, &files, &commands);
         let items: Vec<_> = init
             .lines()
             .filter(|l| l.trim_start().starts_with("- "))
             .collect();
-        assert_eq!(items.len(), 6, "{init}");
+        assert_eq!(items.len(), 7, "{init}");
         assert!(items.iter().all(|l| l.starts_with("  - ")), "{init}");
         assert!(init.contains("      OnCalendar=@14500\n"));
         assert!(init.find(DEADLINE_TIMER).unwrap() < init.find("runcmd:").unwrap());
+        // First of the commands: one after it that hangs still has an end.
+        assert!(init.find("lnk-deadline.timer]").unwrap() < init.find("chmod").unwrap());
         assert_eq!(without_deadline(&init), BOOT);
     }
 
@@ -143,7 +171,7 @@ mod tests {
             script.contains("'OnCalendar=@14500'")
                 && script.contains(&format!("sudo -n tee {DEADLINE_TIMER} >"))
                 && script.contains(&format!("sudo -n tee {DEADLINE_SERVICE} >"))
-                && script.ends_with("sudo -n systemctl enable --now lnk-deadline.timer\n"),
+                && script.contains("sudo -n systemctl enable --now lnk-deadline.timer\n"),
             "{script}"
         );
         // The first boot's lines, the same ones.
@@ -154,6 +182,83 @@ mod tests {
                 assert!(script.contains(&format!("'{line}'")), "{script}");
             }
         }
+    }
+
+    /// systemd never fires a timer whose time was already past when it
+    /// first started, as after a slow first boot: the box is ended then.
+    #[test]
+    fn a_deadline_past_by_the_end_of_the_first_boot_ends_the_box() {
+        let dir = link_test_kit::TempDir::new("past-deadline");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let log = dir.join("systemctl.log");
+        for program in ["systemctl", "sudo"] {
+            let body = match program {
+                "sudo" => "shift; exec \"$@\"".to_string(),
+                _ => format!("echo \"$*\" >> {}", log.display()),
+            };
+            link_test_kit::write_program(&bin.join(program), format!("#!/bin/sh\n{body}\n"))
+                .unwrap();
+        }
+        let ended = |until: u64| {
+            std::fs::write(&log, "").unwrap();
+            let timer = dir.join("lnk-deadline.timer");
+            let service = dir.join("lnk-deadline.service");
+            let script = deadline_script(until)
+                .replace(DEADLINE_TIMER, &timer.display().to_string())
+                .replace(DEADLINE_SERVICE, &service.display().to_string());
+            let output = link_test_kit::env::command("/bin/sh", &dir)
+                .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+                .arg("-c")
+                .arg(script)
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{output:?}");
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .contains("start lnk-deadline.service")
+        };
+        assert!(ended(100));
+        assert!(!ended(4_000_000_000));
+        // The first boot makes the same check.
+        assert!(deadline(100).1.contains(end_if_past!()));
+    }
+
+    /// A step that fails is said, though the last one passes: a box must
+    /// not be taken as having its deadline back. Run as it is on a box, on
+    /// `sh -s`'s input.
+    #[test]
+    fn a_deadline_that_cant_be_put_back_fails() {
+        use std::io::Write;
+        let dir = link_test_kit::TempDir::new("deadline-fails");
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        for (program, body) in [
+            ("systemctl", "[ \"$1\" != enable ]"),
+            ("sudo", "shift; exec \"$@\""),
+        ] {
+            link_test_kit::write_program(&bin.join(program), format!("#!/bin/sh\n{body}\n"))
+                .unwrap();
+        }
+        let script = deadline_script(4_000_000_000)
+            .replace(
+                DEADLINE_TIMER,
+                &dir.join("lnk-deadline.timer").display().to_string(),
+            )
+            .replace(
+                DEADLINE_SERVICE,
+                &dir.join("lnk-deadline.service").display().to_string(),
+            );
+        let mut child = link_test_kit::env::command("/bin/sh", &dir)
+            .env("PATH", format!("{}:/usr/bin:/bin", bin.display()))
+            .arg("-s")
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut input = child.stdin.take().unwrap();
+        input.write_all(script.as_bytes()).unwrap();
+        drop(input);
+        assert!(!child.wait().unwrap().success());
     }
 
     #[test]

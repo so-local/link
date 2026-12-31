@@ -24,6 +24,8 @@ pub struct Toolbox<'a> {
     /// long a kept session lives.
     opinions: link_agent_spec::Spec,
     servers: Vec<(Server, tokio::sync::Mutex<Started>)>,
+    /// The names of those listed that the model isn't offered.
+    left: Vec<String>,
     /// What each of `servers` said of itself, in their order.
     said: Vec<String>,
     /// The model's name for each tool: the server it's in, and its own
@@ -31,6 +33,8 @@ pub struct Toolbox<'a> {
     tools: Vec<(Tool, usize, String)>,
     /// The model's names of the tools offered that say they only read.
     reads: std::collections::HashSet<String>,
+    /// Those that Link itself knows only read.
+    known: std::collections::HashSet<String>,
     read_sources: Vec<link_harness_wire::evidence::ReadRegistration>,
 }
 
@@ -64,8 +68,9 @@ impl<'a> Toolbox<'a> {
         servers: &[Server],
         (timeout, limit): (std::time::Duration, std::time::Duration),
         opinions: link_agent_spec::Spec,
+        (most, room): (usize, usize),
     ) -> Toolbox<'a> {
-        let life = life(&opinions, servers);
+        let own = &opinions;
         let opened = futures_util::future::join_all(servers.iter().map(|server| async move {
             if let Some(offered) = listed.get(agent, server) {
                 let started = match kept.get(agent, server).filter(|_| server.kept) {
@@ -81,6 +86,7 @@ impl<'a> Toolbox<'a> {
                 );
             }
             let mut opening = listed.opening(agent, server, || {
+                let life = life(own, server);
                 begin(client, (listed, kept), agent, server, limit, life)
             });
             let outcome = match tokio::time::timeout(timeout, opening.wait_for(Option::is_some))
@@ -131,9 +137,11 @@ impl<'a> Toolbox<'a> {
             limit,
             opinions,
             servers: Vec::new(),
+            left: Vec::new(),
             said: Vec::new(),
             tools: Vec::new(),
             reads: Default::default(),
+            known: Default::default(),
             read_sources: Vec::new(),
         };
         let mut size = 0;
@@ -145,22 +153,37 @@ impl<'a> Toolbox<'a> {
                         .servers
                         .push((server.clone(), tokio::sync::Mutex::new(started)));
                     toolbox.said.push(offered.instructions);
+                    toolbox.left.extend(offered.left);
                     for (tool, own) in offered.tools {
                         if toolbox.tools.iter().any(|(t, _, _)| t.name == tool.name) {
                             crate::warn!(crate::said::Ids::agent(agent.id()) => "tool {} left out: another has its name", tool.name);
                             continue;
                         }
-                        size += tool.size();
-                        if size > OFFERED_MAX {
+                        if toolbox.tools.len() >= most {
                             crate::warn!(
                                 crate::said::Ids::agent(agent.id()) =>
-                                "tool {} left out: the tools offered are over {OFFERED_MAX} bytes",
+                                "tool {} left out: a request takes {most} tools",
                                 tool.name
                             );
+                            toolbox.left.push(tool.name);
                             continue;
                         }
+                        // One left out takes none of the room of the rest.
+                        if size + tool.size() > room {
+                            crate::warn!(
+                                crate::said::Ids::agent(agent.id()) =>
+                                "tool {} left out: the tools offered are over {room} bytes",
+                                tool.name
+                            );
+                            toolbox.left.push(tool.name);
+                            continue;
+                        }
+                        size += tool.size();
                         if offered.reads.contains(&tool.name) {
                             toolbox.reads.insert(tool.name.clone());
+                        }
+                        if offered.known.contains(&tool.name) {
+                            toolbox.known.insert(tool.name.clone());
                         }
                         toolbox.tools.push((tool, index, own));
                     }
@@ -179,6 +202,13 @@ impl<'a> Toolbox<'a> {
     /// changes something, so a step's calls run in order around it.
     pub fn reads_only(&self, name: &str) -> bool {
         self.reads.contains(name) && self.tools.iter().any(|(t, _, _)| t.name == name)
+    }
+
+    /// Whether Link itself knows that a call of `name` only reads, on this
+    /// machine, so it may be made again after a crash. A server's own word
+    /// isn't enough.
+    pub fn known_to_read(&self, name: &str) -> bool {
+        self.known.contains(name)
     }
 
     /// Only the tools named in `names`: a conversation narrowed to them.
@@ -201,60 +231,24 @@ impl<'a> Toolbox<'a> {
             .map(|(_, ((server, _), said))| (server.name.clone(), said.clone()))
             .collect();
         said.sort();
+        // Said first, so the section's size never cuts it.
+        if !self.left.is_empty() {
+            said.insert(0, ("not offered".into(), left_out(&self.left)));
+        }
         said
+    }
+
+    /// Whether it offers a tool of server `name`'s.
+    pub fn offers(&self, name: &str) -> bool {
+        self.servers.iter().enumerate().any(|(index, (server, _))| {
+            server.name == name && self.tools.iter().any(|(_, i, _)| *i == index)
+        })
     }
 
     /// What the model is offered, in the same order each turn so the
     /// provider's cache holds.
     pub fn offered(&self) -> Vec<Tool> {
         self.tools.iter().map(|(t, _, _)| t.clone()).collect()
-    }
-
-    /// The most of server `name`'s answers kept, in bytes: its spec's
-    /// (`[tool.<name>] answer`, else `[tools] answer`), so one answer
-    /// can't fill the window.
-    fn answer_max(&self, name: &str) -> usize {
-        self.opinions
-            .tool(name)
-            .answer
-            .and_then(|answer| link_agent_spec::size(&answer).ok())
-            .map_or(ANSWER_FLOOR, |bytes| bytes as usize)
-            .max(ANSWER_FLOOR)
-    }
-
-    /// How long a call to `server` may take: its spec's (`[tool.<name>]
-    /// timeout`, else `[tools] timeout`), else Link's; and, for a tool not
-    /// Link's own, beside it as long as it may wait for its owner to allow
-    /// it (`[connections] ask_wait`), which its time doesn't count. The
-    /// sandbox asks, so which of its calls do isn't known here; Link's own
-    /// ([`Server::kept`]) never ask.
-    fn call_timeout(&self, server: &Server) -> std::time::Duration {
-        let name = server.name.as_str();
-        let of = |spec: &link_agent_spec::Spec| {
-            let timeout = spec.tool(name).timeout?;
-            u64::try_from(timeout.get().as_millis()).ok()
-        };
-        let asking = |spec: &link_agent_spec::Spec| {
-            let wait = spec.connections.as_ref()?.ask_wait?;
-            u64::try_from(wait.get().as_millis()).ok()
-        };
-        let own = of(&self.opinions)
-            .or_else(|| of(&link_agent_spec::link()))
-            .map_or(CALL_TIMEOUT, std::time::Duration::from_millis);
-        let mut wait = asking(&self.opinions).or_else(|| asking(&link_agent_spec::link()));
-        if let Some(approvals) = &self.opinions.approvals {
-            for domain in approvals.domains.values() {
-                let duration = if domain.allow_request_overrides == Some(true) {
-                    Some(super::INTERACTION_MAX_WAIT_MS)
-                } else {
-                    domain.wait_secs.map(|s| s.saturating_mul(1000))
-                };
-                if let Some(duration) = duration {
-                    wait = Some(wait.unwrap_or_default().max(duration));
-                }
-            }
-        }
-        own + wait.map_or(std::time::Duration::ZERO, std::time::Duration::from_millis)
     }
 
     /// Lets each session go: the turn is over. A kept one stays for the
@@ -272,6 +266,27 @@ impl<'a> Toolbox<'a> {
             }
         }
         futures_util::future::join_all(ending.iter().map(|session| session.end())).await;
+    }
+}
+
+/// Begins the start of each of `servers`, `agent`'s, not listed yet,
+/// and waits for none: the turn about to come joins the starts under way
+/// ([`Listed::opening`]), and takes their sessions.
+pub fn start_ahead(
+    client: &reqwest::Client,
+    (listed, kept): (&Listed, &Kept),
+    agent: &Agent,
+    servers: &[Server],
+    limit: std::time::Duration,
+    opinions: &link_agent_spec::Spec,
+) {
+    for server in servers {
+        if listed.get(agent, server).is_none() {
+            listed.opening(agent, server, || {
+                let life = life(opinions, server);
+                begin(client, (listed, kept), agent, server, limit, life)
+            });
+        }
     }
 }
 
@@ -318,23 +333,68 @@ fn begin(
                 session.end().await;
             }
         }
-        let _ = told.send(Some(outcome));
+        if told.send(Some(outcome)).is_err() {
+            link_format::aside_failed("send to a listener", &"nothing is listening");
+        }
     });
     opening
 }
 
-/// The least of a tool's answer kept, in bytes, whatever a spec says: a
-/// spec's own floor ([`link_agent_spec`] refuses less).
-const ANSWER_FLOOR: usize = link_agent_spec::ANSWER_LEAST as usize;
-
 /// How long a kept server's sessions live, as the agent's spec says of
 /// memory (`[tool.memory] keep`, `max_age`), run's and file's alike.
-pub(super) fn life(opinions: &link_agent_spec::Spec, _servers: &[Server]) -> Life {
+/// Code's isn't ended for being idle here: its servers index a project,
+/// so its sandbox's `tool_idle` ends it.
+pub(super) fn life(opinions: &link_agent_spec::Spec, server: &Server) -> Life {
     let memory = opinions.tool("memory");
     let link = link_agent_spec::link().tool("memory");
     let of = |mine: Option<link_actions::value::Duration>,
               links: Option<link_actions::value::Duration>| {
         mine.or(links).map(|d| d.get()).unwrap_or_default()
     };
-    (of(memory.keep, link.keep), of(memory.max_age, link.max_age))
+    let age = of(memory.max_age, link.max_age);
+    match server.name.as_str() {
+        "code" => (age, age),
+        _ => (of(memory.keep, link.keep), age),
+    }
+}
+
+/// What the model is told of the tools `names` it isn't offered, a few by
+/// name.
+fn left_out(names: &[String]) -> String {
+    const NAMED: usize = 20;
+    let mut text = format!(
+        "{} tools are past what a request takes, so you can't call them: {}",
+        names.len(),
+        names[..names.len().min(NAMED)].join(", ")
+    );
+    if names.len() > NAMED {
+        text += &format!(", and {} more", names.len() - NAMED);
+    }
+    text + "."
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The processes behind memory, `run`, `file` and the namespaces end
+    /// soon after a turn's last call, unless the agent's spec keeps them.
+    /// Code's servers hold a project's index, so they wait longer.
+    #[test]
+    fn a_session_with_nothing_of_its_own_ends_soon() {
+        let server = |name: &str| Server {
+            name: name.into(),
+            url: "http://127.0.0.1:1".into(),
+            kept: true,
+        };
+        let minute = std::time::Duration::from_secs(60);
+        let links = link_agent_spec::Spec::default();
+        for name in ["memory", "run", "file", "task"] {
+            assert_eq!(life(&links, &server(name)).0, minute, "{name}");
+        }
+        assert_eq!(life(&links, &server("code")).0, 60 * minute);
+        let theirs: link_agent_spec::Spec =
+            toml::from_str("[tool.memory]\nkeep = \"30m\"\n").unwrap();
+        assert_eq!(life(&theirs, &server("file")).0, 30 * minute);
+    }
 }

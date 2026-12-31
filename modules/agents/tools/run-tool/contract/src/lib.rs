@@ -67,6 +67,10 @@ pub struct Limits {
     pub answer_room: u64,
     /// The most calls one session runs at once.
     pub calls_at_once: usize,
+    /// How many background commands start whatever memory is free.
+    pub background_roomy: u32,
+    /// The memory, in bytes, that must be free to start one past those.
+    pub background_free: u64,
     /// The most bytes of a call's command.
     pub command_max: usize,
     /// The shell a command runs in, by its name.
@@ -75,7 +79,9 @@ pub struct Limits {
     stop_wait_ms: u64,
     settle_ms: u64,
     tick_ms: u64,
+    gone_secs: u64,
     tell_for_secs: u64,
+    tell_answer_secs: u64,
 }
 
 impl Limits {
@@ -102,10 +108,22 @@ impl Limits {
         std::time::Duration::from_millis(self.tick_ms)
     }
 
+    /// How long a background command's folder may be gone before it's
+    /// ended.
+    pub fn gone(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.gone_secs)
+    }
+
     /// How long a sweep keeps trying to tell of a background command's
     /// end while the agent's way in isn't there.
     pub fn tell_for(&self) -> std::time::Duration {
         std::time::Duration::from_secs(self.tell_for_secs)
+    }
+
+    /// How long the one who tells of a background command's end waits
+    /// for the agent's bridge to answer.
+    pub fn tell_answer(&self) -> std::time::Duration {
+        std::time::Duration::from_secs(self.tell_answer_secs)
     }
 }
 
@@ -119,6 +137,7 @@ static LIMITS: std::sync::LazyLock<Limits> = std::sync::LazyLock::new(|| {
             && limits.tick_ms > 0
             && limits.tick_ms < limits.stop_wait_ms
             && limits.tick_ms <= limits.settle_ms
+            && limits.gone_secs >= 60
             && limits.settle_ms < limits.stop_wait_ms
     );
     limits

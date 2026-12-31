@@ -27,14 +27,23 @@ fn route(
     variables: Vec<(String, link_secret_contract::route::Named)>,
     bridge: link_sandbox_route::Bridge,
 ) -> anyhow::Result<link_sandbox_route::Route> {
-    let mut env = BTreeMap::new();
+    let at = |named: &link_secret_contract::route::Named| {
+        format!("{{proxy}}/_link/secret/{}", named.name)
+    };
+    let git: Vec<_> = variables
+        .iter()
+        .map(|(_, named)| link_secret_contract::route::ForGit {
+            rule: &named.rule,
+            url: at(named),
+            placeholder: &named.placeholder,
+        })
+        .filter(link_secret_contract::route::ForGit::basic)
+        .collect();
+    let mut env = link_secret_contract::route::git_variables(&git);
     for (name, named) in &variables {
         for (key, value) in [
             (name.clone(), named.placeholder.expose_owned()),
-            (
-                link_secret_contract::sealed_url_var(name),
-                format!("{{proxy}}/_link/secret/{}", named.name),
-            ),
+            (link_secret_contract::sealed_url_var(name), at(named)),
         ] {
             ensure!(
                 key != link_run_tool_contract::context::ENV && env.insert(key, value).is_none(),
@@ -62,6 +71,8 @@ mod tests {
             name: link_secret_contract::proxy_name(variable),
             kept: Kept::Variable(variable.into()),
             placeholder: "a-start-specific-placeholder".to_string().into(),
+            // A variable's route holds none: the store keeps its host.
+            made_for: None,
             rule: SecretRule {
                 host: "api.example.com".into(),
                 paths: vec![SecretPath {
@@ -75,7 +86,6 @@ mod tests {
                 }),
                 ..Default::default()
             },
-            ..Default::default()
         }
     }
     fn bridge() -> link_sandbox_route::Bridge {
@@ -86,17 +96,30 @@ mod tests {
     }
     #[test]
     fn task_routes_name_grants_and_expand_the_tasks_own_proxy_url() {
-        let route = route(vec![("QA_TOKEN".into(), named("QA_TOKEN"))], bridge()).unwrap();
+        let plain = route(vec![("TEST_TOKEN".into(), named("TEST_TOKEN"))], bridge()).unwrap();
+        assert!(!plain.env.contains_key("GIT_CONFIG_COUNT"));
+        let mut token = named("TEST_TOKEN");
+        token.rule.header.as_mut().unwrap().basic = Some("x-access-token".into());
+        let route = route(vec![("TEST_TOKEN".into(), token)], bridge()).unwrap();
         assert!(!route.handed);
         let given: link_secret_contract::route::Given =
             serde_json::from_str(route.given.expose()).unwrap();
         assert!(given.secrets.is_empty());
-        assert_eq!(given.granted[0].kept, Kept::Variable("QA_TOKEN".into()));
-        assert_eq!(route.env["QA_TOKEN"], "a-start-specific-placeholder");
+        assert_eq!(given.granted[0].kept, Kept::Variable("TEST_TOKEN".into()));
+        assert_eq!(route.env["TEST_TOKEN"], "a-start-specific-placeholder");
         assert_eq!(
-            route.env["LNK_SEALED_QA_TOKEN_URL"],
-            "{proxy}/_link/secret/qa-token"
+            route.env["LNK_SEALED_TEST_TOKEN_URL"],
+            "{proxy}/_link/secret/test-token"
         );
+        // Git finds the host by its own address, so a clone's origin is that.
+        let git = |name: &str| route.env[name].as_str();
+        assert_eq!(git("GIT_CONFIG_COUNT"), "3");
+        assert_eq!(
+            git("GIT_CONFIG_KEY_0"),
+            "url.{proxy}/_link/secret/test-token/.insteadOf"
+        );
+        assert_eq!(git("GIT_CONFIG_VALUE_0"), "https://api.example.com/");
+        assert!(git("GIT_CONFIG_VALUE_2").starts_with("Authorization: "));
         let context = Context {
             agent: "aaaaaaaaaaaa".into(),
             owner: "local-link-aaaaaaaaaaaa".into(),
@@ -105,7 +128,7 @@ mod tests {
         };
         assert!(
             context
-                .check_variables(&[("QA_TOKEN".into(), "cache override".into())])
+                .check_variables(&[("TEST_TOKEN".into(), "cache override".into())])
                 .is_err()
         );
         assert!(
@@ -124,10 +147,10 @@ mod tests {
         assert!(
             route(
                 vec![
-                    ("QA_TOKEN".into(), named("QA_TOKEN")),
+                    ("TEST_TOKEN".into(), named("TEST_TOKEN")),
                     (
-                        "LNK_SEALED_QA_TOKEN_URL".into(),
-                        named("LNK_SEALED_QA_TOKEN_URL")
+                        "LNK_SEALED_TEST_TOKEN_URL".into(),
+                        named("LNK_SEALED_TEST_TOKEN_URL")
                     )
                 ],
                 bridge()

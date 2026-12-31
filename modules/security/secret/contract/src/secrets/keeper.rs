@@ -29,7 +29,7 @@ mod answering;
 mod calling;
 mod routing;
 mod serving;
-use calling::{call, peer_uid, read_line, socket};
+use calling::{NOT_A_CALL, call, peer_uid, read_line, socket};
 pub use routing::{RouteRevoker, Routes, protect_routes, protect_routes_for, unbind_route};
 pub use serving::{remove_user_store, serve, serve_with_routes, user_store};
 
@@ -90,7 +90,7 @@ const AT_ONCE: usize = 32;
 const PER_USER: usize = 4;
 
 /// The most calls of one user that wait to be answered; past these, a
-/// call is refused as busy, by a reply.
+/// call is closed with no reply, and its caller says the keeper was busy.
 const WAITING_PER_USER: usize = 64;
 
 /// A call to whoever holds your secrets.
@@ -181,6 +181,36 @@ pub enum Request {
     RemoveUser {
         uid: u32,
     },
+    /// Every user's store gone, where none keeps a secret: root's alone to
+    /// ask, as `lnk secret keeper delete` does before it looks for one that
+    /// stays.
+    RemoveUnused,
+}
+
+impl Request {
+    /// Whether it only reads what's kept.
+    fn looks(&self) -> bool {
+        match self {
+            Request::List | Request::ForService { .. } | Request::ForYou { .. } | Request::Held => {
+                true
+            }
+            Request::ProtectRoute { .. }
+            | Request::UnbindRoute { .. }
+            | Request::Add { .. }
+            | Request::Grant { .. }
+            | Request::KeepOwn { .. }
+            | Request::Forget { .. }
+            | Request::Leave { .. }
+            | Request::RetainOwn { .. }
+            | Request::Copied { .. }
+            | Request::GoneFrom { .. }
+            | Request::Remove { .. }
+            | Request::Reached { .. }
+            | Request::Clear
+            | Request::RemoveUser { .. }
+            | Request::RemoveUnused => false,
+        }
+    }
 }
 
 /// One of a service's own secrets, as [`super::keep_own`] keeps it: none,
@@ -348,7 +378,7 @@ impl Holder {
 /// never takes your file: while it holds a secret, the keeper is refused
 /// ([`yours_held`]).
 pub(super) fn holder() -> anyhow::Result<Holder> {
-    let Some(socket) = socket() else {
+    let Some(socket) = socket()? else {
         return Ok(Holder::Files(Store::yours()));
     };
     yours_held()?;
@@ -379,7 +409,7 @@ pub fn yours_held() -> anyhow::Result<()> {
 /// secrets, and the note of whose they were. Nothing to do where
 /// there's no keeper.
 pub fn remove_user(uid: u32) -> anyhow::Result<()> {
-    match socket() {
+    match socket()? {
         Some(socket) => Holder::Keeper(socket)
             .ask(Request::RemoveUser { uid })?
             .done(),
@@ -387,10 +417,21 @@ pub fn remove_user(uid: u32) -> anyhow::Result<()> {
     }
 }
 
+/// Removes every store the keeper here has, where none keeps a secret, as
+/// root, before the keeper itself is removed (`lnk secret keeper delete`):
+/// a user who deleted each of their secrets still has a store, which holds
+/// only the IDs of those gone. Nothing to do where there's no keeper.
+pub fn remove_unused() -> anyhow::Result<()> {
+    match socket()? {
+        Some(socket) => Holder::Keeper(socket).ask(Request::RemoveUnused)?.done(),
+        None => Ok(()),
+    }
+}
+
 /// Whether there's a keeper here: a [`KEEPER_USER`] on this machine (or
-/// a test's keeper).
-pub fn here() -> bool {
-    socket().is_some()
+/// a test's keeper). An error where the machine can't say.
+pub fn here() -> anyhow::Result<bool> {
+    Ok(socket()?.is_some())
 }
 
 /// Whether this process runs as [`KEEPER_USER`].
@@ -626,6 +667,119 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// Looking makes no folder for the user who looks, so one who keeps
+    /// nothing never counts as keeping secrets when the keeper is removed.
+    #[test]
+    fn looking_at_your_secrets_keeps_nothing() {
+        let dir = link_test_kit::TempDir::short("keeper-looks");
+        let holder = Holder::Keeper(keeper(&dir));
+        let listed = holder.ask(Request::List).unwrap().listed().unwrap();
+        assert!(listed.is_empty());
+        assert!(
+            holder
+                .ask(Request::Held)
+                .unwrap()
+                .held()
+                .unwrap()
+                .is_empty()
+        );
+        // SAFETY: getuid has no failure and touches no memory.
+        let yours = dir.join("lib").join(unsafe { libc::getuid() }.to_string());
+        assert!(!yours.exists(), "looking made {}", yours.display());
+    }
+
+    /// A user given the ID of one removed clears nothing of theirs: the
+    /// folder is another's until root removes it.
+    #[test]
+    fn another_users_folder_is_never_cleared() {
+        let dir = link_test_kit::TempDir::short("keeper-clear-other");
+        let holder = Holder::Keeper(keeper(&dir));
+        holder.ask(add_a()).unwrap();
+        // SAFETY: getuid has no failure and touches no memory.
+        let theirs = dir.join("lib").join(unsafe { libc::getuid() }.to_string());
+        link_files::write_private(&theirs.join("user"), b"removed-user\n").unwrap();
+        let refused = holder.ask(Request::Clear).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("another user's"),
+            "{refused:#}"
+        );
+        assert!(theirs.join("secrets.toml").exists());
+    }
+
+    /// A call that came before a user's secrets were removed, and is
+    /// answered after, writes nothing back: no folder is left for a user
+    /// given the ID later.
+    #[test]
+    fn a_call_from_before_a_removal_writes_nothing_after_it() {
+        let dir = link_test_kit::TempDir::short("keeper-late-call");
+        let socket = keeper(&dir);
+        let holder = Holder::Keeper(socket.clone());
+        holder.ask(add_a()).unwrap();
+        // Taken by the keeper before the removal, its request not sent yet.
+        let mut late = UnixStream::connect(&socket).unwrap();
+        late.set_read_timeout(Some(WAIT)).unwrap();
+        holder.ask(Request::Clear).unwrap().done().unwrap();
+        let asked = serde_json::to_vec(&Asked {
+            protocol: PROTOCOL.current,
+            request: add_a(),
+        })
+        .unwrap();
+        late.write_all(&asked).unwrap();
+        late.write_all(b"\n").unwrap();
+        let reply = read_line(&mut late, REPLY_MAX).unwrap();
+        let reply: Answered<Reply> = serde_json::from_slice(reply.expose()).unwrap();
+        // SAFETY: getuid has no failure and touches no memory.
+        let yours = dir.join("lib").join(unsafe { libc::getuid() }.to_string());
+        assert!(!yours.exists(), "{:?}", reply.reply);
+        assert!(matches!(reply.reply, Reply::Refused { .. }));
+        // The next call is answered as the first was.
+        holder.ask(add_a()).unwrap().replaced().unwrap();
+        assert!(yours.exists());
+    }
+
+    /// A secret `A` added, a made up value.
+    fn add_a() -> Request {
+        Request::Add {
+            name: "A".into(),
+            value: Secret::from("one".to_string()),
+            sealed: None,
+            to: Vec::new(),
+        }
+    }
+
+    /// A keeper of an earlier release, which doesn't know a newer call, is
+    /// what's said to be old, with the command that renews it.
+    #[test]
+    fn an_older_keeper_is_said_to_be_one() {
+        let dir = link_test_kit::TempDir::short("keeper-older");
+        let socket = dir.join("run").join("keeper.sock");
+        std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+        let listener = crate::socket::listen_open(&socket).unwrap();
+        let older = std::thread::spawn(move || {
+            for error in [NOT_A_CALL, "no secret named A"] {
+                let (mut stream, _) = listener.accept().unwrap();
+                read_line(&mut stream, REQUEST_MAX).unwrap();
+                let reply = serde_json::json!({
+                    "protocol": PROTOCOL.current - 1,
+                    "reply": Reply::Refused { error: error.into() },
+                });
+                stream.write_all(format!("{reply}\n").as_bytes()).unwrap();
+            }
+        });
+        let refused = call(&socket, &Request::List).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("lnk secret keeper create"),
+            "{refused:#}"
+        );
+        // Any other refusal of its own is passed on.
+        let reply = call(&socket, &Request::List).unwrap();
+        assert!(
+            matches!(&reply, Reply::Refused { error } if error == "no secret named A"),
+            "{reply:?}"
+        );
+        older.join().unwrap();
     }
 
     #[test]

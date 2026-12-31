@@ -294,7 +294,7 @@ sys.exit(3 if s.recv(64).startswith(b"HTTP/1.1 403") else 1)
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn only_the_hosts_listed_get_through() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !crate::landlock() || !link_test_kit::gate::bubblewrap() {
         return;
     }
     let root = TempDir::new("proxy-hosts");
@@ -323,7 +323,12 @@ echo "unlisted: $(ask example.com)""#;
         .output()
         .unwrap();
     let text = String::from_utf8_lossy(&output.stdout);
-    assert!(text.contains("unlisted: HTTP/1.1 403"), "{text}");
+    assert!(
+        text.contains("unlisted: HTTP/1.1 403"),
+        "status: {}\nstdout: {text}\nstderr: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
     // Listed: dialed (200, or 502 without internet), never refused.
     let listed = text
         .lines()
@@ -332,6 +337,62 @@ echo "unlisted: $(ask example.com)""#;
     assert!(
         listed.starts_with("listed: HTTP/1.1") && !listed.contains("403"),
         "{text}"
+    );
+}
+
+/// Java reads no `HTTPS_PROXY`: a Java program in a proxied sandbox is
+/// pointed at its proxy all the same, so Gradle and Maven fetch through
+/// it. Its request for an unlisted host is refused by the proxy, by name,
+/// where a program the sandbox didn't point there fails to resolve it.
+#[test]
+fn a_java_program_goes_through_the_proxy() {
+    if !link_test_kit::gate::bubblewrap()
+        || !super::landlock()
+        || !link_test_kit::gate::program("javac", &["-version"])
+    {
+        return;
+    }
+    let root = TempDir::new("proxy-java");
+    let home = root.join("home");
+    std::fs::create_dir_all(home.join("fetch")).unwrap();
+    std::fs::write(
+        home.join("fetch/Fetch.java"),
+        r#"public class Fetch {
+    public static void main(String[] args) throws Exception {
+        try {
+            new java.net.URI(args[0]).toURL().openStream().close();
+            System.out.println("fetched");
+        } catch (java.io.IOException e) {
+            System.out.println(e);
+        }
+    }
+}
+"#,
+    )
+    .unwrap();
+    let output = link_test_kit::env::command(env!("CARGO_BIN_EXE_lnk-sandbox"), &home)
+        .args([
+            "run",
+            "--commands.toolchains",
+            "jvm",
+            "--files.read",
+            "~/fetch",
+            "--internet.hosts",
+            "*.example.org",
+        ])
+        .args(["--", "java"])
+        .arg(home.join("fetch/Fetch.java"))
+        .arg("https://example.com/")
+        .output()
+        .unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(
+        said.contains("Unable to tunnel through proxy") && said.contains("403"),
+        "{said}"
     );
 }
 
@@ -438,7 +499,7 @@ fn the_proxy_refuses_a_clouds_whole_network() {
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn a_model_is_reached_for_inference_only() {
-    if !link_test_kit::gate::bubblewrap() {
+    if !link_test_kit::gate::sandbox_with_landlock() {
         return;
     }
     // The model module's bridge serves this route, from this
@@ -457,7 +518,7 @@ fn a_model_is_reached_for_inference_only() {
             let line = text.lines().next().unwrap_or_default().to_string();
             log.lock().unwrap().push(line.clone());
             let body = if line.starts_with("GET /v1/models ") {
-                r#"{"data":[{"id":"qa-model","path":"/home/private/model.gguf"}]}"#.to_string()
+                r#"{"data":[{"id":"test-model","path":"/home/private/model.gguf"}]}"#.to_string()
             } else {
                 format!("saw {line}")
             };
@@ -577,9 +638,11 @@ echo done"#
     let hosted = link_model_contract::route::Hosted {
         provider: "anthropic".into(),
         key: link_model_contract::route::HostedKey::Model,
+        made_for: link_sandbox_route::MadeFor::new(&made, &key),
         placeholder: made.duplicate(),
         server_tools: false,
         at: None,
+        models: None,
     };
     let (routes, caller) = crate::routes_here(&home, &[], Some((hosted, key.expose())));
     let request = serde_json::json!({
@@ -701,10 +764,10 @@ echo done"#
     );
     let sealed = link_secret_contract::route::Named {
         name: "telegram".into(),
-        assertion: None,
         kept: link_secret_contract::route::Kept::Own(
             link_secret_contract::Use::own("connection:telegram:bot_token").unwrap(),
         ),
+        made_for: Some(link_sandbox_route::MadeFor::new(&made, &token)),
         placeholder: made.duplicate(),
         rule: serde_json::from_value(serde_json::json!({
             "host": "api.telegram.org",
@@ -804,3 +867,47 @@ echo done"#
 
 /// The secret of the proxy's URLs in these tests.
 const SECRET: &str = "0123456789abcdef0123456789abcdef";
+
+/// A network that translates IPv6 to IPv4 under a prefix of its own
+/// (NAT64) reaches this machine, a private network and a metadata service
+/// by addresses that look like the internet's. The proxy learns the prefix
+/// before it judges one, written as an address or given by a name.
+#[test]
+fn addresses_under_the_networks_own_nat64_prefix_are_judged_as_ipv4() {
+    let held = link_test_kit::Held::loopback();
+    let port = held.port();
+    // The metadata service last, as asking for it pauses the wire.
+    let script = format!(
+        r#"import socket, time
+def ask(host):
+    for _ in range(50):
+        try:
+            s = socket.create_connection(("127.0.0.1", {port}), timeout=20); break
+        except OSError:
+            time.sleep(0.1)
+    s.sendall(("CONNECT %s:443 HTTP/1.1\r\n\r\n" % host).encode())
+    print(host, s.recv(12).decode().split(" ")[1], flush=True)
+for host in ["[2a00:64::7f00:1]", "[2a00:64::a00:5]", "inside.example.com", "[2a00:64::a9fe:a9fe]"]:
+    ask(host)
+"#
+    );
+    let home = TempDir::new("proxy-nat64");
+    let mut proxy = link_test_kit::env::command(env!("CARGO_BIN_EXE_lnk-sandbox"), &home);
+    proxy
+        .args(["proxy", "--name", "run-1", "--listen", &port.to_string()])
+        .args(["--upstream", "direct", "--", "python3", "-c", &script])
+        .env("LNK_EXE", "/nonexistent/lnk")
+        .env(
+            "LNK_TEST_RESOLVE",
+            "ipv4only.arpa=2a00:64::c000:aa,inside.example.com=2a00:64::a00:5",
+        );
+    held.hand_to(&mut proxy, link_sandbox_client::HELD_LISTENER_ENV);
+    let output = proxy.output().unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&output.stdout),
+        "[2a00:64::7f00:1] 403\n[2a00:64::a00:5] 403\ninside.example.com 403\n\
+         [2a00:64::a9fe:a9fe] 403\n",
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}

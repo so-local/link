@@ -34,10 +34,14 @@ impl Api {
     pub fn name<'a>(&'a self, requested: Option<&'a str>) -> anyhow::Result<&'a str> {
         let name = requested.unwrap_or(&self.name);
         anyhow::ensure!(crate::show::plain_name(name), "invalid model name");
+        let provider = match &self.backend {
+            Backend::Hosted { hosted } => hosted.provider.as_str(),
+            Backend::Local { .. } => "local",
+        };
         anyhow::ensure!(
             self.allow
                 .as_ref()
-                .is_none_or(|allow| allow.iter().any(|n| n == name)),
+                .is_none_or(|allow| super::models::lists(allow, provider, name)),
             "model is outside the grant"
         );
         Ok(name)

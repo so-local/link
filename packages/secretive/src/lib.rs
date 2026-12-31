@@ -39,6 +39,7 @@ use zeroize::Zeroize;
 pub mod hmac;
 pub mod inbound;
 pub mod opaque;
+pub mod openssh;
 pub mod process;
 mod sealed;
 pub mod signing;

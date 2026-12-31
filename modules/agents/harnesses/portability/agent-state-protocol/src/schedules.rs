@@ -54,6 +54,19 @@ pub struct NotCarried {
     pub reason: String,
 }
 
+/// The most a schedule's revision can be: one for each time it changed, so
+/// never reached, and one more still fits every reader.
+pub const REVISION_MOST: u64 = u32::MAX as u64;
+
+/// `revision` checked, as every importing boundary does.
+pub fn check_revision(revision: u64) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        (1..=REVISION_MOST).contains(&revision),
+        "a schedule revision is from 1 to {REVISION_MOST}"
+    );
+    Ok(())
+}
+
 impl Schedule {
     /// Structural validation at every importing boundary. Timing calculation
     /// and platform zone availability remain the scheduler's responsibility.
@@ -70,7 +83,7 @@ impl Schedule {
             !self.id.0.contains(char::is_control) && !self.name.contains(char::is_control),
             "schedule identity and name contain control characters"
         );
-        anyhow::ensure!(self.revision > 0, "a schedule revision starts at one");
+        check_revision(self.revision)?;
         if let Some(origin) = &self.origin {
             anyhow::ensure!(
                 !origin.adapter.is_empty() && !origin.job.is_empty(),

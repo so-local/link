@@ -2,8 +2,7 @@
 
 > Google Cloud, Your Agent's Next Address
 
-`lnk-gcp` is the Google Cloud adapter: accounts, buckets, boxes and
-images on Google Cloud, through gcloud. `lnk cloud`, `lnk box` and `lnk
+**Run your boxes and keep your storage in your own Google Cloud account.** The Google Cloud adapter, `lnk-gcp`, works with accounts, buckets, boxes and images, through gcloud. `lnk cloud`, `lnk box` and `lnk
 storage` run it by [the cloud contract](../../../../../../modules/cloud/cloud/contract/docs/services/cloud/more/adapters.md);
 nobody types it. Connect the Google Cloud account you want Link to use.
 
@@ -32,6 +31,13 @@ default credentials (`gcloud auth application-default login`, once).
 The file is kept in Link's settings (`gcp/credentials/<name>.json`,
 only yours), so every part of Link using the account is the same
 identity.
+
+### Connecting With Another Key
+
+A new key is kept beside the one the name had, and the old one is removed
+only once Google Cloud accepts the project with the new key and the account
+is saved. A `connect` that fails changes nothing. Without `gcloud`, the key
+can't be tried, and `connect` says it wasn't checked.
 
 ### Signing In With Your Login
 
@@ -92,7 +98,7 @@ receive the same SDK override at each call. See
 
 ### Its flags
 
-[`lnk cloud connect gcp`](../../../../../../modules/cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account) passes its flags on: one type, read from flags
+[`lnk cloud connect gcp`](../../../../../../modules/cloud/cloud/docs/services/cloud/README.md#connect-a-cloud-account) passes its flags on: one type, read from flags
 or a specification file alike.
 
 ### Its CLI
@@ -108,7 +114,7 @@ before it's unpacked.
 
 `connect` asks first in a terminal, and with no terminal it installs
 gcloud and says so. Every command [`lnk box`](../../../../../../modules/compute/box/docs/services/boxes/README.md#boxes) and [`lnk storage`](../../../../../../modules/storage/storage/docs/services/storage/README.md#storage) run that
-calls gcloud installs it first, so [`lnk box create gcp`](../../../../../../modules/compute/box/docs/services/boxes/guide.md#create-a-box) works on a
+calls gcloud installs it first, so [`lnk box create gcp`](../../../../../../modules/compute/box/docs/services/boxes/README.md#create-a-box) works on a
 machine that never had gcloud. One install runs at a time,
 and a second command waits for it, then uses it.
 
@@ -154,6 +160,19 @@ them, with nothing refusing the network's other ports. With no box
 carrying the tag, the rules match nothing. An owner who wants them gone
 deletes them with `gcloud compute firewall-rules delete lnk-box-ssh
 lnk-box-deny`, and the next box made there outside a job makes them again.
+
+### A Changed Firewall Rule
+
+A launch checks each rule before it makes a box. One that is disabled, on
+another network, or lets in more is refused by name, since the box behind
+it would be open. `lnk-box-ssh` may let SSH in from fewer addresses.
+
+#### To open a port
+
+Give the port a rule of its own for the tag `lnk-box`, with a priority
+below 65000, and leave Link's two as they are: every box in the project
+is then open on it. If you opened it in Link's own rule, make yours before
+deleting that one, so what it serves stays up.
 
 ### A box that ends itself
 
@@ -237,3 +256,11 @@ is refused and never cached as a complete quote.
 Completed catalogues are kept in the cloud contract's shared price cache.
 A machine type whose family's rates aren't there, or with GPUs, gives none, never
 a guess.
+
+### When the Catalogue Fails
+
+A catalogue that can't be read leaves every size without a price. The
+sizes still answer, and the adapter says beside them what failed, such
+as a sign-in with no access token or a project without the billing
+catalogue. `lnk` shows that warning with the sizes, so a missing price
+always comes with its reason.

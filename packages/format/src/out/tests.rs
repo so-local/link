@@ -84,6 +84,22 @@ fn json_is_one_document_of_every_block() {
     assert_eq!(blocks[4]["next"][0]["command"][2], "show");
 }
 
+/// A specification is the whole answer: its text for a person or a file,
+/// and with `--json` its own JSON, not a block holding it.
+#[test]
+fn a_document_is_printed_as_it_is_or_as_its_json() {
+    let shown = |text: &'static str| {
+        move |out: &mut Out| -> Result<Done, Report> {
+            out.document(text)?;
+            Ok(Done::shown())
+        }
+    };
+    let (_, c) = run(false, shown("schema = 1\n"));
+    assert_eq!(c.stdout(), "schema = 1\n");
+    let (exit, c) = run(true, shown(r#"{"schema":1}"#));
+    assert_eq!((exit, c.stdout().trim()), (0, r#"{"schema":1}"#));
+}
+
 #[test]
 fn a_report_ends_it_with_its_code() {
     let (exit, c) = run(false, |_| {
@@ -209,12 +225,12 @@ fn a_warning_shows_at_once_and_the_command_goes_on() {
 #[test]
 fn a_reply_is_what_json_prints() {
     let (exit, c) = run(true, |out| {
-        out.reply(&serde_json::json!([{ "name": "qa-1" }]));
+        out.reply(&serde_json::json!([{ "name": "test-1" }]));
         out.block(Report::warning(sentence!("Couldn't ask one cloud.")));
         Ok(Done::shown())
     });
     assert_eq!(exit, 0);
-    assert_eq!(c.stdout(), "[{\"name\":\"qa-1\"}]\n");
+    assert_eq!(c.stdout(), "[{\"name\":\"test-1\"}]\n");
     assert_eq!(c.stderr(), "! Couldn't ask one cloud.\n");
     let (exit, c) = run(true, |out| {
         out.reply(&serde_json::json!([]));
@@ -526,4 +542,44 @@ fn blocks_shown_at_once_sit_one_blank_line_apart() {
     out.now(Section::new(phrase!("What Goes")).with(Note(sentence!("Only the programs go."))));
     let shown = captured.stderr();
     assert!(!shown.contains("\n\n\n"), "{shown:?}");
+}
+
+/// Every line of JSON is escaped as a reply is: a block's document, a
+/// live line and an agent's log record.
+#[test]
+fn all_json_escapes_what_could_hide_text() {
+    let hostile = "ok\u{202E}gpj\u{9b}2J\u{7f}\u{200B}";
+    let blocks = run(true, |out| {
+        out.block(Fields::new().row("Where", crate::Path::new(format!("/{hostile}"))));
+        Ok(Done::shown())
+    });
+    let live = run(true, |out| {
+        out.live().line(None, Value::Text(hostile.into()));
+        Ok(Done::shown())
+    });
+    let log = run(true, |out| {
+        let ids = crate::log::Ids::agent(hostile);
+        let shown = crate::log::Shown {
+            entry: crate::log::Entry::Line(crate::log::Line::now(
+                crate::log::Level::Info,
+                hostile,
+                ids,
+            )),
+            times: 2,
+        };
+        out.live().log(&shown, None);
+        Ok(Done::shown())
+    });
+    for (_, c) in [blocks, live, log] {
+        let text = c.stdout();
+        assert!(text.contains("gpj\\u009b2J\\u007f\\u200b"), "{text:?}");
+        assert!(
+            !text.contains(|c: char| c != '\n' && c.is_control() || crate::invisible(c)),
+            "{text:?}"
+        );
+        for line in text.lines() {
+            let back: serde_json::Value = serde_json::from_str(line).unwrap();
+            assert!(back.to_string().contains(hostile), "{back}");
+        }
+    }
 }

@@ -14,8 +14,10 @@ owner = "modules/agents/harnesses/portability/conformance"
 
 [dependencies]
 link-test-kit.workspace = true
+link-model-stand-in.workspace = true
 link-agent-contract = { workspace = true, features = ["test-support"] }
 link-sandbox-binding.workspace = true
+link-sandbox-contract.workspace = true
 anyhow.workspace = true
 axum.workspace = true
 bytes.workspace = true

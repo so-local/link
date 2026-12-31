@@ -60,6 +60,16 @@ impl Place {
         self.cloud == other.cloud && self.name == other.name
     }
 
+    /// Whether `other` is the same place, as near as is known: a box by its
+    /// installation ID where both have one, whatever each is called, and
+    /// anything else by its name.
+    pub fn is_same(&self, other: &Place) -> bool {
+        match (&self.id, &other.id) {
+            (Some(one), Some(two)) => self.cloud == other.cloud && one == two,
+            _ => self.is(other),
+        }
+    }
+
     /// An error unless its name is a box's or an account's, its ID a
     /// machine's and its owner an owner.
     pub fn check(&self) -> anyhow::Result<()> {

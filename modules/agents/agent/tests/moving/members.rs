@@ -102,17 +102,15 @@ fn a_member_coming_where_its_team_is_kept_stays_on_it() {
 const DESIGN: &str = "d3e4s5g6n7a8";
 
 /// Team design, which the cloud account `host` keeps, with main its own
-/// member: its relay and its folder service as `host` lists them, its
-/// file there, and a copy of it here, as a member's machine keeps one.
-fn hosted_design(world: &World, relay: bool, files: bool) {
-    let at = |on: bool, url: &str| on.then(|| url.to_string());
+/// member: its folder service as `host` lists it, its file there, and a
+/// copy of it here, as a member's machine keeps one.
+fn hosted_design(world: &World, files: bool) {
     let listed = serde_json::json!([{
         "id": DESIGN,
         "name": "design",
         "members": [ID],
         "owner": "acct-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        "relay": at(relay, "https://dispatch.example"),
-        "files": at(files, "https://services.example/move"),
+        "files": files.then_some("https://services.example/move"),
     }]);
     write(&world.root.join("host/teams.json"), &listed.to_string());
     let file =
@@ -126,26 +124,23 @@ fn hosted_design(world: &World, relay: bool, files: bool) {
     );
 }
 
-/// A member of a team a cloud keeps goes alone from here to a box only
-/// where that cloud says its ways reach: its relay for the conversation,
-/// its folder service for the grant its sandbox file here says. Refused,
-/// nothing moved and the refusal names the whole team's move; the copy
-/// of the team's file here is never taken for a team kept here.
+/// A member of a team a cloud keeps goes alone to a box as a member of a
+/// team kept here does: refused, whatever ways the cloud lists, since
+/// the team's conversation stays where the team is kept. Nothing moved,
+/// and the refusal names the whole team's move; the copy of the team's
+/// file here is never taken for a team kept here.
 #[test]
-fn a_member_of_a_hosted_team_goes_alone_only_where_its_ways_reach() {
+fn a_member_of_a_hosted_team_never_goes_alone_to_a_machine() {
     let world = World::new("member-hosted");
     an_agent_here(&world);
     let sandbox = world.here.join("Link/Safe/Agents/main/sandbox.toml");
-    for (relay, files, grant, lost) in [
-        (false, true, "schema = 1\n", "conversation"),
-        (
-            true,
-            false,
-            "schema = 1\n[teams.design]\nwrite = [\"drafts\"]\n",
-            "shared folder",
-        ),
+    let drafts = "schema = 1\n[teams.design]\nwrite = [\"drafts\"]\n";
+    for (files, grant, lost) in [
+        (true, "schema = 1\n", "conversation"),
+        (false, drafts, "shared folder"),
+        (true, drafts, "conversation"),
     ] {
-        hosted_design(&world, relay, files);
+        hosted_design(&world, files);
         write(&sandbox, grant);
         let refused = world.lnk_agent(&["move", "--agent", "main", "--no-start", "--on", "b1"]);
         assert!(!refused.status.success(), "{}", text(&refused));
@@ -157,84 +152,4 @@ fn a_member_of_a_hosted_team_goes_alone_only_where_its_ways_reach() {
         );
         assert!(!world.there.join("Link/Agents/main").exists());
     }
-    // Its relay and folder service reach a box: it goes, with the team's
-    // file as the cloud has it and where it's kept, which the box has no
-    // account to ask.
-    hosted_design(&world, true, true);
-    ok(&world.lnk_agent(&["move", "--agent", "main", "--no-start", "--on", "b1"]));
-    assert!(
-        world
-            .there
-            .join("Link/Safe/Agents/main/agent.toml")
-            .exists()
-    );
-    let file = std::fs::read_to_string(
-        link_files::layout::Home::TeamSpecs
-            .at(&world.there.join("Link"))
-            .join("design.toml"),
-    )
-    .unwrap();
-    assert_eq!(
-        file,
-        std::fs::read_to_string(world.root.join(format!("host/teams/{DESIGN}.toml"))).unwrap()
-    );
-    let known: link_agent::hosted_teams::Known = link_files::saved::parse(
-        &std::fs::read_to_string(
-            link_files::layout::Hidden::AgentPlaces
-                .at(&world.there.join(".lnk"))
-                .join("cloud-teams.toml"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let kept = &known.teams[DESIGN];
-    assert_eq!(kept.files.as_deref(), Some("https://services.example/move"));
-    // Its runner there reaches its teammates through the team's relay.
-    let team = link_agent_spec::parse_team(&file).unwrap();
-    let relayed = link_scheduler_tool_contract::RelayedTeam {
-        id: kept.id.clone(),
-        owner: kept.owner.clone().unwrap(),
-        relay: kept.relay.clone().unwrap(),
-    };
-    assert_eq!(
-        link_scheduler_tool_contract::relay(ID, &[team], &[relayed]).argv(),
-        [
-            "--team-owner",
-            "design=acct-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-            "--team-relay",
-            "https://dispatch.example"
-        ]
-    );
-    // Its folder's grant there is derived again from that file, as the
-    // machine running the move vouched for it.
-    let sandbox =
-        std::fs::read_to_string(world.there.join("Link/Safe/Agents/main/sandbox.toml")).unwrap();
-    assert!(sandbox.contains("[teams.design]"), "{sandbox}");
-}
-
-/// A team a move brought word of here, the agent on it: when the cloud
-/// that may keep it doesn't answer, the agent's move alone is refused,
-/// never let through unasked.
-#[test]
-fn a_member_of_a_team_whose_cloud_doesnt_answer_stays() {
-    let world = World::new("member-unanswered");
-    an_agent_here(&world);
-    hosted_design(&world, true, true);
-    write(&world.root.join("host/fail-agent-team"), "down\n");
-    write(
-        &link_files::layout::Hidden::AgentPlaces
-            .at(&world.here.join(".lnk"))
-            .join("cloud-teams.toml"),
-        &format!(
-            "schema = 1\n[teams.{DESIGN}]\nid = \"{DESIGN}\"\nname = \"design\"\nmembers = [\"{ID}\"]\n"
-        ),
-    );
-    let refused = world.lnk_agent(&["move", "--agent", "main", "--no-start", "--on", "b1"]);
-    assert!(!refused.status.success(), "{}", text(&refused));
-    let said = text(&refused);
-    assert!(
-        said.contains("team design") && said.contains("host didn't answer"),
-        "{said}"
-    );
-    assert!(!world.there.join("Link/Agents/main").exists());
 }

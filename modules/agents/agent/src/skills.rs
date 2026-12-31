@@ -20,7 +20,7 @@ use anyhow::{anyhow, bail, ensure};
 use link_harness_contract::harness::layout;
 use link_harness_wire::skill::{self, Skill};
 
-use link_files::nofollow::{Copying, Dir, Limit, Links};
+use link_files::nofollow::{Copying, Dir, Kind, Limit, Links};
 
 /// The most files a skill may hold.
 pub const FILES_MAX: usize = 1000;
@@ -45,6 +45,9 @@ pub struct Added {
     pub at: PathBuf,
     pub replaced: bool,
     pub left_out: Vec<String>,
+    /// What was given, by path in the agent's folder: what's there now may
+    /// be another's already, since the harness writes there.
+    pub given: crate::bridge::own_files::Files,
 }
 
 /// Where a skill comes from: a folder here, or a folder in a git
@@ -132,55 +135,164 @@ struct Scratch(PathBuf);
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        link_format::aside_unless_missing(&self.0, std::fs::remove_dir_all(&self.0));
+    }
+}
+
+/// The folder something is put together in (a skill, a workspace's file),
+/// or an old one put aside, in `.0`, removed when dropped.
+pub(crate) struct Beside<'a>(&'a Dir, pub(crate) OsString);
+
+impl<'a> Beside<'a> {
+    /// `name` in `dir`, with nothing there.
+    pub(crate) fn cleared(dir: &'a Dir, name: String) -> Self {
+        let beside = Self(dir, name.into());
+        beside.clear();
+        beside
+    }
+
+    fn clear(&self) {
+        link_format::aside_unless_missing(Path::new(&self.1), self.0.remove_all(&self.1));
+    }
+}
+
+impl Drop for Beside<'_> {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+/// Folder `skills`, an agent's `skills/`, open: none where it has none,
+/// and refused where it's a link.
+fn opened(skills: &Path) -> anyhow::Result<Option<Dir>> {
+    match Dir::open_unlinked(skills) {
+        Ok(dir) => Ok(Some(dir)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(err) => Err(err).within(format!(
+            "opening {} (a link? not following it)",
+            skills.display()
+        )),
     }
 }
 
 /// The skills in `own`'s `skills/` (the agent's own folder), by name: each folder whose
 /// `SKILL.md` says one, links passed over.
 pub fn list(own: &Path) -> anyhow::Result<Vec<Skill>> {
-    let skills = own.join(layout::SKILLS);
-    let Ok(entries) = std::fs::read_dir(&skills) else {
+    let Some(skills) = opened(&own.join(layout::SKILLS))? else {
         return Ok(Vec::new());
     };
-    let mut found = Vec::new();
-    for entry in entries.flatten() {
-        if !entry.file_type().is_ok_and(|t| t.is_dir()) {
-            continue;
-        }
-        let file = entry.path().join(skill::FILE);
-        let Ok(meta) = std::fs::symlink_metadata(&file) else {
-            continue;
-        };
-        if !meta.is_file() || meta.len() > SKILL_FILE_MAX {
-            continue;
-        }
-        if let Ok(skill) = std::fs::read_to_string(&file)
-            .map_err(anyhow::Error::from)
-            .and_then(|text| skill::parse(&text))
-        {
-            found.push(skill);
-        }
-    }
+    let mut found: Vec<Skill> = found(&skills)?
+        .into_iter()
+        .map(|(_, skill)| skill)
+        .collect();
     found.sort_by(|a, b| a.name.cmp(&b.name));
     Ok(found)
 }
 
+/// Each skill in the open folder `skills`, with its folder's name, which
+/// a person may have made another than its own.
+fn found(skills: &Dir) -> anyhow::Result<Vec<(OsString, Skill)>> {
+    let mut found = Vec::new();
+    for name in skills.names()? {
+        let Ok(folder) = skills.folder(&name) else {
+            continue;
+        };
+        let Ok(bytes) = folder.read(OsStr::new(skill::FILE), SKILL_FILE_MAX) else {
+            continue;
+        };
+        if let Ok(skill) = String::from_utf8(bytes)
+            .map_err(anyhow::Error::from)
+            .and_then(|text| skill::parse(&text))
+        {
+            found.push((name, skill));
+        }
+    }
+    Ok(found)
+}
+
+/// The folder in `skills` of the skill named `name`: the one called that,
+/// unless its `SKILL.md` says another name and some other's says this one.
+fn folder_of(skills: &Dir, name: &str) -> anyhow::Result<OsString> {
+    let mut named: Vec<OsString> = found(skills)?
+        .into_iter()
+        .filter(|(_, skill)| skill.name == name)
+        .map(|(folder, _)| folder)
+        .collect();
+    named.sort_by_key(|folder| (folder != name, folder.clone()));
+    Ok(named.into_iter().next().unwrap_or_else(|| name.into()))
+}
+
 /// Removes skill `name` from `own`'s `skills/`: where it was. Its name
-/// as the standard takes it, and a folder, never a link.
+/// as the standard takes it, and a folder, never a link, nor one that
+/// holds another skill by its `SKILL.md`.
 pub fn remove(own: &Path, name: &str) -> anyhow::Result<PathBuf> {
     skill::check_name(name)?;
-    let at = own.join(layout::SKILLS).join(name);
-    let meta = std::fs::symlink_metadata(&at).map_err(|_| {
-        link_format::refused(anyhow!("no skill {name}: lnk agent skill list lists them"))
-    })?;
+    let skills = own.join(layout::SKILLS);
+    let dir = opened(&skills)?.ok_or_else(|| none_named(name))?;
+    let folder = folder_of(&dir, name)?;
+    if let Some((_, other)) = found(&dir)?
+        .into_iter()
+        .find(|(at, skill)| *at == folder && skill.name != name)
+    {
+        return Err(link_format::refused(anyhow!(
+            "no skill {name}: {} holds skill {}, which lnk agent skill remove {} removes",
+            skills.join(&folder).display(),
+            other.name,
+            other.name
+        )));
+    }
+    remove_in(&dir, name, &folder, &skills)?;
+    Ok(skills.join(folder))
+}
+
+fn none_named(name: &str) -> anyhow::Error {
+    link_format::refused(anyhow!("no skill {name}: lnk agent skill list lists them"))
+}
+
+/// [`remove`], its folder `folder` in the open folder `skills`, at `at`.
+fn remove_in(skills: &Dir, name: &str, folder: &OsStr, at: &Path) -> anyhow::Result<()> {
+    let at = at.join(folder);
+    let kind = match skills.kind(folder) {
+        Ok(kind) => kind,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Err(none_named(name)),
+        Err(err) => return Err(err).within(format!("reading {}", at.display())),
+    };
     ensure!(
-        meta.is_dir(),
+        kind == Kind::Folder,
         "{} isn't a skill's folder: not removing it",
         at.display()
     );
-    std::fs::remove_dir_all(&at).within(format!("removing {}", at.display()))?;
-    Ok(at)
+    skills
+        .remove_all(folder)
+        .within(format!("removing {}", at.display()))
+}
+
+/// Makes the open folder `into`, at `at`, hold skills `names` of `own`'s
+/// `skills/`, each replaced whole, and no other. What else is there goes
+/// by its name in the folder, whatever its `SKILL.md` says: the harness
+/// writes both.
+pub(crate) fn copy_all(own: &Path, names: &[String], into: &Dir, at: &Path) -> anyhow::Result<()> {
+    for there in into.names().within(format!("reading {}", at.display()))? {
+        if !names.iter().any(|name| there == name.as_str()) {
+            into.remove_all(&there)
+                .within(format!("removing {}", at.join(&there).display()))?;
+        }
+    }
+    let skills = own.join(layout::SKILLS);
+    let from = opened(&skills)?;
+    for name in names {
+        let shown = skills.join(name).display().to_string();
+        from.as_ref()
+            .within("the agent has no skills")
+            .and_then(|from| {
+                let from = from
+                    .folder(&folder_of(from, name)?)
+                    .within(format!("opening {shown}"))?;
+                put(&from, &shown, into, at, true)
+            })
+            .within(format!("copying skill {name} for the harness"))?;
+    }
+    Ok(())
 }
 
 /// Copies the skill at `source` into `own`'s `skills/`, as
@@ -195,22 +307,16 @@ pub fn remove(own: &Path, name: &str) -> anyhow::Result<PathBuf> {
 /// followed. The copy is put in place by a rename.
 pub fn add(own: &Path, source: &Source, replace: bool) -> anyhow::Result<Added> {
     let skills = own.join(layout::SKILLS);
-    if std::fs::symlink_metadata(&skills).is_ok_and(|m| m.file_type().is_symlink()) {
-        bail!("{} is a link: not following it", skills.display());
-    }
     std::fs::create_dir_all(&skills).within(format!("creating {}", skills.display()))?;
-    let skills_dir = Dir::open(&skills).within(format!("opening {}", skills.display()))?;
+    let skills_dir =
+        opened(&skills)?.within(format!("{} went as it was made", skills.display()))?;
     let (_clone, from) = match source {
         Source::Path(path) => {
-            let meta =
-                std::fs::symlink_metadata(path).within(format!("reading {}", path.display()))?;
-            ensure!(
-                meta.is_dir(),
-                "{} isn't a skill's folder: a folder holding {}",
+            let dir = Dir::open_unlinked(path).within(format!(
+                "{} isn't a skill's folder: a folder holding {}, not a link to one",
                 path.display(),
                 skill::FILE
-            );
-            let dir = Dir::open(path).within(format!("opening {}", path.display()))?;
+            ))?;
             (None, dir)
         }
         Source::Git {
@@ -253,44 +359,51 @@ pub fn add(own: &Path, source: &Source, replace: bool) -> anyhow::Result<Added> 
         Source::Path(path) => path.display().to_string(),
         Source::Git { url, folder, .. } => format!("{url} {folder}").trim_end().to_string(),
     };
-    let found = read_skill(&from, &shown)?;
+    put(&from, &shown, &skills_dir, &skills, replace)
+}
+
+/// Copies the skill the open folder `from` holds, `shown` naming it, into
+/// the open folder `skills`, at `at`: whole beside where it goes, then
+/// renamed there.
+fn put(from: &Dir, shown: &str, skills: &Dir, at: &Path, replace: bool) -> anyhow::Result<Added> {
+    let found = read_skill(from, shown)?;
     let name = OsStr::new(&found.name);
-    let at = skills.join(&found.name);
-    let there = skills_dir.stat(name).is_ok();
+    let at = at.join(&found.name);
+    let there = skills.stat(name).is_ok();
     ensure!(
         !there || replace,
         "your agent has a skill {} already, at {}: --replace replaces it",
         found.name,
         at.display()
     );
-    // Copied whole beside it, then put in place.
-    let stage = OsString::from(format!("{}.lnk-{}", found.name, std::process::id()));
-    let _ = std::fs::remove_dir_all(skills.join(&stage));
-    let _staged = Scratch(skills.join(&stage));
-    let into = skills_dir
-        .create_new_folder(&stage, 0o755)
-        .within(format!("creating {}", skills.join(&stage).display()))?;
-    let left_out = copy_skill(&from, &into)?;
-    if there {
-        let old = OsString::from(format!("{}.old.lnk-{}", found.name, std::process::id()));
-        let _ = std::fs::remove_dir_all(skills.join(&old));
-        let _old = Scratch(skills.join(&old));
-        skills_dir
-            .rename(name, &old)
-            .within(format!("moving {}", at.display()))?;
-        skills_dir
-            .rename(&stage, name)
-            .within(format!("writing {}", at.display()))?;
-    } else {
-        skills_dir
-            .rename(&stage, name)
-            .within(format!("writing {}", at.display()))?;
-    }
+    let stage = Beside::cleared(skills, format!("{}.lnk-{}", found.name, std::process::id()));
+    let into = skills
+        .create_new_folder(&stage.1, 0o755)
+        .within(format!("creating a folder beside {}", at.display()))?;
+    let left_out = copy_skill(from, &into)?;
+    let given = crate::bridge::own_files::given(from, &found.name);
+    let _old = match there {
+        true => {
+            let old = Beside::cleared(
+                skills,
+                format!("{}.old.lnk-{}", found.name, std::process::id()),
+            );
+            skills
+                .rename(name, &old.1)
+                .within(format!("moving {}", at.display()))?;
+            Some(old)
+        }
+        false => None,
+    };
+    skills
+        .rename(&stage.1, name)
+        .within(format!("writing {}", at.display()))?;
     Ok(Added {
         skill: found,
         at,
         replaced: there,
         left_out,
+        given,
     })
 }
 
@@ -668,5 +781,73 @@ mod tests {
             .collect();
         assert_eq!(names, ["tides"]);
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A copy the harness nested deep goes all the same, whether it's
+    /// removed or replaced, and leaves nothing beside.
+    #[test]
+    fn a_copy_nested_deep_never_stops_a_start() {
+        let base = link_test_kit::TempDir::new("skills-deep-copies");
+        let (own, copies) = (base.join("own"), base.join("copies"));
+        skill_at(&own.join("skills/kept"), "kept", "Kept.");
+        for deep in ["gone", "kept"] {
+            skill_at(&copies.join(deep), deep, "Deep.");
+            std::fs::create_dir_all(copies.join(deep).join("d/".repeat(3 * DEPTH_MAX))).unwrap();
+        }
+        let into = Dir::open(&copies).unwrap();
+        copy_all(&own, &["kept".into()], &into, &copies).unwrap();
+        assert_eq!(into.names().unwrap(), ["kept"]);
+        let kept = into.folder(OsStr::new("kept")).unwrap();
+        assert_eq!(kept.names().unwrap(), [skill::FILE]);
+    }
+
+    /// A copy whose `SKILL.md` the harness gave another's name goes by its
+    /// folder's: the harness reads the skills named and no other.
+    #[test]
+    fn a_copy_that_says_anothers_name_never_stops_a_start() {
+        let base = link_test_kit::TempDir::new("skills-renamed-copies");
+        let (own, copies) = (base.join("own"), base.join("copies"));
+        skill_at(&own.join("skills/kept"), "kept", "Kept.");
+        skill_at(&copies.join("x"), "gone", "Another's name.");
+        skill_at(&copies.join("y"), "kept", "A kept one's name.");
+        let into = Dir::open(&copies).unwrap();
+        copy_all(&own, &["kept".into()], &into, &copies).unwrap();
+        assert_eq!(into.names().unwrap(), ["kept"]);
+    }
+
+    /// A skill goes by the name its `SKILL.md` says, whatever its folder is
+    /// called: it's copied for the harness by it, and removed by it.
+    #[test]
+    fn a_skill_in_a_folder_of_another_name_goes_by_its_own() {
+        let base = link_test_kit::TempDir::new("skills-other-folder");
+        let (own, copies) = (base.join("own"), base.join("copies"));
+        skill_at(&own.join("skills/notes-v2"), "notes", "Renamed by hand.");
+        std::fs::create_dir_all(&copies).unwrap();
+        let into = Dir::open(&copies).unwrap();
+        let names: Vec<String> = list(&own).unwrap().into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["notes"]);
+        for _ in 0..2 {
+            copy_all(&own, &names, &into, &copies).unwrap();
+            assert_eq!(into.names().unwrap(), ["notes"]);
+        }
+        remove(&own, "notes").unwrap();
+        assert!(!own.join("skills/notes-v2").exists());
+    }
+
+    /// A folder called by one name whose `SKILL.md` says another is that
+    /// other skill: asked to remove the first, which isn't here, nothing
+    /// goes, and the one there is named. One that says no name is removed
+    /// by its folder's.
+    #[test]
+    fn removing_a_skill_never_takes_another_in_its_folder() {
+        let base = link_test_kit::TempDir::new("skills-other-skill");
+        let own = base.join("own");
+        skill_at(&own.join("skills/notes"), "journal", "Renamed by hand.");
+        let said = remove(&own, "notes").unwrap_err().to_string();
+        assert!(own.join("skills/notes/SKILL.md").exists(), "{said}");
+        assert!(said.contains("lnk agent skill remove journal"), "{said}");
+        std::fs::write(own.join("skills/notes/SKILL.md"), "# Notes\n").unwrap();
+        remove(&own, "notes").unwrap();
+        assert!(!own.join("skills/notes").exists());
     }
 }

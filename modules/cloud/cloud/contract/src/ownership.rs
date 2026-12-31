@@ -25,7 +25,7 @@ pub struct Schema {
 }
 
 impl Schema {
-    /// A provider that journals the identity and conditional IAM grant too.
+    /// A provider that journals the identity and conditional provider grant too.
     pub fn with_job_identities() -> Self {
         Self {
             version: 1,
@@ -146,7 +146,7 @@ mod tests {
 
     fn request() -> Request {
         serde_json::from_value(serde_json::json!({
-            "account":{"name":"qa","kind":"aws","place":"region-1","env":{"SECRET":"never-journal-this"}},
+            "account":{"name":"test","kind":"aws","place":"region-1","env":{"SECRET":"never-journal-this"}},
             "place":"region-2", "spec":{"name":"owned","id":"k3v9q2x7m1ab",
                 "tags":{"lnk-owner":"owner-one","lnk-machine":"k3v9q2x7m1ab","lnk-box":"owned"},
                 "size":"small","user_data":"also-not-journaled"}

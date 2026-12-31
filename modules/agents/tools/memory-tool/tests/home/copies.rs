@@ -2,6 +2,9 @@
 
 use super::*;
 
+/// The most a copy may hold here.
+const KEPT_OFF: u64 = 2 << 30;
+
 /// The copy, written back from an index of Home made through the bridge.
 fn written_copy(dir: &Path, client: &files::Client) -> Version {
     client
@@ -101,7 +104,7 @@ fn a_copy_with_a_schema_of_its_own_is_made_again() {
         version = change_copy(&dir, &client, &version, |file| run_sql(file, sql));
         let fetched = dir.join(case).join("index.sqlite");
         assert_eq!(
-            cache::fetch(&client, &fetched).unwrap(),
+            cache::fetch(&client, &fetched, KEPT_OFF).unwrap(),
             Some(version.clone())
         );
         assert!(!fetched.exists(), "the copy with a {case} was used");
@@ -130,12 +133,62 @@ fn a_copy_not_whole_is_made_again() {
         std::fs::write(file, bytes).unwrap();
     });
     let fetched = dir.join("fetched/index.sqlite");
-    assert_eq!(cache::fetch(&client, &fetched).unwrap(), Some(version));
+    assert_eq!(
+        cache::fetch(&client, &fetched, KEPT_OFF).unwrap(),
+        Some(version)
+    );
     assert!(!fetched.exists(), "the copy not whole was used");
     let socket = cache_service(&dir, "cache");
     let (answer, mut session) = first(&socket, &hello(&client));
     assert_eq!(answer["ok"], true, "{answer}");
     assert_eq!(found(&search(&mut session, "sails")), ["memory/boat.md"]);
+}
+
+/// A copy whose parts are larger together than any written isn't
+/// unpacked, whatever its archive holds.
+#[test]
+fn a_copy_past_the_largest_kept_is_made_again() {
+    let dir = TempDir::short("home-large");
+    let (client, _) = files_bridge(&dir);
+    let version = written_copy(&dir, &client);
+    let fetched = dir.join("fetched/index.sqlite");
+    assert_eq!(
+        cache::fetch(&client, &fetched, 4096).unwrap(),
+        Some(version)
+    );
+    assert!(!fetched.exists(), "the copy was unpacked");
+}
+
+/// A copy naming a row past any an index makes isn't used: what's kept
+/// for each ID would take the memory every agent shares. Memory makes the
+/// index again from Home, and every session is answered.
+#[test]
+fn a_copy_with_an_id_past_any_is_made_again() {
+    for change in [
+        "UPDATE passages SET id = 1152921504606846976 WHERE id = (SELECT min(id) FROM passages)",
+        "UPDATE passages SET id = -7 WHERE id = (SELECT min(id) FROM passages)",
+        "UPDATE sqlite_sequence SET seq = 1152921504606846976 WHERE name = 'passages'",
+        "INSERT INTO meta VALUES ('slots', 1152921504606846976)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+    ] {
+        let dir = TempDir::short("home-far-id");
+        let (client, _) = files_bridge(&dir);
+        let version = written_copy(&dir, &client);
+        let version = change_copy(&dir, &client, &version, |file| {
+            let db = rusqlite::Connection::open(file).unwrap();
+            db.execute_batch(change).unwrap();
+        });
+        let fetched = dir.join("fetched/index.sqlite");
+        assert_eq!(
+            cache::fetch(&client, &fetched, KEPT_OFF).unwrap(),
+            Some(version)
+        );
+        assert!(!fetched.exists(), "used with: {change}");
+        let socket = cache_service(&dir, "cache");
+        let (answer, mut session) = first(&socket, &hello(&client));
+        assert_eq!(answer["ok"], true, "{answer}");
+        assert_eq!(found(&search(&mut session, "sails")), ["memory/boat.md"]);
+    }
 }
 
 /// A copy whose segment is gone (another writer removed it) or isn't
@@ -159,7 +212,7 @@ fn a_copy_missing_a_segment_is_made_again() {
         .unwrap();
     let fetched = dir.join("fetched/index.sqlite");
     assert_eq!(
-        cache::fetch(&client, &fetched).unwrap(),
+        cache::fetch(&client, &fetched, KEPT_OFF).unwrap(),
         Some(version.clone())
     );
     assert!(!fetched.exists());
@@ -176,7 +229,10 @@ fn a_copy_missing_a_segment_is_made_again() {
     .unwrap();
     assert_eq!(first(&socket, &flush).0["ok"], true);
     let again = dir.join("again/index.sqlite");
-    assert_ne!(cache::fetch(&client, &again).unwrap(), Some(version));
+    assert_ne!(
+        cache::fetch(&client, &again, KEPT_OFF).unwrap(),
+        Some(version)
+    );
     assert!(again.exists());
 }
 
@@ -214,4 +270,36 @@ fn a_cache_is_served_only_once_the_bridge_takes_its_key() {
     Keyring::at(&dir.join("keys")).unbind(AGENT, &link_secret_contract::keeper::RouteRevoker);
     let (answer, _) = first(&socket, &hello(&client));
     assert_ne!(answer["ok"], true, "{answer}");
+}
+
+/// An index with no copy yet, or one too large for one, is used again as
+/// it is when its agent is bound again: nothing of Home is read again.
+#[test]
+fn an_index_with_no_copy_is_kept() {
+    let dir = TempDir::short("home-no-copy");
+    let (client, bucket) = files_bridge(&dir);
+    for (note, says) in [
+        ("memory/boat.md", "The boat needs new sails.\n"),
+        ("memory/kite.md", "The kite needs a new tail.\n"),
+    ] {
+        client.write(note, says.as_bytes(), Expect::Absent).unwrap();
+    }
+    // The one no search finds is read only to be indexed.
+    let reads = || {
+        let read = bucket.read.lock().unwrap();
+        read.iter()
+            .filter(|name| *name == "home/memory/kite.md")
+            .count()
+    };
+    let (answer, mut session) = first(&cache_service(&dir, "cache"), &hello(&client));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(found(&search(&mut session, "sails")), ["memory/boat.md"]);
+    let before = reads();
+    assert_eq!(before, 1);
+    // The service started again, over the cache as the first left it.
+    std::fs::rename(dir.join("cache"), dir.join("again")).unwrap();
+    let (answer, mut session) = first(&cache_service(&dir, "again"), &hello(&client));
+    assert_eq!(answer["ok"], true, "{answer}");
+    assert_eq!(found(&search(&mut session, "sails")), ["memory/boat.md"]);
+    assert_eq!(reads(), before, "read again");
 }

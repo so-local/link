@@ -27,7 +27,9 @@ sessions depend on the capabilities the agent advertises.
 Link uses ACP's session lifecycle and types, through the protocol's
 Rust SDK. Link Harness serves ACP version 1 over a WebSocket, and the
 harness hub bridges ACP over stdio to Link's WebSocket clients. Link's
-connections and chat interface use this shared conversation protocol.
+connections and chat interface use this shared conversation protocol,
+and [`lnk agent acp`](../../../../../../../../agent/docs/agents/apps/README.md#give-the-app-the-command) carries it back to stdio for an app that starts an
+agent as a program.
 
 ### Capabilities and transport
 

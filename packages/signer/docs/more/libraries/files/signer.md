@@ -12,8 +12,8 @@ key, the `ssh` protocol, held as a `SigningSecret` from
 `link-secretive` and written to a file only its program reads
 (`Signer::keep`, `Signer::read`). Its **verifier** is the public half,
 which is all another machine ever holds of it. A verifier is written as
-OpenSSH writes a public key, `ssh-ed25519 AAAA…`, so a key made with
-`ssh-keygen` is one.
+OpenSSH writes a public key, `ssh-ed25519 AAAA…`, so a public key made
+with `ssh-keygen` is one.
 
 ### Real Points Only
 
@@ -42,8 +42,8 @@ exactly three fields, declared in the package's `types.toml`:
 
 - **`alg`** is `EdDSA`, the only algorithm taken.
 - **`typ`** says what the JWS is, so one kind is never taken for
-  another: `lnks` a signature, `at+jwt` a token, `lnka` a service
-  credential.
+  another: `lnks` a signature, `at+jwt` a token, `lnka` a client
+  secret.
 - **`kid`** is the fingerprint of the verifier that checks it.
 
 `jws::sign` makes one. Reading one goes in two steps. `Unverified::parse`

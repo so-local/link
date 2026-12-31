@@ -16,8 +16,80 @@ pub struct Merged {
     /// The built-in bundle's name or its spec file's, else `bundle`.
     pub name: String,
     pub fields: Bundle,
-    pub signing_secret: Option<PathBuf>,
+    /// The signer's secret, as `--signing-secret` or
+    /// `--signing-secret-variable` gives it.
+    pub given: Option<Given>,
+    /// The signer's ML-DSA-65 secret file, as `--ml-dsa-secret` gives it.
     pub ml_dsa_secret: Option<PathBuf>,
+}
+
+/// The signer's secret, as the flags give it.
+#[derive(Debug)]
+pub enum Given {
+    /// A file (`--signing-secret`).
+    File(PathBuf),
+    /// A variable's OpenSSH key (`--signing-secret-variable`), read as
+    /// the command starts and written to a file only while it signs.
+    Variable {
+        name: String,
+        key: link_secretive::openssh::Key,
+    },
+}
+
+impl Given {
+    /// The variable `name`'s OpenSSH key, refused naming the variable
+    /// alone when it's unset or isn't one.
+    pub fn variable(name: &str) -> anyhow::Result<Given> {
+        Self::held(name, link_secretive::Secret::from_env(name))
+    }
+
+    /// [`Given::variable`], with what the variable held.
+    fn held(name: &str, held: Option<link_secretive::Secret>) -> anyhow::Result<Given> {
+        let held = held.with_context(|| {
+            format!("{name} isn't set, or is empty: it holds the signer's secret")
+        })?;
+        let key =
+            link_secretive::openssh::Key::read(&held).with_context(|| format!("reading {name}"))?;
+        Ok(Given::Variable {
+            name: name.to_string(),
+            key,
+        })
+    }
+
+    /// The variable's key, for a signer made from it.
+    pub fn key(&self) -> Option<&link_secretive::openssh::Key> {
+        match self {
+            Given::File(_) => None,
+            Given::Variable { key, .. } => Some(key),
+        }
+    }
+
+    /// The secret's file while what's returned lives: a variable's key
+    /// written in OpenSSH's form, removed once it's dropped.
+    pub fn file(&self) -> anyhow::Result<SecretFile> {
+        Ok(match self {
+            Given::File(path) => SecretFile::Given(path.clone()),
+            Given::Variable { name, key } => SecretFile::Written(
+                key.write()
+                    .with_context(|| format!("writing {name}'s signer to a file"))?,
+            ),
+        })
+    }
+}
+
+/// A signer's secret as a file `ssh-keygen` reads.
+pub enum SecretFile {
+    Given(PathBuf),
+    Written(link_secretive::openssh::Written),
+}
+
+impl SecretFile {
+    pub fn path(&self) -> &Path {
+        match self {
+            SecretFile::Given(path) => path,
+            SecretFile::Written(written) => written.path(),
+        }
+    }
 }
 
 /// `create`'s spec, a built-in bundle by name or its file, with `flags`
@@ -29,9 +101,14 @@ pub fn merged(create: BundleCreateArgs, flags: &FieldFlags, here: &Path) -> anyh
         name,
         spec,
         signing_secret,
+        signing_secret_variable,
         ml_dsa_secret,
     } = create;
-    let signing_secret = signing_secret.map(|path| absolute(&path, here));
+    let given = match (signing_secret, signing_secret_variable) {
+        (Some(path), _) => Some(Given::File(absolute(&path, here))),
+        (None, Some(name)) => Some(Given::variable(&name)?),
+        (None, None) => None,
+    };
     let ml_dsa_secret = ml_dsa_secret.map(|path| absolute(&path, here));
     let (mut fields, dir) = match (&name, &spec) {
         (Some(_), Some(_)) => {
@@ -53,6 +130,16 @@ pub fn merged(create: BundleCreateArgs, flags: &FieldFlags, here: &Path) -> anyh
         None => dir,
     };
     rooted(&mut fields, &dir);
+    if let Some(source) = fields.releases.as_mut() {
+        let parsed = source
+            .parse::<link_core::release::Source>()
+            .map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            !source.contains(['\'', '\n', '\r']),
+            "a release source contains a quote or a line break"
+        );
+        *source = parsed.to_string();
+    }
     let name = name
         .or_else(|| {
             spec.as_ref()
@@ -64,7 +151,7 @@ pub fn merged(create: BundleCreateArgs, flags: &FieldFlags, here: &Path) -> anyh
     Ok(Merged {
         name,
         fields,
-        signing_secret,
+        given,
         ml_dsa_secret,
     })
 }
@@ -209,7 +296,8 @@ mod tests {
     fn every_bundle_with_agents_carries_the_readymade_ones() {
         // An `lnk` reads `--from`'s agents from the release its bundle
         // names, so a bundle holding the agent module holds them too, as
-        // Link's own release does: QA's driver boxes met one that didn't.
+        // Link's own release does: a box made from a release met one that
+        // didn't.
         let mut lacking = Vec::new();
         for (name, text) in SHIPPED {
             let spec = read(text).unwrap();
@@ -293,6 +381,26 @@ mod tests {
         }
     }
 
+    /// A bundle packs its archives with its own `lnk archive export`, so a
+    /// bundle that names its programs and packs archives holds the archive
+    /// module: without it the pack refuses and no bundle is made.
+    #[test]
+    fn a_bundle_that_packs_archives_holds_the_archive_module() {
+        for (name, text) in SHIPPED {
+            let spec = read(text).unwrap();
+            let Some(programs) = spec.program.as_deref() else {
+                continue;
+            };
+            if spec.archives.as_deref().unwrap_or_default().is_empty() {
+                continue;
+            }
+            assert!(
+                programs.iter().any(|program| program == "lnk-archive"),
+                "{name} packs archives but holds no lnk-archive: {programs:?}"
+            );
+        }
+    }
+
     #[test]
     fn a_target_link_never_releases_is_refused_from_a_file_or_a_flag() {
         let dir = link_test_kit::temp::TempDir::new("bundle-target");
@@ -338,6 +446,99 @@ mod tests {
             ..shipped_one("devbox")
         };
         let merged = merged(create, &flags(&[]), dir.path()).unwrap();
-        assert_eq!(merged.signing_secret, Some(dir.path().join("secret")));
+        assert!(
+            matches!(&merged.given, Some(Given::File(path)) if *path == dir.path().join("secret")),
+            "{:?}",
+            merged.given
+        );
+    }
+
+    /// A variable holding a signer's key on one line, as a cloud session's
+    /// does, gives a signer of your own that's never kept, made from its
+    /// public half, and the key's file in OpenSSH's form, there only while
+    /// it's held; one unset, or holding no key, is refused naming the
+    /// variable and nothing of what it held.
+    #[test]
+    fn a_signer_from_a_variable_signs_and_is_never_kept() {
+        let refused = Given::held("LNK_TEST_SIGNER", None).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("LNK_TEST_SIGNER isn't set"),
+            "{refused:#}"
+        );
+        let junk = link_secretive::Secret::new("not a key at all".to_string());
+        let refused = Given::held("LNK_TEST_SIGNER", Some(junk)).unwrap_err();
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains("reading LNK_TEST_SIGNER") && !said.contains("not a key"),
+            "{said}"
+        );
+        // The tests' own release key, on one line as a variable holds it.
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/test-kit/fixtures");
+        let file = std::fs::read_to_string(fixtures.join("test-release-key")).unwrap();
+        let public = std::fs::read_to_string(fixtures.join("test-release-key.pub")).unwrap();
+        let dir = link_test_kit::temp::TempDir::new("bundle-variable");
+        let given = Given::held(
+            "LNK_TEST_SIGNER",
+            Some(link_secretive::Secret::new(file.replace('\n', " "))),
+        )
+        .unwrap();
+        let name = "bundle-test-variable-signer";
+        let signer = crate::seal::Signer::read_given(name, dir.path(), given.key(), None).unwrap();
+        let key: Vec<&str> = public.split_whitespace().take(2).collect();
+        assert_eq!(
+            signer.lines,
+            format!(
+                "link-release namespaces=\"link-release\" {} {} {name}\n",
+                key[0], key[1]
+            )
+        );
+        assert!(signer.secret.is_none() && !signer.made);
+        assert!(!crate::seal::signer_dir(name).unwrap().exists());
+        // Its file is the key in OpenSSH's form, which ssh-keygen signs
+        // with (the secretive package's openssh tests sign with one).
+        let held = given.file().unwrap();
+        let path = held.path().to_path_buf();
+        // The committed key breaks its first line in two, so it matches no
+        // credential's shape. OpenSSH's form doesn't.
+        let opening = concat!("b3BlbnNzaC1", "\n");
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            file.replace(opening, opening.trim_end())
+        );
+        drop(held);
+        assert!(!path.exists());
+    }
+
+    /// A signer given by a variable, with its ML-DSA-65 secret given as a
+    /// file, trusts both halves given, and is still never kept.
+    #[test]
+    fn a_signer_from_a_variable_takes_its_given_ml_dsa_half() {
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../packages/test-kit/fixtures");
+        let file = std::fs::read_to_string(fixtures.join("test-release-key")).unwrap();
+        let dir = link_test_kit::temp::TempDir::new("bundle-variable-ml-dsa");
+        let ml_dsa_secret = dir.path().join("ml-dsa-secret");
+        std::fs::copy(fixtures.join("test-release-ml-dsa-secret"), &ml_dsa_secret).unwrap();
+        std::fs::set_permissions(
+            &ml_dsa_secret,
+            std::os::unix::fs::PermissionsExt::from_mode(0o600),
+        )
+        .unwrap();
+        let given = Given::held(
+            "LNK_TEST_SIGNER",
+            Some(link_secretive::Secret::new(file.replace('\n', " "))),
+        )
+        .unwrap();
+        let name = "bundle-test-variable-ml-dsa";
+        let signer =
+            crate::seal::Signer::read_given(name, dir.path(), given.key(), Some(&ml_dsa_secret))
+                .unwrap();
+        let public = std::fs::read_to_string(fixtures.join("test-release-ml-dsa")).unwrap();
+        let key = public.split_whitespace().nth(1).unwrap();
+        assert_eq!(signer.ml_dsa, format!("ml-dsa-65 {key} {name}\n"));
+        assert!(signer.own_ml_dsa().is_ok());
+        assert!(signer.secret.is_none() && !signer.made);
+        assert!(!crate::seal::signer_dir(name).unwrap().exists());
     }
 }

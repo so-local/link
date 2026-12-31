@@ -135,6 +135,25 @@ impl World {
             .unwrap()
     }
 
+    /// Connects `connection` once more, a person at a terminal saying yes.
+    fn connect_again(&self, connection: &str) {
+        let mut terminal = link_test_kit::terminal::Terminal::open().unwrap();
+        terminal.types(&["y", "y"]).unwrap();
+        let status = link_test_kit::env::command(self.bin.join("lnk-agent"), &self.home)
+            .args(["-a", "main", "connect", connection])
+            .env("LNK_SERVICES", "off")
+            .envs(link_test_kit::keychain::isolated(&self.home))
+            .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
+            .env("LNK_EXE", self.bin.join("lnk"))
+            .stdin(terminal.stdio().unwrap())
+            .stdout(terminal.stdio().unwrap())
+            .stderr(terminal.stdio().unwrap())
+            .status()
+            .unwrap();
+        let said = terminal.said(std::time::Duration::from_secs(20));
+        assert!(status.success(), "{said}");
+    }
+
     fn settings(&self) -> String {
         std::fs::read_to_string(self.home.join("Link/Safe/Agents/main/agent.toml")).unwrap()
     }
@@ -252,6 +271,26 @@ fn connecting_again_changes_nothing_unless_asked() {
     assert!(!world.home.join("asked").exists());
 }
 
+/// What waits for a bot goes on once the same bot is connected again, and
+/// is no other bot's.
+#[test]
+fn what_waits_stays_with_its_bot() {
+    let world = World::new("same-bot", SLACK);
+    assert!(world.connect("slack").status.success());
+    let folder = world.home.join(".lnk/safe/agents/main/connections/slack");
+    std::fs::create_dir_all(&folder).unwrap();
+    for file in ["waiting.json", "waiting.damaged-1.json"] {
+        std::fs::write(folder.join(file), "{}").unwrap();
+    }
+    world.connect_again("slack");
+    assert!(folder.join("waiting.json").exists());
+    let other = SLACK.replace("U0BOT", "U0OTHER");
+    link_test_kit::write_program(&world.bin.join("lnk-slack"), other).unwrap();
+    world.connect_again("slack");
+    assert!(world.settings().contains("U0OTHER"));
+    assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 0);
+}
+
 #[test]
 fn a_module_that_fails_changes_nothing() {
     let world = World::new("failed", FAILING);
@@ -339,7 +378,7 @@ fn a_stopped_agent_connected_stays_stopped() {
     assert!(output.status.success(), "{said}");
     assert!(world.settings().contains("[connections.slack"), "{said}");
     assert!(
-        said.contains("lnk agent start   start your agent"),
+        said.contains("lnk agent start --agent main   start your agent"),
         "{said}"
     );
     let calls = std::fs::read_to_string(world.bin.join("systemctl.log")).unwrap_or_default();
@@ -360,7 +399,11 @@ fn a_stopped_agent_connected_stays_stopped() {
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn a_start_again_that_fails_early_finishes_the_stop() {
     let world = World::new("fails-early", FAILING_LINKED);
-    link_test_kit::write_program(&world.bin.join("systemctl"), SYSTEMCTL).unwrap();
+    // It says whether what carries its connections was paused first.
+    let paused = "case \"$*\" in *disable*) [ -e \"$HOME/.lnk/safe/agents/main/paused\" ] && \
+                  echo paused >> \"$(dirname \"$0\")/systemctl.log\" ;; esac\n";
+    let systemctl = SYSTEMCTL.replace("exit 0\n", &format!("{paused}exit 0\n"));
+    link_test_kit::write_program(&world.bin.join("systemctl"), systemctl).unwrap();
     // The calendar's wake, as a start records it: taken away, it notes so.
     let removed = world.home.join("calendar-removed");
     link_test_kit::write_program(
@@ -411,6 +454,9 @@ fn a_start_again_that_fails_early_finishes_the_stop() {
     assert!(said.contains("isn't answering"), "{said}");
     let calls = read(&world.bin.join("systemctl.log"));
     assert!(calls.contains("disable --no-reload --now"), "{calls}");
+    // Whoever waits is told nothing is kept, and only while it stops.
+    assert!(calls.lines().any(|line| line == "paused"), "{calls}");
+    assert!(!config.join("paused").exists());
     assert!(
         calls
             .lines()
@@ -457,10 +503,20 @@ fn a_start_that_fails_after_its_stop_finishes_it() {
     )
     .unwrap();
     let output = Command::new(world.bin.join("lnk-agent"))
-        .args(["-a", "main", "start", "--no-sandbox", "--run.files"])
+        .args([
+            "-a",
+            "main",
+            "start",
+            "--model.service",
+            "anthropic",
+            "--no-sandbox",
+            "--run.files",
+        ])
         .arg(world.home.join("files"))
         .env_clear()
         .env("ANTHROPIC_API_KEY", "sk-ant-test")
+        .env("HTTPS_PROXY", crate::common::UNREACHED)
+        .env("NO_PROXY", "")
         .envs(link_test_kit::keychain::isolated(&world.home))
         .env("HOME", &world.home)
         .env(

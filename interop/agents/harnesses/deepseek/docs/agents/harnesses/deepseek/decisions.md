@@ -14,14 +14,29 @@ a restart, where its headless profile starts a process per message and
 its SDK profile can't resume. Each chat is a session, named in
 `threads.json`.
 
-## Why are DeepSeek Harness's own sandbox and approvals off?
+## Why Does Link's Sandbox Replace DeepSeek Harness's?
 
-Because Link's sandbox confines it, and nobody is there to approve. Its
-own sandbox is bubblewrap or Landlock on Linux and Seatbelt on a Mac,
-which can't nest inside Link's; where it can't start, `dsh` refuses to
-run a command at all. Its approvals would wait on a person who reads
-the chat, not a prompt. Link's sandbox gives it the same bounds: its
-home and the files folder, and the network through Link's proxy.
+Because Link guards every harness the same way, and one sandbox at a time
+is all a machine can run. Its own is bubblewrap or Landlock on Linux and
+Seatbelt on a Mac, which can't nest inside Link's, and where it can't
+start, `dsh` refuses to run a command at all. With
+[`lnk agent start --no-sandbox`](../../../../../../../../modules/agents/agent/docs/agents/README.md#start-your-agent) Link's is off, so its own comes on
+and the agent's writes stay bounded.
+
+### DeepSeek's Approvals
+
+They're off in either sandbox. An approval would wait on a person who
+reads the chat, not a prompt, and Link answers yes to what a harness asks
+it. So `dsh` refuses what would need one, and never asks.
+
+### Why Does Link Add a Plugin?
+
+`dsh` keeps a chat's sandbox in the chat's own log and takes it up again
+with the chat, over its settings. A chat begun in Link's sandbox would go
+on unconfined after a switch to its own, and one begun in its own would
+try to nest. Link's plugin, `link-guard.mjs`, gives each chat the current
+sandbox as it starts. `dsh` takes no chat before the plugin is in place,
+and stops at its start if the plugin can't load.
 
 ## Why does Link turn off what DeepSeek Harness sends DeepSeek?
 
@@ -47,9 +62,15 @@ seconds for one that is starting. `GET 127.0.0.1:18820/_link/proof` is
 where it proves to Link's connections that it holds the endpoint's key
 before they send it.
 
+### Model Window
+
+`dsh` makes room in a long conversation by the model's window, and takes a
+model it doesn't know to hold 1,000,000 tokens. The adapter tells it the
+window Link knows for the model, so room is made before a request is refused.
+
 ## Where are the proxy's addresses for `dsh`?
 
-In Link's patch over its settings, `~/.deepseek/link.patch.yml`, mode
+In Link's patch over its settings, `~/.dsh/link.patch.yml`, mode
 600: a local model's address holds the proxy's secret. Tools stay in
 `link-tools.json`, also mode 600, and are handed to each ACP session.
 `dsh` is given only the patch's path (`--patch`), so no secret is on a
@@ -66,9 +87,16 @@ The adapter reads DeepSeek's native session logs and retains their original
 records alongside readable projections. Its native runtime cannot
 reconstruct foreign sessions, and its ACP profile has no `session/load`, so
 the hub supplies archive-backed continuation and reports what remains
-archival. Writing an imported conversation into its native logs isn't
+archival.
+
+#### Imported Conversations
+
+Writing an imported conversation into its native logs isn't
 done: one log in the wrong compression makes `dsh` refuse its whole
 sessions folder.
+For the same reason `dsh` is told to keep writing a home's sessions
+plain where every log there is plain, as some setups write them: it
+compresses them unless told otherwise.
 
 ### Instructions and Skills
 
@@ -85,4 +113,4 @@ places.
 `dsh` keeps no memory of its own, so Link Memory reaches it as a tool. It
 takes MCP servers with each ACP session, from the agent's specification.
 Its ACP profile runs no scheduler, so Link Scheduler owns the agent's
-schedules.
+schedules. A move in takes `dsh web`'s tasks into it.

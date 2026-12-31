@@ -12,6 +12,7 @@ role = "package"
 owner = "modules/agents/harnesses/portability/hub"
 
 [dependencies]
+libc.workspace = true
 link-id.workspace = true
 toml.workspace = true
 agent-client-protocol.workspace = true
@@ -29,17 +30,40 @@ features = ["action-client"]
 [dependencies.link-component]
 workspace = true
 
+[dependencies.link-digest]
+workspace = true
+
 [dependencies.link-connection-contract]
+workspace = true
+
+[dependencies.link-interactions]
+workspace = true
+
+[dependencies.link-fetch]
 workspace = true
 
 [dependencies.link-harness-contract]
 workspace = true
 
+[dependencies.link-harness-wire]
+workspace = true
+
+[dependencies.link-actions]
+workspace = true
+
+[dependencies.link-api]
+workspace = true
+
+[dependencies.link-store-contract]
+workspace = true
+
 [dependencies.link-model-contract]
 workspace = true
+features = ["client"]
 
 [dev-dependencies]
 link-test-kit.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 reqwest = { workspace = true, features = ["rustls-no-provider"] }
 tokio-tungstenite.workspace = true
 

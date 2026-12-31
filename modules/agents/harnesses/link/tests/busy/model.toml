@@ -1,0 +1,12 @@
+# The model the busy tests ask: "Answer <n>" in two pieces. Offered
+# `slow__wait`, it calls it twice in one step for each message of the
+# owner's, then answers.
+otherwise = "Answer {n}"
+pieces = 2
+models = ["fake"]
+
+[[rules]]
+when = ""
+calls = [{ name = "slow__wait" }, { name = "slow__wait" }]
+say = "Answer {n}"
+no_tool = "Answer {n}"

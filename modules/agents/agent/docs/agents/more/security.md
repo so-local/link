@@ -98,7 +98,7 @@ What stays shared:
 
 Each agent needs its own bot or app:
 
-- Telegram: `lnk agent connect telegram` refuses a bot another agent
+- Telegram: [`lnk agent connect telegram`](../../../../connections/docs/agents/connections/README.md#connect-an-app) refuses a bot another agent
   here has, by the bot's id (the token's public part), one that an
   agent running on a box has, or one Telegram says another program reads.
 - Slack: `connect slack` refuses an app another agent here has, by its
@@ -117,7 +117,9 @@ machine, in one sandbox:
   (`lnk sandbox proxy --hold`), and the shared sandbox reaches each one
   at a port of its own, inside a network of its own with no other way
   out. A local model is reached through each agent's proxy, as on a Mac.
-- The shared sandbox holds every one of those agents' folders together.
+- The shared sandbox holds every one of those agents' folders together,
+  and writes a home of its own beside them. What each agent is served
+  with, which the next shared sandbox is made from, is outside it.
 - In the shared sandbox, which agent's conversations, instructions and
   settings a request touches is held by Link Harness, not by a sandbox each: a request is
   answered as the agent on whose port it came, or the one it names with
@@ -174,6 +176,14 @@ its route.
   defaults, and nothing of it is granted until you answer yes, in a
   terminal, by `lnk agent harness-permission add`, or by `--yes`. What
   the agent has of its own asks nothing.
+- **A reboot answers nothing.** The start at a boot never passes `--yes`,
+  so a need you haven't answered keeps the agent stopped until you do.
+- **A new agent starts from Link's defaults.** A `sandbox.toml` left under
+  its name with no `agent.toml` beside it is never taken, whether the agent
+  is created here or arrives in a move. The file is kept as
+  `~/.lnk/safe/agents/<name>/sandbox-before.toml`, and the command says how
+  to give the agent what it grants. An agent created with `--sandbox` has
+  those grants before its settings exist.
 - Switching an agent to a harness whose needs open more than its old
   harness's is asked the same way, each line with what it opens. A no
   keeps it on the harness it had.
@@ -189,8 +199,8 @@ its route.
   terminal, never `--yes`, and the harness is told which it may open.
 - It's told too whether it runs behind its proxy, which on Linux keeps
   its other ports off the machine's loopback, so it names such a risk
-  wherever they're there: on a Mac, and anywhere without its proxy (no
-  sandbox, or `[network] mode = "host"`).
+  wherever they're there: on a Mac, and anywhere its proxy is beside it
+  rather than behind it (no sandbox, or `[network] mode = "host"`).
 - On a move to a box, the question is asked on this computer from the
   box's answer: a need there that isn't a specification or a risk's name Link
   takes, or an agent's name that isn't one, is refused before anything
@@ -226,11 +236,12 @@ its route.
   `*`, each left out and said as the `lnk agent permission add` flags that give
   it back.
 - A stream never writes a harness's grants.
-- **Each agent's own tools are its own.** Its memory, scheduler, run
-  and file are tools Link defines for it alone (`memory-<agent id>`,
-  `scheduler-<agent id>`, `run-<agent id>`, `file-<agent id>`) and
-  hands only to its harness: no agent's grants name one, whether from
-  `allow --tools.names`, `--sandbox-file` or a move.
+- **Each agent's own tools are its own.** Link defines its memory,
+  Notepad, scheduler, run, file, code, browser, desktop, context, MCP and
+  namespaces for it alone, each named with its ID (`memory-<agent id>`),
+  and hands them only to its harness: no agent's grants name one, whether
+  from `allow --tools.names`, `--sandbox-file` or a move. They go when
+  the agent is deleted.
 - **A namespace's name is Link's.** No grant takes one (`task`, `tool`,
   `file`, `agent`): its harness is handed Link's tools under them.
 
@@ -245,8 +256,8 @@ its route.
   framework needs, as Python's `truststore` does.
 - Without `[internet]`: its proxy all the same, refusing every host,
   which serves the harness's own port, carries Link's ways in and keeps
-  a local model to inference; only `[network] mode = "host"` goes
-  without one.
+  a local model to inference; only with `[network] mode = "host"` is its
+  proxy beside it rather than behind it.
 - **`[commands]`** (Link's list): what every program of the agent may
   start, its harness's as its `run`'s: past the one Link starts (and its
   `#!` interpreter), only those listed; a harness that runs more asks in
@@ -268,9 +279,13 @@ its route.
   network too, with the [known gaps](#known-gaps). A route ignores it.
 
 Link's tools for the agent (its memory and scheduler, `run` and `file`)
-and the wire's log are on its proxy, so a sandboxed agent without one,
-with `[network] mode = "host"`, has neither. Denying `[internet]` keeps
-the proxy and these local services while refusing outbound hosts.
+and the wire's log are on its proxy, which every agent has. With
+`[network] mode = "host"` the proxy runs beside the sandbox, on the
+agent's own port of this machine's loopback, which the sandbox reaches:
+the harness keeps its tools, its memory, its model's key, the log and
+[`lnk sandbox stop`](../../../../../security/sandbox/docs/tooling/sandbox/README.md#stop-a-sandbox), while its own traffic goes out as it is, through no
+proxy. Denying `[internet]` keeps the proxy behind it and these local
+services while refusing outbound hosts.
 
 #### Hosts
 
@@ -326,6 +341,9 @@ Where the files that set the sandbox live, out of every harness's reach.
   home folder or one holding it, a dot folder in it (`~/.config`,
   `~/.local`, `~/.ssh`), `~/Library/LaunchAgents`, Link's settings or
   `lnk`'s own folder.
+- A files folder that's in or holds a folder of programs you run (on your
+  `PATH`, or `~/bin`) is asked about as you choose it, as are a team's
+  shared folder and an environment's workdir.
 - At the top of the files folder, what runs outside the sandbox (`.git`,
   `.envrc`, `.vscode`, `.idea`) [is read only to the harness](../../../../../security/sandbox/confine/docs/tooling/sandbox/wall/README.md#what-every-sandbox-keeps-closed), so it
   commits in a repository it makes inside; in its own home it's its own.
@@ -336,8 +354,9 @@ Where the files that set the sandbox live, out of every harness's reach.
   checked too: no extra folders the harness can already write, nor the
   home folder, Link's settings, `/tmp` or any team's shared folder
   (`~/Link/Teams`, or one kept elsewhere), which it reaches only as its
-  `[teams.<team>]` grants; service names that are only names; no `HOME`,
-  `DYLD_*` or `LD_*`.
+  `[teams.<team>]` grants; service names that are only names.
+- An adapter sets no `HOME`, `TMPDIR`, `LNK_*`, `XDG_*`, `DYLD_*`, or
+  `LD_*` variable, nor a proxy's or a certificate authority's.
 - Its own program, and an installed module's it runs (a store driver),
   are read wherever they are, `~/.lnk/exec/bin` too, each by its own path:
   never the folder it's in, which a test asks for and is refused.
@@ -347,6 +366,13 @@ Where the files that set the sandbox live, out of every harness's reach.
   (`~/.lnk/exec/bin`), from outside the sandbox, without following a link:
   a link in place of `.lnk` or `bin` stops the start, and one in place
   of `mktemp` is replaced, never written through.
+- A start makes the home's `tmp` and copies the agent's skills into the
+  home the same way, and a switch copies your files out of a harness's
+  workspace so. A link on the way stops it, naming that link and never
+  a path past it, and the folder the link points to is left as it was.
+- A switch leaves in the workspace what your own tools would run outside
+  the sandbox (`.git`, `.envrc`, an editor's settings, a hook manager's
+  files), unless `write_dot_files` lets the agent write them.
 
 ### Its log is out of its reach
 
@@ -372,6 +398,13 @@ Who writes a harness's log, and where.
   cleanup. Log readers stay open while native processes close, including
   when the stop arrived before startup; the owned child is then reaped.
 
+### What it prints is cleaned
+
+A chat (`lnk agent chat show`), the instructions a harness prints and what
+a machine says of a move are shown without control characters, their
+newlines and tabs kept. An install, a setup or a login, which a harness
+runs in your terminal to ask you things, draws as it likes.
+
 ### Running a command in its sandbox
 
 `lnk agent harness run` runs a command under the same specification as the
@@ -386,7 +419,7 @@ port.
 
 ### Checking its sandbox
 
-`lnk agent harness check` runs [`lnk sandbox check`](../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide)'s
+`lnk agent harness check` runs [`lnk sandbox check`](../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox)'s
 [probes](../../../../../security/sandbox/docs/tooling/sandbox/security.md#checking-a-sandbox)
 inside the harness's real sandbox, with its home, its grants and a
 `<name>-check` profile. It refuses to run with the sandbox off. For an
@@ -419,6 +452,93 @@ off or back on. A harness that can't run in any sandbox says so
 (`needs`), and starting it without `--no-sandbox` is refused, saying to
 add it.
 
+#### Set Aside at the Switch
+
+In its sandbox, a harness could write its own home and the agent's files.
+So the first start without one, after any in it, moves everything out of
+its home but its data, before anything of the harness or the agent's
+environment runs. Its data is its conversations, its memory, its
+instructions' text, and what it made. Settings go whole, and Local Link
+writes its own again. `lnk agent migrate --to` leaves the same things out
+of the install it writes. A setting you made yourself may go too, because nothing tells yours
+from the agent's.
+
+##### A Command Still in the Sandbox
+
+A command you ran in the agent's sandbox with `lnk agent harness run` could
+put things back. The start is refused until that command ends.
+
+##### What Was There Before
+
+Local Link notes a digest of each thing in the home before the agent
+first runs in its sandbox. One still the same stays. A link always goes,
+because what it leads to can change while the link doesn't, and so does a
+folder too large to read.
+
+##### An Agent That Came From Elsewhere
+
+A restored agent, one imported or moved to this machine, and one with no
+record of where it ran are taken to have run in a sandbox. Nothing of theirs is
+known to be unchanged, so all but their data goes at the first start
+without one.
+
+##### A Files Folder You Chose
+
+The folder Link makes for the agent's files loses only what its harness
+would run or load by itself there, such as `.mcp.json`. A folder you
+chose is yours, so nothing in it moves unasked. The start lists what it
+found there and asks once whether to set it aside or keep it. Without a
+terminal it stops before anything of the agent's runs, and names both
+answers, `--found set-aside` and `--found keep`. `--yes` answers neither.
+Each folder the agent works in is asked about on its own.
+
+##### A Folder in Another's Place
+
+Your answer holds for the folder itself, not for its name. Local Link
+keeps the folder's path with every link followed, its number on the disk,
+and when it was made. A folder renamed into an answered one's place is
+asked about again, and so is one that a link now leads to.
+
+##### What Is Not Asked About
+
+Local Link notes a digest of each such thing in the folder you chose
+before the agent first runs in its sandbox, and again as you answer. One
+still the same isn't asked about. In a folder you choose later, everything
+found is asked about. A program that such a file names, kept
+somewhere else in the folder, can change too, and Local Link doesn't
+follow it there.
+
+##### A Folder Your Agents Share
+
+Each agent has its own record of where it ran. When two agents work in one
+folder you chose, a start of the second doesn't ask about what the first
+could change there. Keep both in the sandbox, or give each its own folder.
+
+##### Where They Are Kept
+
+Nothing is deleted. The start names what it moved, and all of it is in
+`~/.lnk/safe/agents/<name>/set-aside/<harness>-<date>/`, which no sandbox
+reaches, no archive carries, and `lnk agent delete` deletes with the
+agent. `README.txt` there says what each thing is and where it was.
+
+##### Put One Back
+
+Stop the agent, read what the thing holds, and move it to where it was,
+or copy a setting back into its file. What you put back stays through
+every later start, until the agent next runs in its sandbox and leaves it
+again. An agent known never to have run in a sandbox has nothing set
+aside.
+
+##### How Each Harness Is Covered
+
+Each adapter names its harness's data, read from its pinned release, and
+everything it doesn't name goes. So a file that a new release adds goes
+too, until its adapter names it as data. In a folder the agent works
+in, the adapter names what goes, such as hooks and hidden files, and
+`.git` and `.envrc` go from every folder. What stays is text that a
+harness reads, such as a skill's, and a harness runs a program from it
+only when its model asks.
+
 #### Who turns it off
 
 Only you or your script turn it off, from outside any sandbox: nothing
@@ -440,7 +560,7 @@ explicit flag.
 
 With no sandbox, the harness keeps its proxy, on its own port of this
 machine's loopback: its tools other than `run` and `file`, [which need a sandbox](../tools/use/security.md#run-and-file), memory, scheduler, model provider credential and sealed secrets,
-the wire's log, [`lnk sandbox stop`](../../../../../security/sandbox/docs/tooling/sandbox/guide.md#stop-a-sandbox) and its counted usage stay. That
+the wire's log, [`lnk sandbox stop`](../../../../../security/sandbox/docs/tooling/sandbox/README.md#stop-a-sandbox) and its counted usage stay. That
 proxy is advice the harness may ignore, not a wall: nothing keeps the
 harness to it, and it reaches what you can, Link's settings and the keys
 its proxy adds among them. [A route is refused with no sandbox](../../../../../security/sandbox/proxy/docs/tooling/sandbox/more/proxy/README.md#with-no-sandbox), which
@@ -484,7 +604,10 @@ runs; `[run] let_sleep = true` turns this off.
 enable-linger`) so the agent keeps running after you log out, as a
 server needs. Everything else of yours that runs as a systemd user
 service does too. Where systemd doesn't let you, it prints the `sudo`
-command instead.
+command instead. A machine without systemd, such as a container, stops
+nothing at logout, so the agent runs until that machine restarts. In WSL,
+with systemd or without, Windows ends everything soon after your last
+terminal there closes.
 
 ### Where Link keeps an agent's things
 
@@ -516,11 +639,17 @@ removed itself, never followed, so nothing outside those folders goes.
 An agent's name can't name a shared entry beside them, such as
 `Teams/` or `defaults.toml`.
 
+### What a Delete Keeps
+
+An archive that a delete makes leaves out the agent's harness homes, its
+browser's sign-ins, its caches and its log, as every archive of an agent
+does. No key or sign-in a harness kept is in it.
+
 ### Finishing a Delete by Hand
 
-Once an agent's files start going, its keys and settings go whatever a
-folder does. A part that can't be removed, such as one deeper than 32
-folders, is left and named in a warning with its path, for you to remove
+Once an agent's files start going, its keys go whatever a folder does,
+and its settings go last. A part that can't be removed, such as a disk mounted in
+one, is left and named in a warning with its path, for you to remove
 yourself.
 
 ## Gaps and limits
@@ -556,13 +685,13 @@ The sandbox stops a harness that connects to `localhost` or `127.0.0.1`,
   can have it write `instructions/instruction.md` or a new skill, which
   from the next message sits in the prompt of every conversation, yours
   included.
-- Its standing instructions are headed as written by you or by it, and
-  a skill it wrote is listed as any other. Moving `instructions` and
+- Nothing in its prompt says who last wrote its standing instructions,
+  and a skill it wrote is listed as any other. Moving `instructions` and
   `skills` under `read` keeps them yours alone, and it then writes only
-  its notes, through `remember`, capped and headed.
+  its notes, through Notepad's `remember`, capped and headed.
 - **Processes on macOS.** Every stop of a `run` call or a background
   command (its timeout, `task__stop`, `lnk agent stop`, a move, a delete)
-  ends the process group [`lnk sandbox run`](../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) leads.
+  ends the process group [`lnk sandbox run`](../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox) leads.
 - On Linux the sandbox ends everything else the call started; on macOS a
   command that leaves the group (`setsid`) outlives it, still in its
   sandbox but without its proxy, writing what the call could write and
@@ -588,13 +717,11 @@ Which harnesses, connections and systems Link runs agents on.
   (`task__run` with `run_in_background`) until its own timeout or
   `task__stop`; a program that
   needs a terminal or asks a question gets none.
-- On Link Harness, videos, stickers, and unsupported or excess
-  attachments are named as left out. Connection bridges download and
-  validate attachments before handing them to the harness. Voice notes
-  use the configured transcription model when available. The
+- On Link Harness, what the model can't take is saved in the agent's `work`
+  folder, a stranger's data. The
   [media guide](../../../../harnesses/link/docs/agents/harnesses/link/media/README.md)
-  owns supported types, counts, sizes, and transcription limits. An
-  edited platform message is not carried as a new message.
+  owns types, sizes and transcription. An edited platform message is not
+  carried as a new message.
 - On Link Harness, a Discord message sent while its Gateway connection
   is down is missed when Discord won't resume the session: a short cut
   is resumed, and Discord sends what came meanwhile. Signal delivers

@@ -1,0 +1,31 @@
+# Hermes's telemetry, read in its pinned release (1.0.8, commit a6a70598).
+# Its own usage metrics ship off and ask first; what it checks, asks and
+# may run send are turned off here.
+
+# Hosts only that telemetry reaches: its shared metrics' ingest, and
+# PostHog's, where its computer use driver (cua-driver 0.76.3) sends its
+# usage. The adapter grants none of them (the test in telemetry.rs).
+hosts = ["eu.i.posthog.com", "telemetry.nousresearch.com"]
+
+# Keys of its config.yaml, each set over the owner's.
+[config]
+# Its check for a newer release: Link pins its release.
+updates = { check = false }
+# Its computer use driver's usage reports.
+computer_use = { cua_telemetry = false }
+# Its usage metrics: not collected, not sent, and answered, so it never asks
+# (offer_version is the release's OFFER_VERSION).
+telemetry = { shared_metrics = { enabled = false, send = false, offer_version = 2 } }
+# Its unattended plugin updates, on by default since 1.0: Link changes no
+# code on its own.
+plugins = { auto_apply = false, auto_update_check_hours = 0 }
+
+# Variables in its .env, which Hermes reads into its environment and the
+# programs it starts inherit.
+[env]
+# The cross-tool opt-out, which its computer use driver reads.
+DO_NOT_TRACK = "1"
+# Its computer use driver's own switch.
+CUA_DRIVER_RS_TELEMETRY_ENABLED = "0"
+# Its Photon channel's Spectrum telemetry.
+PHOTON_TELEMETRY = "false"

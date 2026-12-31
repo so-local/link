@@ -107,7 +107,7 @@ pub const RULES: &[Rule] = &[
     Rule {
         name: "programs-by-hand",
         scope: Scope::Tests,
-        pattern: Pattern::Whole(|code| statement_holds(code, "set_permissions(", &["0o7"])),
+        pattern: Pattern::Whole(makes_runnable),
         instead: "makes a program runnable by hand: link_test_kit::write_program",
     },
 ];
@@ -131,6 +131,35 @@ pub fn statement_holds(text: &str, opens: &str, holds: &[&str]) -> bool {
         }
     }
     false
+}
+
+/// Whether `text` gives a file a program's mode (`0o7..`). A folder may
+/// have any: one the test made (`create_dir`, `create_dir_all`, the kit's
+/// `TempDir`), by the name it's then given to `set_permissions` by.
+pub fn makes_runnable(text: &str) -> bool {
+    let joined: String = text.split_whitespace().collect();
+    joined.match_indices("set_permissions(").any(|(at, call)| {
+        let rest = &joined[at + call.len()..];
+        let statement = rest.split([';', '}']).next().unwrap_or("");
+        let named = statement.split(',').next().unwrap_or("");
+        statement.contains("0o7")
+            && !made_folder(&joined[..at], named.trim_start_matches(['&', '*']))
+    })
+}
+
+/// Whether `before`, code without its whitespace, last made `name` a
+/// folder: in the same test, and since `name` was last given a value.
+fn made_folder(before: &str, name: &str) -> bool {
+    let test = before.rfind("#[test]").unwrap_or(0);
+    let named = before.rfind(&format!("let{name}="));
+    let since = &before[named.unwrap_or(0).max(test)..];
+    let value = since.split(';').next().unwrap_or("");
+    let kits = named.is_some_and(|at| at >= test)
+        && value.contains("TempDir::")
+        && !value.contains(".join(");
+    kits || ["create_dir(", "create_dir_all("].iter().any(|made| {
+        since.contains(&format!("{made}&{name})")) || since.contains(&format!("{made}{name})"))
+    })
 }
 
 /// Whether a statement of `text` clears a child's environment
@@ -215,27 +244,26 @@ fn tests_from(file: &Path, lines: &[&str]) -> Option<usize> {
 pub fn read(file: &Path, text: &str) -> (BTreeMap<&'static str, Vec<usize>>, usize) {
     let lines: Vec<&str> = text.lines().collect();
     let tests = tests_from(file, &lines);
+    // Each line's code, and all of it joined, made once for every rule.
+    let coded: Vec<&str> = lines
+        .iter()
+        .map(|line| line.split("//").next().unwrap_or(""))
+        .collect();
+    let code = |at: usize| coded.get(at).copied().unwrap_or("");
+    let all = coded.join("\n");
+    let tested = tests.map(|from| coded[from..].join("\n"));
     let mut found: BTreeMap<&'static str, Vec<usize>> = BTreeMap::new();
     for rule in RULES {
-        let from = match rule.scope {
-            Scope::All => 0,
-            Scope::Tests => match tests {
-                Some(from) => from,
-                None => continue,
-            },
-        };
-        let code = |at: usize| {
-            lines
-                .get(at)
-                .map_or("", |l| l.split("//").next().unwrap_or(""))
+        let (from, whole) = match (rule.scope, tests, &tested) {
+            (Scope::All, ..) => (0, &all),
+            (Scope::Tests, Some(from), Some(tested)) => (from, tested),
+            (Scope::Tests, ..) => continue,
         };
         let hits: Vec<usize> = match rule.pattern {
-            Pattern::Whole(found) => {
-                match found(&(from..lines.len()).map(code).collect::<Vec<_>>().join("\n")) {
-                    true => vec![from + 1],
-                    false => vec![],
-                }
-            }
+            Pattern::Whole(found) => match found(whole) {
+                true => vec![from + 1],
+                false => vec![],
+            },
             Pattern::Line(found) => (from..lines.len())
                 .filter(|&at| found(code(at)))
                 .map(|at| at + 1)
@@ -619,6 +647,32 @@ mod tests {
             )
             .is_empty()
         );
+    }
+
+    /// A folder's mode is no program's: only a file made runnable is.
+    #[test]
+    fn a_folder_a_test_made_is_no_program_made_by_hand() {
+        let mode = "std::fs::set_permissions(&at, Permissions::from_mode(0o755)).unwrap();";
+        for (made, found) in [
+            ("std::fs::create_dir(&at).unwrap();", false),
+            ("std::fs::create_dir_all(&at).unwrap();", false),
+            ("let at = TempDir::new(\"folder\");", false),
+            ("std::fs::write(&at, \"#!/bin/sh\").unwrap();", true),
+            ("let at = TempDir::new(\"folder\").join(\"program\");", true),
+            ("std::fs::create_dir(&other).unwrap();", true),
+            // Another test's folder, or another value of its name.
+            (
+                "std::fs::create_dir(&at).unwrap();\n}\n#[test]\nfn b() {",
+                true,
+            ),
+            (
+                "std::fs::create_dir(&at).unwrap();\nlet at = program();",
+                true,
+            ),
+        ] {
+            let text = format!("#[test]\nfn a() {{\n{made}\n{mode}\n}}");
+            assert_eq!(!rules("tests/a.rs", &text).is_empty(), found, "{made}");
+        }
     }
 
     #[test]

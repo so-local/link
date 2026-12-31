@@ -353,18 +353,41 @@ impl Secrets {
 }
 
 /// Which of a service's grants [`for_service`] reads.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Which {
     /// Its own, each for its purpose.
     Own,
+    /// Its own for one use: what a caller after one secret asks, so no
+    /// other is read.
+    OwnFor(Use),
     /// What `lnk secret add --to` gave it, as variables.
     Variables,
+    /// The one of those of this name.
+    Variable(String),
 }
 
 impl Which {
-    fn takes(self, r#as: &Use) -> bool {
-        !r#as.is_own() == (self == Which::Variables)
+    /// Whether it takes a secret named `name`, granted for `as`.
+    pub(super) fn takes(&self, name: Option<&str>, r#as: &Use) -> bool {
+        match self {
+            Which::Own => r#as.is_own(),
+            Which::OwnFor(own) => r#as.is_own() && r#as == own,
+            Which::Variables => !r#as.is_own(),
+            Which::Variable(variable) => !r#as.is_own() && name == Some(variable.as_str()),
+        }
+    }
+
+    /// Whether one it takes is granted to the service whose ID is
+    /// `service` in `listed`, what a store lists: what a call that stays
+    /// open asks again, since no value is read for it.
+    pub fn granted(&self, listed: &[Listed], service: &str) -> anyhow::Result<bool> {
+        let principal = super::service_principal(service)?;
+        Ok(listed.iter().any(|secret| {
+            secret.to.iter().any(|grant| {
+                grant.principal == principal && self.takes(secret.name.as_deref(), &grant.r#as)
+            })
+        }))
     }
 }
 
@@ -394,26 +417,36 @@ impl Secrets {
         })
     }
 
-    /// What the service whose ID is `id` is granted for a use `which`
-    /// takes, each as it's given: its own or what `lnk secret add --to`
-    /// gave it. Only those are read.
-    pub(super) fn for_service(&self, id: &str, which: Which) -> anyhow::Result<Vec<ForService>> {
+    /// Each secret the service whose ID is `id` is granted that `which`
+    /// takes, by its ID, and its grant: chosen by the store alone, with no
+    /// value read.
+    fn granted(&self, id: &str, which: &Which) -> anyhow::Result<Vec<(&str, &Kept, &Grant)>> {
         let of = service_principal(id)?;
-        let mut given = Vec::new();
-        for (key, kept) in &self.entry {
-            for grant in &kept.to {
-                if grant.principal != of || !which.takes(&grant.r#as) {
-                    continue;
-                }
-                given.push(ForService {
+        Ok(self
+            .entry
+            .iter()
+            .flat_map(|(key, kept)| kept.to.iter().map(move |grant| (key.as_str(), kept, grant)))
+            .filter(|(_, kept, grant)| {
+                grant.principal == of && which.takes(kept.name.as_deref(), &grant.r#as)
+            })
+            .collect())
+    }
+
+    /// What the service whose ID is `id` is granted that `which` takes,
+    /// each as it's given: its own or what `lnk secret add --to` gave it.
+    /// Only those are read, each a `security` of its own on a Mac.
+    pub(super) fn for_service(&self, id: &str, which: &Which) -> anyhow::Result<Vec<ForService>> {
+        self.granted(id, which)?
+            .into_iter()
+            .map(|(key, kept, grant)| {
+                Ok(ForService {
                     name: kept.name.clone(),
                     r#as: grant.r#as.clone(),
                     value: Secrets::value(key, kept)?,
                     sealed: kept.sealed.clone(),
-                });
-            }
-        }
-        Ok(given)
+                })
+            })
+            .collect()
     }
 }
 
@@ -783,6 +816,60 @@ mod tests {
         assert_eq!(yours.len(), 1);
         assert_eq!(yours[0].name, "NPM_TOKEN");
         assert_eq!(yours[0].value.expose(), "npm_x");
+    }
+
+    /// One secret asked for is the one value read: another the service is
+    /// granted, whose value can't be read, never fails the call. On a Mac
+    /// each value is a `security` of its own.
+    #[test]
+    fn one_secret_asked_for_reads_no_other() {
+        let service = link_id::candidate().unwrap();
+        let mut secrets = Secrets::default();
+        let mut kept = |name: Option<&str>, r#as: Use, value: Option<&str>| {
+            let id = secrets.mint().unwrap();
+            let grant = Grant::new(&test_grantee(&service, "main"), r#as, &id, false).unwrap();
+            secrets.entry.insert(
+                id,
+                Kept {
+                    kind: match name {
+                        Some(_) => SecretKind::Named,
+                        None => SecretKind::Own,
+                    },
+                    name: name.map(str::to_string),
+                    value: value.map(|v| v.to_string().into()),
+                    to: vec![grant],
+                    ..Kept::default()
+                },
+            );
+        };
+        let own = |purpose: &str| Use::own(purpose).unwrap();
+        kept(None, own("fallback"), None);
+        kept(None, own("model"), Some("sk-made-up"));
+        kept(Some("OTHER"), Use::Variable, None);
+        kept(Some("SVC"), Use::Variable, Some("made-up"));
+        for (which, value) in [
+            (Which::OwnFor(own("model")), "sk-made-up"),
+            (Which::Variable("SVC".into()), "made-up"),
+        ] {
+            assert_eq!(secrets.granted(&service, &which).unwrap().len(), 1);
+            let given = secrets.for_service(&service, &which).unwrap();
+            let values: Vec<_> = given.iter().map(|g| g.value.expose().as_str()).collect();
+            assert_eq!(values, [value]);
+        }
+        // Every one of a kind reads each of it.
+        assert_eq!(secrets.granted(&service, &Which::Own).unwrap().len(), 2);
+        assert!(secrets.for_service(&service, &Which::Own).is_err());
+        // Another service's, and one it isn't granted: none, nothing read.
+        let other = link_id::candidate().unwrap();
+        let model = Which::OwnFor(own("model"));
+        assert!(secrets.for_service(&other, &model).unwrap().is_empty());
+        let ungranted = Which::OwnFor(own("connection:telegram:bot_token"));
+        assert!(
+            secrets
+                .for_service(&service, &ungranted)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

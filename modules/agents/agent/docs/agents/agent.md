@@ -14,8 +14,9 @@ reach you, and the state keeps the files.** Every agent has all five parts.
 
 **An agent's state is what makes the agent your agent.** State is the files
 and folders the agent keeps: its instructions, its skills, its memory, its
-safe, and the folders you give it. When you move or share an agent, the state
-goes with the agent. [State](state/README.md) explains each kind of state.
+safe, and the folders you give it. The safe holds the agent's settings and
+secrets, and the agent can't read or change it. [State](state/README.md)
+explains each kind.
 
 ### [Harness](../../../harnesses/docs/agents/harnesses/README.md)
 
@@ -45,57 +46,21 @@ lists every channel.
 access, and the scheduler are tools. Each tool gives the agent one more way to
 act, and [Tools](../../../tools/docs/agents/tools/README.md) lists every tool.
 
-## Two Kinds of State
-
-An agent's state comes in two kinds: files the agent changes, and the safe
-that steers the agent.
-
-### Files
-
-**An agent reads and writes its own files.** Its instructions, its skills, its
-memory, and the folders you give it are files the agent can change during its
-work.
-
-### Safe
-
-**An agent's safe holds what steers the agent.** The agent's safe, its
-folder in [Link Safe](../../../../storage/safe/docs/config/safe/README.md),
-keeps the agent's settings, its sandbox rules, and its secrets. The agent
-works under what its safe says, but the agent can never read or change its
-safe. So nothing an agent does can change the sandbox rules or the settings in
-its safe.
-
 ## How a Harness Works
 
-**A harness is a computer program that calls an AI model in a loop.** A
-function receives input, produces output, and may use that output as its next
-input. Using output as input again is called recursion. The harness runs this
-loop around the model.
+**A harness calls the model again and again until the job is done.** Ask your
+agent which of your files mention a deadline. The model can't see your files,
+so it asks for a search. The harness runs the search and hands back what it
+found. The model may ask for another, and once it has the answer, the agent
+tells you.
 
-### Input and Output
+### Agent Runtime
 
-**The model receives input, thinks about it, and produces output.** Ask your
-agent which of your files mention a deadline. The model doesn't answer at once.
-Its output is a request to search your files.
-
-### Output Becomes Input
-
-**The harness does what the model asks and feeds the result back in as the next
-input.** The harness searches your files and hands the model what it found, as
-text. The model reads the results, finds one more folder, and asks for a search
-of that folder.
-
-### Agent Answers
-
-**The agent answers when the job is done.** The loop repeats until the model
-has an answer or needs to ask you something. Each round runs the model again
-on its own output. Only then does the agent give you its answer.
-
-### Around the Loop
-
-**A harness is the loop and everything around the loop.** The harness keeps your
-conversations, loads the agent's instructions and skills, and runs its tools.
-A good harness makes the loop fast, safe, and pleasant.
+**Local Link's agent runtime, `lnk agent`, holds your agent's harness and can
+swap it.** `lnk agent harness set` moves the agent to another harness and keeps
+everything else. Claude Code, Codex, and Hermes Agent each run only their own
+harness, so for them the agent runtime and the harness are one program. A single
+program is why most people use one word for both.
 
 ## Why Parts Matter
 
@@ -109,9 +74,10 @@ to your computer. [Move Your Agent](move/README.md) shows each step.
 
 ### Migrating
 
-**Migrating swaps one part.** When you come from OpenClaw, Hermes, or
-DeepSeek, Local Link replaces only the harness. Your agent keeps everything
-else, as [Migrate Your Agent](migrate/README.md) shows.
+**Migrating brings in an agent you already have.** An agent from OpenClaw,
+Hermes, or DeepSeek keeps its harness, files, and memory, and Local Link adds
+its sandbox and commands. You can switch harnesses afterwards.
+[Migrate Your Agent](migrate/README.md) shows how.
 
 ## Teams of Agents
 

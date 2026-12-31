@@ -3,6 +3,7 @@
 //! needs beyond that, asked before it runs, remembered, and held only
 //! while it runs (`lnk agent harness-permission add`, `deny`, `reset`).
 
+use link_test_kit::terminal::Terminal;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
@@ -11,10 +12,14 @@ use link_test_kit::TempDir;
 use crate::common;
 
 mod agents_grants;
+mod booting;
 mod folders;
 mod harness_needs;
+mod losing;
 mod sandbox_file;
+mod starting_anew;
 mod tools;
+mod unreached;
 
 /// A harness that needs what `needs.json` beside it says, keeping the
 /// settings `needs` was handed in `needs.in`; it runs and exits. Without
@@ -72,7 +77,9 @@ const SYSTEMCTL: &str = r#"#!/bin/sh
 here=$(dirname "$0")
 echo "$*" >> "$here/systemctl.log"
 case "$*" in
-  *is-active*) [ -f "$here/active" ] ;;
+  *is-active*)
+    [ -f "$here/active" ] || exit 3
+    shift 2; for unit in "$@"; do echo active; done ;;
   *) exit 0 ;;
 esac
 "#;
@@ -103,6 +110,7 @@ impl World {
             ("lnk-scheduler-tool", TOOL),
             ("lnk-browser-tool", TOOL),
             ("lnk-desktop-tool", TOOL),
+            ("lnk-web-tool", TOOL),
         ] {
             link_test_kit::write_program(&bin.join(name), script).unwrap();
         }
@@ -133,7 +141,12 @@ impl World {
     /// `lnk agent <args>` with variables `vars`, unstarted.
     #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
     fn command(&self, args: &[&str], vars: &[(&str, &Path)]) -> Command {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_lnk-agent"));
+        // Beside the scenario's modules, where one put it there.
+        let beside = self.bin.join("lnk-agent");
+        let mut command = Command::new(match beside.exists() {
+            true => beside.as_path(),
+            false => Path::new(env!("CARGO_BIN_EXE_lnk-agent")),
+        });
         command
             .args(args)
             .env_clear()
@@ -145,6 +158,8 @@ impl World {
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
             .env("LNK_EXE", &self.core)
             .env("ANTHROPIC_API_KEY", "sk-ant-test-key")
+            .env("HTTPS_PROXY", crate::common::UNREACHED)
+            .env("NO_PROXY", "")
             .envs(vars.iter().copied())
             .stdin(Stdio::null());
         command
@@ -160,11 +175,28 @@ impl World {
             .display()
             .to_string();
         let mut args = args.to_vec();
+        // These permission scenarios choose their fixture's service explicitly.
+        if !args
+            .iter()
+            .any(|arg| matches!(*arg, "--model" | "--model.default" | "--model.service"))
+        {
+            args.extend(["--model.service", "anthropic"]);
+        }
         args.extend(["--foreground", "--run.files", &files]);
         if !self.sandboxed {
             args.push("--no-sandbox");
         }
         self.lnk(&args)
+    }
+
+    /// `lnk agent <args>` in a terminal, and that terminal.
+    fn at_terminal(&self, args: &[&str]) -> (std::process::Child, Terminal) {
+        let terminal = Terminal::open().unwrap();
+        let mut command = self.command(args, &[]);
+        command
+            .stdin(terminal.stdio().unwrap())
+            .stderr(terminal.stdio().unwrap());
+        (command.spawn().unwrap(), terminal)
     }
 
     /// An explicit spec enabling the tools these grant checks exercise.
@@ -183,21 +215,19 @@ impl World {
         path.display().to_string()
     }
 
-    /// Writes agent `agent`'s sandbox file before it's created: Link's
-    /// default with no `[commands] allow`, so it runs only its
-    /// toolchains' programs and a harness asking for more is asked.
-    fn toolchains_only(&self, agent: &str) {
+    /// A sandbox file to create an agent with (`--sandbox`): Link's
+    /// default with no `[commands] allow`, so it runs only its toolchains'
+    /// programs and a harness asking for more is asked.
+    fn toolchains_only(&self) -> String {
         let text = link_agent_contract::agent_sandbox::AgentSandbox::link()
-            .text(agent)
+            .text("toolchains-only")
             .unwrap();
         let mut doc: toml_edit::DocumentMut = text.parse().unwrap();
         let commands = doc["commands"].as_table_mut().unwrap();
         assert!(commands.remove("allow").is_some(), "{text}");
-        let sandbox = self
-            .home
-            .join(format!("Link/Safe/Agents/{agent}/sandbox.toml"));
-        std::fs::create_dir_all(sandbox.parent().unwrap()).unwrap();
-        std::fs::write(sandbox, doc.to_string()).unwrap();
+        let path = self.root.join("toolchains-only.toml");
+        std::fs::write(&path, doc.to_string()).unwrap();
+        path.display().to_string()
     }
 
     /// `lnk agent <args>` in a pseudo-terminal (`script`'s), typing
@@ -220,6 +250,8 @@ impl World {
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
             .env("LNK_EXE", &self.core)
             .env("ANTHROPIC_API_KEY", "sk-ant-test-key")
+            .env("HTTPS_PROXY", crate::common::UNREACHED)
+            .env("NO_PROXY", "")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

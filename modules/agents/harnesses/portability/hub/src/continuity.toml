@@ -1,1 +1,13 @@
+# The folder of a harness home's portable context that holds one log for
+# each conversation, and what a log's name ends with.
+folder = "conversations"
+extension = "jsonl"
+# What follows a damaged log's name once it's set aside, before a random ID.
+damaged = ".damaged-"
+# The same for the log of another adapter or agent.
+another = ".another-"
+# The longest line a log holds, in bytes.
 record_max = 50331648
+# The most of an answer gathered before it's kept, in bytes: a longer one
+# is kept as it goes.
+gathered_most = 1048576

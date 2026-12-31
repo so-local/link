@@ -8,10 +8,13 @@ fn config(sandbox: Vec<String>, profile: PathBuf) -> Config {
         sandbox,
         upstream: None,
         chromium: None,
+        agent_write: Vec::new(),
         profile,
         internet_hosts: Vec::new(),
         private_hosts: Vec::new(),
         floor: Standing::Owner,
+        idle: None,
+        asked_idle: None,
     }
 }
 
@@ -91,6 +94,8 @@ fn opens(browser: &Browser, url: &str) -> bool {
 
 #[test]
 fn only_the_webs_pages_open_and_private_ones_only_named() {
+    // This network translates IPv4 under a prefix of its own.
+    link_sandbox_contract::nat64::remember(&["2a00:64::c000:aa".parse().unwrap()]);
     let none = browser(&[]);
     assert!(opens(&none, "https://example.com/a"));
     for refused in [
@@ -102,6 +107,7 @@ fn only_the_webs_pages_open_and_private_ones_only_named() {
         "http://169.254.169.254/latest",
         "http://192.168.1.20/",
         "http://[::1]:80/",
+        "http://[2a00:64::a9fe:a9fe]/latest",
         "http://localhost./",
         "http://app.localhost/",
         "http://APP.LOCALHOST.:8080/",
@@ -197,14 +203,29 @@ fn another_browser_program_keeps_its_path() {
 #[test]
 fn a_given_program_is_started_and_none_keeps_the_search() {
     let custom = PathBuf::from("/opt/custom/chrome");
-    assert_eq!(chosen(Some(custom.clone())).unwrap(), custom);
+    let given = chosen(Some(custom.clone()), &[]).unwrap();
+    assert_eq!(given, (custom, Vec::new()));
     match find_chromium() {
-        Ok(found) => assert_eq!(chosen(None).unwrap(), found),
+        Ok(found) => assert_eq!(chosen(None, &[]).unwrap().0, found),
         Err(_) => {
-            let refused = format!("{:#}", chosen(None).unwrap_err());
+            let refused = format!("{:#}", chosen(None, &[]).unwrap_err());
             assert!(refused.contains("[tool.browser] program"), "{refused}");
         }
     }
+}
+
+/// A program given is refused in a folder the agent writes, by the
+/// folder's grant or a link in it.
+#[test]
+fn a_given_program_the_agent_could_change_is_refused() {
+    let dir = link_test_kit::TempDir::new("browser-given-written");
+    let program = dir.join("chrome");
+    link_test_kit::write_program(&program, "#!/bin/sh\n").unwrap();
+    let refused = chosen(Some(program), &[dir.to_path_buf()]).unwrap_err();
+    assert!(
+        format!("{refused:#}").contains("a folder the agent writes"),
+        "{refused:#}"
+    );
 }
 
 /// In Link's sandbox the browser never starts its own, whoever runs it:
@@ -523,30 +544,43 @@ fn a_call_naming_no_conversation_is_refused() {
     assert_eq!(reply["result"]["isError"], true, "{reply}");
     let text = reply["result"]["content"][0]["text"].as_str().unwrap();
     assert!(text.contains("names no conversation"), "{text}");
+    let next = link_connection_contract::access::NO_TURN_NEXT;
+    assert!(text.contains(next), "{text}");
     assert!(!home.join("Browser").exists(), "the browser started");
 }
 
 /// Past `pages_max`, the page used least recently is closed, and any
-/// unused for `idle_ms`; the calling conversation's never is.
+/// unused for its time; the calling conversation's never is.
 #[test]
 fn idle_and_least_recently_used_pages_are_closed() {
-    let settings = settings::get();
-    let now = Instant::now() + settings.idle() * 2;
+    use crate::resting::{Used, evicted};
+    let most = settings::get().pages_max;
+    let idle = Duration::from_secs(90);
+    let now = Instant::now() + idle * 2;
     let who = |n: usize| Who {
         conversation: format!("c{n}"),
         owner: false,
     };
+    let used = |n: usize, ago: Duration| Used {
+        who: who(n),
+        at: now - ago,
+        idle,
+    };
     let second = Duration::from_secs(1);
     // A full set, each used a second after the last, the caller's new.
-    let used: Vec<(Who, Instant)> = (0..settings.pages_max)
-        .map(|n| (who(n), now - second * (settings.pages_max - n) as u32))
+    let full: Vec<Used> = (0..most)
+        .map(|n| used(n, second * (most - n) as u32))
         .collect();
-    assert_eq!(evicted(&used, &who(99), now), vec![who(0)]);
-    // The caller's own is never closed, however old.
-    assert!(evicted(&used, &who(0), now).is_empty());
-    // One idle past `idle_ms` is closed with room to spare.
-    let idle = vec![(who(1), now - settings.idle()), (who(2), now - second)];
-    assert_eq!(evicted(&idle, &who(3), now), vec![who(1)]);
+    assert_eq!(evicted(&full, Some(&who(99)), now), vec![who(0)]);
+    // The caller's own is never closed, however old, and with no caller a
+    // full set fits.
+    assert!(evicted(&full, Some(&who(0)), now).is_empty());
+    assert!(evicted(&full, None, now).is_empty());
+    // One unused for its time is closed with room to spare, and one a
+    // person is asked about stays for longer.
+    let mut old = vec![used(1, idle), used(2, second), used(3, idle)];
+    old[2].idle = idle * 2;
+    assert_eq!(evicted(&old, None, now), vec![who(1)]);
 }
 
 /// A call's arguments are held to its declaration before the browser
@@ -610,12 +644,15 @@ fn a_paused_way_out_starts_no_browser() {
         ..config(vec![executable.display().to_string()], home.join("Browser"))
     })
     .unwrap();
-    let sandbox = "run-browser-paused-test";
+    let sandbox = "run-browser-paused-test-1a2b3c4d";
     let dir = link_sandbox_client::wire_dir().unwrap();
     let paused = link_sandbox_client::pause_file(&dir, sandbox);
     std::fs::create_dir_all(paused.parent().unwrap()).unwrap();
     std::fs::write(&paused, "it reached for a private address\n").unwrap();
-    browser.sandbox = Some(sandbox.into());
+    browser.last = Some(crate::startup::Last {
+        sandbox: "run-browser-paused-test".into(),
+        before: Vec::new(),
+    });
     let who = Who {
         conversation: "t".into(),
         owner: false,
@@ -628,6 +665,14 @@ fn a_paused_way_out_starts_no_browser() {
         "{said}"
     );
     assert!(!home.join("Browser").exists(), "the browser started");
+    // One that was there before it started is another run's, which had the
+    // same process number: that one's word is all that tells them apart.
+    if let Some(last) = &mut browser.last {
+        last.before = vec![sandbox.into()];
+    }
+    let err = browser.go(&who, "https://example.org").unwrap_err();
+    let said = format!("{err:#}");
+    assert!(!said.contains("it reached"), "{said}");
     std::fs::remove_file(&paused).unwrap();
 }
 
@@ -636,8 +681,8 @@ fn a_paused_way_out_starts_no_browser() {
 /// what it types is dropped while Control, Alt or Meta is held.
 #[test]
 fn a_key_is_pressed_as_playwright_names_it() {
-    use crate::tab::pressed;
-    let names = |press: &crate::tab::Press| -> Vec<String> {
+    use crate::keys::pressed;
+    let names = |press: &crate::keys::Press| -> Vec<String> {
         press.modifiers.iter().map(|m| m.name.clone()).collect()
     };
     let enter = pressed("Enter").unwrap();
@@ -766,4 +811,25 @@ fn a_page_here_refused_says_the_agents_own_server_is_seen_from_its_run_command()
     }
     let lan = refusal("http://192.168.1.20:8080/");
     assert!(!lan.contains("your run tool"), "{lan}");
+}
+
+/// With nothing reading the browser's words there's nothing to wait for:
+/// no failure is said. A reader that finished is waited for at once.
+#[test]
+fn no_reader_means_no_wait_for_the_browsers_words() {
+    assert_eq!(drained_within(None, Duration::ZERO), Ok(()));
+    let (done, drained) = std::sync::mpsc::channel();
+    done.send(()).unwrap();
+    assert_eq!(drained_within(Some(&drained), Duration::ZERO), Ok(()));
+    drop(done);
+    assert!(drained_within(Some(&drained), Duration::ZERO).is_err());
+}
+
+/// What it says to a model keeps to `tool-texts.toml`.
+#[test]
+fn it_says_only_how_its_calls_are_used() {
+    let mut browser = browser(&[]);
+    link_test_kit::tool_texts::check("browser-tool", |line| {
+        crate::mcp::answer(&mut browser, line)
+    });
 }

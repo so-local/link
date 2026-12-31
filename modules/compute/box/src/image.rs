@@ -3,7 +3,6 @@
 //! adapter's `image-save`, `image-list` and `image-remove` do the cloud's
 //! part; an adapter without them makes no image, and no box from one.
 
-use anyhow::ensure;
 use link_box::said::{Asks, failed, said, usage, words};
 use link_box::state::Boxes;
 use link_box::{account, call, call_with, need_owner, ssh};
@@ -15,12 +14,34 @@ use link_format::{
 };
 use link_secretive::Duplicate;
 
+mod deleting;
+#[path = "image/keeper.rs"]
+mod keeper;
+mod scan;
+mod stopping;
+pub use deleting::delete;
+use keeper::{Keeper, keeper_back, keeper_missing, remove_keeper};
+use scan::secrets;
+pub(crate) use scan::{A_USER, box_users, until_users};
+#[cfg(test)]
+use scan::{SECRETS, held_script, users_script};
+use stopping::{still_running, stop};
+
 /// `owner`'s images in `account`, as its adapter lists them (every
 /// place). An adapter that can't is said to be one without images.
 pub fn images(account: &Account, owner: &str) -> anyhow::Result<Vec<FoundImage>> {
+    listed(account, owner, None)
+}
+
+fn listed(
+    account: &Account,
+    owner: &str,
+    leftovers: Option<bool>,
+) -> anyhow::Result<Vec<FoundImage>> {
     let request = Request {
         account: account.duplicate(),
         owner: Some(owner.to_string()),
+        leftovers,
         ..Request::default()
     };
     cloud::call(&account.kind, "image-list", &request)
@@ -45,10 +66,17 @@ pub fn images(account: &Account, owner: &str) -> anyhow::Result<Vec<FoundImage>>
 /// Image `name` of `owner`'s in `account`.
 pub fn find(account: &Account, owner: &str, name: &str) -> anyhow::Result<FoundImage> {
     cloud::check_image(name)?;
-    let found: Vec<FoundImage> = images(account, owner)?
-        .into_iter()
-        .filter(|i| i.name == name)
-        .collect();
+    let found = images(account, owner)?;
+    one(
+        account,
+        name,
+        found.into_iter().filter(|i| i.name == name).collect(),
+    )
+}
+
+/// The one image in `found`, those named `name` in `account`: refused when
+/// there's none, or more than one.
+fn one(account: &Account, name: &str, found: Vec<FoundImage>) -> anyhow::Result<FoundImage> {
     let account_name = Name::new("account", &account.name);
     match found.len() {
         0 => Err(usage(
@@ -197,151 +225,6 @@ fn instant(time: &str) -> Option<(i64, u32)> {
     ))
 }
 
-/// Where other tools usually leave secrets on a box, each found one
-/// printed as `<path>\t<what>`, its path from the home folder. A file
-/// with a token written as `${VARIABLE}` (read from the environment)
-/// isn't one. Link's modules say their own ([`kept_secrets`]).
-const SECRETS: &str = r#"cd "$HOME" || exit 1
-found() { printf '%s\t%s\n' "$1" "$2"; }
-for f in .git-credentials .config/git/credentials; do
-  [ -s "$f" ] && found "$f" "git credentials"
-done
-[ -f .netrc ] && grep -Eq '(^|[[:space:]])password[[:space:]]+[^[:space:]]' .netrc && found .netrc "a password for git and other logins"
-[ -f .config/gh/hosts.yml ] && grep -q 'oauth_token' .config/gh/hosts.yml && found .config/gh/hosts.yml "GitHub CLI's login"
-for f in .ssh/id_*; do
-  case "$f" in *.pub) ;; *) [ -f "$f" ] && found "$f" "an SSH private key" ;; esac
-done
-find . -maxdepth 4 \( -name node_modules -o -name .git -o -name .venv \) -prune -o -type f \
-  \( -name .npmrc -o -name .pypirc -o -name .yarnrc.yml \) -print 2>/dev/null | while IFS= read -r f; do
-  f=${f#./}
-  case "$f" in
-    *.npmrc) grep -Eq '(_authToken|_auth|_password)[[:space:]]*=[[:space:]]*[^[:space:]$]' "$f" && found "$f" "an npm token" ;;
-    *.yarnrc.yml) grep -Eq 'npmAuth(Token|Ident)[[:space:]]*:[[:space:]]*[^[:space:]$]' "$f" && found "$f" "an npm token" ;;
-    *.pypirc) grep -Eiq '^[[:space:]]*password[[:space:]]*[=:][[:space:]]*[^[:space:]$]' "$f" && found "$f" "a PyPI password" ;;
-  esac
-done
-for f in .aws/credentials .aws/sso/cache .aws/cli/cache; do
-  [ -n "$(ls -A "$f" 2>/dev/null)" ] && found "$f" "the AWS CLI's login"
-done
-for f in .config/gcloud/credentials.db .config/gcloud/access_tokens.db .config/gcloud/application_default_credentials.json .config/gcloud/legacy_credentials; do
-  [ -n "$(ls -A "$f" 2>/dev/null)" ] && found "$f" "gcloud's login"
-done
-for f in .azure/msal_token_cache.json .azure/accessTokens.json .azure/msal_token_cache.bin; do
-  [ -s "$f" ] && found "$f" "the Azure CLI's login"
-done
-[ -f .docker/config.json ] && grep -q '"auth"' .docker/config.json && found .docker/config.json "a container registry's login"
-[ -f .kube/config ] && grep -Eq '(token|client-key-data|password):' .kube/config && found .kube/config "a Kubernetes login"
-exit 0
-"#;
-
-/// A script printing each of a box's users, one a line: every member of
-/// [`link_sandbox_contract::box_users::GROUP`], and with `homes`
-/// (`/home`), every folder there but the SSH user's own, a removed
-/// user's kept one among them. The secret scan reads the SSH user's home
-/// alone, so an image of a box with users would carry their homes,
-/// Safes, keys and secrets unread.
-fn users_script(homes: Option<&str>) -> String {
-    let group = link_sandbox_contract::box_users::GROUP;
-    let mut script = format!("getent group {group} | cut -d: -f4 | tr ',' '\\n' | grep . || :\n");
-    if let Some(homes) = homes {
-        let homes = link_box::setup::quote(homes);
-        script += &format!(
-            "for d in {homes}/*; do\n\
-             \x20 [ -d \"$d\" ] && [ \"$d\" != \"$HOME\" ] && printf '%s\\n' \"${{d##*/}}\"\n\
-             done\n"
-        );
-    }
-    script + "exit 0\n"
-}
-
-/// The users of the box at `ip`, each once: those who log in, and with
-/// `homes`, every folder of a user in it ([`users_script`]).
-pub(crate) fn box_users(ip: &str, homes: Option<&str>) -> anyhow::Result<Vec<String>> {
-    let said = ssh::script_output(ip, &users_script(homes))?;
-    let mut users: Vec<String> = said.lines().map(clean).filter(|u| !u.is_empty()).collect();
-    users.sort_unstable();
-    users.dedup();
-    Ok(users)
-}
-
-/// The secrets on the box at `ip`: where other tools leave theirs
-/// ([`SECRETS`]), `~/<path> (<what>)`, and what Link's modules there
-/// keep ([`kept_secrets`]).
-fn secrets(ip: &str) -> anyhow::Result<Vec<String>> {
-    let said = ssh::script_output(ip, SECRETS)?;
-    let mut found: Vec<String> = said
-        .lines()
-        .filter_map(|l| l.split_once('\t'))
-        .map(|(path, what)| format!("~/{} ({})", clean(path), clean(what)))
-        .collect();
-    found.extend(kept_secrets(ip)?);
-    Ok(found)
-}
-
-/// What each of Link's modules on the box at `ip` keeps that an image
-/// must never carry, as each says (the box's `lnk uninstall --parts
-/// --json`, each part's secret paths): each that holds anything, `<path>
-/// (lnk's <part>)`. Every installed module is checked. A box whose lnk doesn't say refuses, so a
-/// module that moves its keys never makes this pass.
-fn kept_secrets(ip: &str) -> anyhow::Result<Vec<String>> {
-    let kept: link_core::uninstall::Kept = on_box(ip, "uninstall --parts --json")
-        .and_then(|said| Ok(serde_json::from_value(said)?))
-        .map_err(|err| {
-            link_format::refused(anyhow::anyhow!(
-                "the box's lnk didn't say what its modules keep (an lnk too early to say?): \
-                 run lnk box run <box> -- upgrade first: {err:#}"
-            ))
-        })?;
-    let script = held_script(&kept)?;
-    let said = ssh::script_output(ip, &script)?;
-    Ok(said
-        .lines()
-        .filter_map(|l| l.split_once('\t'))
-        .map(|(path, part)| format!("{} (lnk's {})", clean(path), clean(part)))
-        .collect())
-}
-
-/// A script printing `<path>\t<part>` for each of `kept`'s secret paths
-/// that holds anything: a folder with anything in it, or a file that
-/// isn't empty. One it can't look into (a folder above it, or itself,
-/// not this user's to search or read: a keeper's store, which is another
-/// user's) is taken as holding something, so the check fails closed. A
-/// path that isn't absolute, or holds a character no path of Link's
-/// does, refuses it.
-fn held_script(kept: &link_core::uninstall::Kept) -> anyhow::Result<String> {
-    let quote = |text: &str| format!("'{}'", text.replace('\'', r"'\''"));
-    let mut script = String::from(
-        "found() { printf '%s\\t%s\\n' \"$1\" \"$2\"; }\n\
-         hidden() { d=$(dirname \"$1\"); while [ \"$d\" != / ]; do \
-           if [ -e \"$d\" ] && ! [ -x \"$d\" ]; then return 0; fi; d=$(dirname \"$d\"); done; return 1; }\n\
-         held() { hidden \"$1\" && return 0; \
-           if [ -d \"$1\" ]; then { [ -r \"$1\" ] && [ -x \"$1\" ]; } || return 0; \
-           [ -n \"$(ls -A \"$1\" 2>/dev/null)\" ]; \
-           else [ -s \"$1\" ]; fi; }\n",
-    );
-    for part in &kept.parts {
-        ensure!(
-            !part.name.chars().any(char::is_control),
-            "the box's lnk named a part that isn't plain"
-        );
-        for path in part.secret_paths() {
-            let text = path.to_string_lossy();
-            ensure!(
-                path.is_absolute() && !text.chars().any(char::is_control),
-                "the box's lnk named a path that isn't plain: {}",
-                clean(&text)
-            );
-            script.push_str(&format!(
-                "held {p} && found {p} {name}\n",
-                p = quote(&text),
-                name = quote(&part.name)
-            ));
-        }
-    }
-    script.push_str("exit 0\n");
-    Ok(script)
-}
-
 /// `lnk box image create <box> <image> [--hash <hash>]`.
 pub fn create(
     out: &mut Out,
@@ -412,6 +295,7 @@ pub fn create(
             "start it first",
         ));
     }
+    crate::reaching::refuse_unstoppable(&machine, "save")?;
     let ip = crate::reachable(out, Some(name))?;
     // What runs on the box would run on each box from the image too, as
     // the same agent, with its keys and connections.
@@ -458,78 +342,46 @@ pub fn create(
                 .exit(Exit::Usage),
         ));
     }
-    // What a setup left on the disk would be in every box from it.
-    let found = secrets(&ip).within(format!("looking for secrets on {name} before it's saved"))?;
-    if !found.is_empty() {
+    // The keeper of secrets every Link box has, whose store an image would
+    // carry: asked to go, which it does only when it keeps nothing. Each
+    // box from the image makes its own at setup, and this one gets it back
+    // once saved, or refused.
+    let keeper = remove_keeper(&ip).within(format!(
+        "asking {name}'s keeper of secrets to go before it's saved"
+    ))?;
+    if keeper == Keeper::Keeps {
         return Err(said(
             Report::error(sentence!(
-                "Couldn't save {}, which holds secrets an image would carry to every box made from it.",
+                "Couldn't save {}, whose keeper of secrets still keeps some.",
                 &shown
             ))
             .why(prose!(
-                "Remove them from it, then save it again; a setup stage in a sandbox of its own keeps them off the disk."
+                "An image would carry them to every box made from it, so delete them there, then remove the keeper with lnk secret keeper delete: each box from the image makes its own."
             ))
-            .tail(link_format::Tail::last(&found.join("\n"), found.len()))
-            .next(cmd!("lnk box ssh {}", &shown), "remove them there")
+            .next(
+                cmd!("lnk box run {} -- secret list", &shown),
+                "see what it keeps",
+            )
+            .next(
+                cmd!("lnk box run {} -- secret keeper delete", &shown),
+                "remove the keeper once it keeps nothing",
+            )
             .exit(Exit::Usage),
         ));
     }
-    let disk = call(&machine, "describe")
-        .ok()
-        .and_then(|r| r.boxes.unwrap_or_default().into_iter().next())
-        .and_then(|f| f.disk_gb);
-    out.block(Note(sentence!(
-        "The disk of {} is saved as the image {} in your {} account {} ({}).",
-        &shown,
-        &image_name,
-        machine.kind.as_str(),
-        &account_name,
-        machine.place.as_str()
-    )));
-    out.now(
-        Fields::new()
-            .row(
-                "Downtime",
-                format!("{name} is stopped while it's saved, a few minutes, then started again"),
-            )
-            .row(
-                "Cost",
-                format!(
-                    "a copy of the disk{}, billed to that account by {} every month until you remove it",
-                    disk.map_or(String::new(), |gb| format!(" ({gb} GB)")),
-                    clean(&machine.kind)
-                ),
-            ),
-    );
-    if !out.asks(Question::confirm(sentence!("Save it?"), true).yes(yes))? {
-        return Err(said(Report::refusal(
-            Refuser::Person,
-            sentence!("Didn't save the image {}.", &image_name),
-        )));
+    let removed = keeper == Keeper::Removed;
+    let checked = confirm(out, &ip, &machine, &shown, &image_name, &account_name, yes);
+    if let Err(err) = checked {
+        if removed && let Err(again) = keeper_back(&ip) {
+            out.block(keeper_missing(&shown, &again));
+        }
+        return Err(err);
     }
     let mut steps = Steps::new(3);
-    // A box made with a deadline ends at it, by a timer on its disk: left
-    // out of the image, and put back once the box runs again.
-    let timed = ssh::script_output(&ip, &crate::setup::has_deadline())
-        .within("reading whether the box has a deadline")?
-        .trim()
-        == "timed";
-    ssh::script_output(&ip, crate::setup::WITHOUT_DEADLINE)
-        .within("leaving the box's deadline out of its image")?;
-    // The freed blocks of what was deleted (the old secrets among them)
-    // are dropped from the disk, where the cloud's copy can't read them.
-    // A disk that doesn't take it keeps them.
-    let _ = ssh::script_output(&ip, "sudo -n fstrim -a >/dev/null 2>&1 || true\n");
-    out.step(&mut steps, phrase!("Stopping {}", &shown));
-    call(&machine, "stop")?;
-    ssh::close(&ip);
-    Boxes::update(|boxes| {
-        if let Some(saved) = boxes.get_mut(name)
-            && saved.id == machine.id
-        {
-            saved.state = "stopped".into();
-        }
-    })?;
+    if let Err(err) = stop(out, &mut steps, &machine, &ip) {
+        still_running(out, &machine, &ip, removed);
+        return Err(err);
+    }
     let saving = out.wait_step(
         &mut steps,
         phrase!("Saving the disk of {} as {}", &shown, &image_name),
@@ -552,30 +404,129 @@ pub fn create(
     drop(saving);
     // Started again whatever came of saving: it was running.
     out.step(&mut steps, phrase!("Starting {} again", &shown));
-    let restarted = crate::restart(out, name).and_then(|ip| {
-        // Its deadline, as its first boot set it, kept.
-        if timed && let Some(until) = machine.deadline {
-            ssh::script_output(
-                &ip,
-                &link_cloud_contract::first_boot::deadline_script(until),
-            )
-            .within("putting the box's deadline back")?;
+    // Its start puts its deadline's timer back.
+    let restarted = crate::restart(out, name);
+    // Its swap, off since before the save.
+    if let Ok(ip) = &restarted {
+        link_format::Reported::reported(
+            ssh::script_output(ip, &link_box::setup::swap_back()),
+            "turn the box's swap back on",
+        );
+    }
+    // Its keeper, made again once it runs.
+    if removed {
+        let back = match &restarted {
+            Ok(ip) => keeper_back(ip),
+            Err(_) => Err(anyhow::anyhow!("the box didn't start again")),
+        };
+        if let Err(again) = back {
+            out.block(keeper_missing(&shown, &again));
         }
-        Ok(ip)
-    });
+    }
+    let timed = Boxes::load()?.get(name).is_none_or(|kept| !kept.timer_off);
+    saved_or_not(saved, restarted, timed, &shown, &image_name, &account_name)
+}
+
+/// What a box's checks and its person say before it's saved: refused
+/// when it holds secrets an image would carry, or the person says no.
+fn confirm(
+    out: &mut Out,
+    ip: &str,
+    machine: &link_box::state::Machine,
+    shown: &Name,
+    image_name: &Value,
+    account_name: &Name,
+    yes: bool,
+) -> anyhow::Result<()> {
+    let name = &machine.name;
+    // What a setup left on the disk would be in every box from it.
+    let found = secrets(ip).within(format!("looking for secrets on {name} before it's saved"))?;
+    if !found.is_empty() {
+        return Err(said(
+            Report::error(sentence!(
+                "Couldn't save {}, which holds secrets an image would carry to every box made from it.",
+                shown
+            ))
+            .why(prose!(
+                "Remove them from it, then save it again; a setup stage in a sandbox of its own keeps them off the disk."
+            ))
+            .tail(link_format::Tail::last(&found.join("\n"), found.len()))
+            .next(cmd!("lnk box ssh {}", shown), "remove them there")
+            .exit(Exit::Usage),
+        ));
+    }
+    let disk = call(machine, "describe")
+        .ok()
+        .and_then(|r| r.boxes.unwrap_or_default().into_iter().next())
+        .and_then(|f| f.disk_gb);
+    out.block(Note(sentence!(
+        "The disk of {} is saved as the image {} in your {} account {} ({}).",
+        shown,
+        image_name,
+        machine.kind.as_str(),
+        account_name,
+        machine.place.as_str()
+    )));
+    out.now(
+        Fields::new()
+            .row(
+                "Downtime",
+                format!("{name} is stopped while it's saved, a few minutes, then started again"),
+            )
+            .row(
+                "Cost",
+                format!(
+                    "a copy of the disk{}, billed to that account by {} every month until you remove it",
+                    disk.map_or(String::new(), |gb| format!(" ({gb} GB)")),
+                    clean(&machine.kind)
+                ),
+            ),
+    );
+    if !out.asks(Question::confirm(sentence!("Save it?"), true).yes(yes))? {
+        return Err(said(Report::refusal(
+            Refuser::Person,
+            sentence!("Didn't save the image {}.", image_name),
+        )));
+    }
+    Ok(())
+}
+
+/// What `lnk box image create` says once the box was stopped, saved and
+/// started again: the image saved, or what of the two failed. A box whose
+/// deadline isn't back (`timed`) may run all the same, with nothing to end
+/// it.
+fn saved_or_not(
+    saved: anyhow::Result<FoundImage>,
+    restarted: anyhow::Result<String>,
+    timed: bool,
+    shown: &Name,
+    image_name: &Value,
+    account_name: &Name,
+) -> anyhow::Result<Done> {
+    let start_it = match timed {
+        true => "start it",
+        false => "start it, and put its deadline back",
+    };
     let saved = match (saved, restarted) {
         (Ok(saved), Ok(_)) => saved,
         (Ok(_), Err(err)) => {
             return Err(said(
-                failed(
-                    sentence!(
-                        "Saved the image {}, but {} didn't start again.",
-                        &image_name,
-                        &shown
-                    ),
+                link_box::said::despite(
+                    match timed {
+                        true => sentence!(
+                            "Saved the image {}, but {} didn't start again.",
+                            image_name,
+                            shown
+                        ),
+                        false => sentence!(
+                            "Saved the image {}, but {} may be running with no deadline.",
+                            image_name,
+                            shown
+                        ),
+                    },
                     err,
                 )
-                .next(cmd!("lnk box start {}", &shown), "start it"),
+                .next(cmd!("lnk box start {}", shown), start_it),
             ));
         }
         (Err(err), Ok(_)) => {
@@ -583,33 +534,38 @@ pub fn create(
                 failed(
                     sentence!(
                         "Couldn't save the image, though {} is running again.",
-                        &shown
+                        shown
                     ),
                     err,
                 )
                 .next(
-                    cmd!("lnk box image list {}", &account_name),
+                    cmd!("lnk box image list {}", account_name),
                     "see which images exist",
                 ),
             ));
         }
         (Err(err), Err(again)) => {
             return Err(said(
-                failed(
-                    sentence!(
-                        "Couldn't save the image, and {} didn't start again.",
-                        &shown
-                    ),
+                link_box::said::despite(
+                    match timed {
+                        true => {
+                            sentence!("Couldn't save the image, and {} didn't start again.", shown)
+                        }
+                        false => sentence!(
+                            "Couldn't save the image, and {} may be running with no deadline.",
+                            shown
+                        ),
+                    },
                     err,
                 )
                 .why(words(&again))
-                .next(cmd!("lnk box start {}", &shown), "start it"),
+                .next(cmd!("lnk box start {}", shown), start_it),
             ));
         }
     };
     Ok(Done::success(sentence!(
         "The image {} is saved as {}{}.",
-        &image_name,
+        image_name,
         Value::from(clean(&saved.id)),
         match saved.place.is_empty() {
             true => String::new(),
@@ -617,11 +573,11 @@ pub fn create(
         }
     ))
     .next(
-        cmd!("lnk box create {} --image {}", &account_name, &image_name),
+        cmd!("lnk box create {} --image {}", account_name, image_name),
         "make a new box from it",
     )
     .next(
-        cmd!("lnk box image delete {} {}", &image_name, &account_name),
+        cmd!("lnk box image delete {} {}", image_name, account_name),
         "delete it",
     ))
 }
@@ -717,53 +673,6 @@ pub fn list(out: &mut Out, account_name: &str, hash: Option<&str>) -> anyhow::Re
     ))
 }
 
-/// `lnk box image delete <image> <cloud>`.
-pub fn delete(out: &mut Out, account_name: &str, image: &str, yes: bool) -> anyhow::Result<Done> {
-    let account = account(account_name)?;
-    let owner = need_owner()?;
-    let found = find(&account, &owner, image)?;
-    let shown = Value::from(image.to_string());
-    if !out.asks(
-        Question::confirm(
-            sentence!(
-                "Delete the image {} and its copy of the disk? Boxes made from it stay.",
-                &shown
-            ),
-            false,
-        )
-        .yes(yes),
-    )? {
-        return Err(said(
-            Report::refusal(
-                Refuser::Person,
-                sentence!("Didn't delete the image {}.", &shown),
-            )
-            .next(
-                cmd!("lnk box image list {}", Name::new("account", account_name)),
-                "list its images",
-            ),
-        ));
-    }
-    let deleting = out.activity(phrase!("Deleting the image {}", &shown));
-    let request = Request {
-        account: account.duplicate(),
-        place: Some(found.place.clone()).filter(|p| !p.is_empty()),
-        image: Some(found.id.clone()),
-        owner: Some(owner),
-        ..Request::default()
-    };
-    cloud::call(&account.kind, "image-remove", &request)?;
-    drop(deleting);
-    Ok(Done::success(sentence!(
-        "The image {} is gone, with its copy of the disk.",
-        &shown
-    ))
-    .next(
-        cmd!("lnk box image list {}", Name::new("account", account_name)),
-        "list its images",
-    ))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -807,6 +716,34 @@ mod tests {
         let said = run();
         assert!(said.lines().any(|l| l == "alice"), "{said}");
         assert!(said.lines().any(|l| l == "gone"), "{said}");
+    }
+
+    /// The script a forwarded port runs over goes on while the box has no
+    /// user of its own, and ends once it has one.
+    #[test]
+    fn a_forward_runs_until_the_box_has_a_user() {
+        let dir = link_test_kit::TempDir::new("until-users");
+        // No users the first two times it's asked, then one.
+        link_test_kit::write_program(
+            &dir.join("getent"),
+            format!(
+                "#!/bin/sh\necho >> {0}\n[ $(wc -l < {0}) -lt 3 ] && exit 2\n\
+                 echo 'lnk-users:x:990:alice'\n",
+                dir.join("asked").display()
+            ),
+        )
+        .unwrap();
+        let output = link_test_kit::env::command("/bin/sh", &dir)
+            .env("PATH", format!("{}:/usr/bin:/bin", dir.display()))
+            .arg("-c")
+            .arg(until_users(std::time::Duration::ZERO))
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            format!("\n\n{A_USER}\n")
+        );
     }
 
     /// The secrets script, run on a home folder like a box's: what it
@@ -873,6 +810,49 @@ mod tests {
         );
     }
 
+    /// A place the secrets script can't look into is said, never passed
+    /// over in silence: a login folder it can't list, and a folder its
+    /// search can't enter.
+    #[test]
+    fn a_place_the_scan_cant_read_is_said() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = link_test_kit::TempDir::new("unread");
+        let mode = |path: &std::path::Path, mode: u32| {
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
+        };
+        std::fs::create_dir_all(home.join(".aws/sso/cache")).unwrap();
+        std::fs::create_dir_all(home.join("locked/app")).unwrap();
+        mode(&home, 0o755);
+        mode(&home.join(".aws/sso/cache"), 0o000);
+        mode(&home.join("locked"), 0o000);
+        // As a box's user, never root, who can look into everything:
+        // nobody, when this runs as root.
+        let mut command = if unsafe { libc::geteuid() } == 0 {
+            let mut c = link_test_kit::env::command("setpriv", &home);
+            c.args([
+                "--reuid=65534",
+                "--regid=65534",
+                "--clear-groups",
+                "/bin/sh",
+            ]);
+            c
+        } else {
+            link_test_kit::env::command("/bin/sh", &home)
+        };
+        let output = command.arg("-c").arg(SECRETS).output().unwrap();
+        mode(&home.join(".aws/sso/cache"), 0o700);
+        mode(&home.join("locked"), 0o700);
+        assert!(output.status.success());
+        let said = String::from_utf8(output.stdout).unwrap();
+        let unread: Vec<&str> = said.lines().filter_map(|l| l.strip_prefix("!\t")).collect();
+        assert!(
+            unread.iter().any(|u| u.contains(".aws/sso/cache")),
+            "{said}"
+        );
+        assert!(unread.iter().any(|u| u.contains("locked")), "{said}");
+        assert!(scan::found_lines(&said).is_empty(), "{said}");
+    }
+
     /// What Link's modules keep, as each says: a secret path that holds
     /// anything is found, whatever its name, and one a module moves is
     /// found where it says; what isn't secret, or is empty, isn't; the
@@ -896,6 +876,10 @@ mod tests {
         put(".lnk/safe/accounts/accounts.toml", "token = \"x\"\n");
         put("Link/Agents/bob/notes.md", "hi");
         std::fs::create_dir_all(at(".lnk/data/agents/move")).unwrap();
+        // What an agent's move off the box leaves of its own folders:
+        // folders with nothing in them, which carry no secret.
+        std::fs::create_dir_all(at(".lnk/safe/agents/transfers/moved")).unwrap();
+        std::fs::create_dir_all(at(".lnk/safe/agents/credentials/main")).unwrap();
         let part = |name: &str, paths: &[&str], secrets: Option<&[&str]>| Part {
             name: name.into(),
             paths: paths.iter().map(|p| at(p)).collect(),
@@ -925,7 +909,12 @@ mod tests {
                 part("relay", &[".lnk/safe/accounts/accounts.toml"], None),
                 part(
                     "agents",
-                    &["Link/Agents", ".lnk/data/agents/move", ".lnk/safe/agents"],
+                    &[
+                        "Link/Agents",
+                        ".lnk/data/agents/move",
+                        ".lnk/safe/agents",
+                        ".lnk/safe/agents/credentials",
+                    ],
                     None,
                 ),
             ],

@@ -4,9 +4,25 @@ schema = 1
 type = "string"
 description = "The commit the program asking a question was built from, handed to the module answering it, which refuses the question when it was built from another."
 
+[defines.LNK_CORE_VERSION]
+type = "string"
+description = "The version of the `lnk` that runs a module, handed to that process alone, which refuses to run when its own is another."
+
 [defines.LNK_BUILD]
 type = "string"
 description = "The build a program is compiled as: `dev`, `staging` or `prod`, set by `lnk bundle create` as it compiles a bundle's programs and read as each is compiled. Left out, a build from source."
+
+[defines.LNK_BUNDLE_RELEASES]
+type = "string"
+description = "The release download source selected by the bundle's releases field, embedded when its programs are compiled. A runtime `LNK_RELEASES_URL` or a local release copy takes precedence."
+
+[defines.GH_TOKEN]
+type = "string"
+description = "The GitHub CLI's existing authentication token, forwarded only to that CLI when reading an authenticated GitHub release source. The normal GitHub CLI login is used when neither token variable is set."
+
+[defines.GITHUB_TOKEN]
+type = "string"
+description = "The GitHub CLI's alternate authentication token, forwarded only to that CLI when reading an authenticated GitHub release source."
 
 [defines.LNK_COMPONENTS]
 type = "string"
@@ -35,7 +51,7 @@ context = "runtime"
 
 [[uses]]
 name = "LNK_MODULES"
-access = ["read"]
+access = ["read", "unset"]
 context = "runtime"
 
 [[uses]]
@@ -65,3 +81,12 @@ context = "runtime"
 
 [readers]
 "release::source::cloud_command" = "Forward only the cloud CLI login variables enumerated by Cloud::cli when reading an authenticated release bucket."
+
+[defines.LNK_TEST_NEWER_COPY]
+type = "string"
+description = "Debug builds only: a program taken for root's copy of the one running, and compared with it as a released build's is."
+
+[[uses]]
+name = "LNK_SANDBOX_CALLER_ID"
+access = ["read", "set", "unset"]
+context = "runtime"

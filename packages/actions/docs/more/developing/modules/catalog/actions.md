@@ -111,22 +111,20 @@ An action's table holds its help and how it's offered. Every key but
   fewer than every one but those saying where or how a machine runs it,
   `format.toml`'s `[rest] never`.
 - **`control`:** `true` where it reads or writes a control file, which
-  steers Local Link. A control action is never a model's tool, only its
-  owner, a program, or a trigger calls its route, and no role a module ships holds it. `Catalog::is_control`
-  answers whether an action is one, for a check refusing to give it to a run.
+  steers Local Link. A control action is never a model's tool, and only its
+  owner, a program, or a trigger calls its route. A [role](access.md#roles) may hold
+  one, and `Catalog::is_control` answers whether an action is one, for a
+  check refusing to give it to a run.
+- **`takes`:** `true` where it, or a flag of it, takes something away from
+  what the module runs, such as a grant of an agent's, so nothing runs on
+  with it. A module that says it of one action says it of each that isn't
+  a `find`, so a new one is never forgotten.
 - **`route`** and **`tool`:** [how a bridge offers it](#routes) and [how a model calls it](tools.md).
 - **`diagnoses`:** on a `show` action, the kind of thing it diagnoses,
   such as `box` or `secret`. Given one by name, its `--json` is that
   thing's state, which [`lnk issue create`](../../../../../../../core/cli/docs/tooling/issue.md#report-a-bug) puts in a bug report.
 - **`next-modules`:** `true` on an action of core's leading into every
   module, as [`lnk up`](../../../../../../../docs/more/modules/install.md#pick-your-modules) does.
-
-### Reserved Fields
-
-An action's `resource`, the argument naming what it acts on, and the module's
-`[roles]`, the action collections it comes with by name, are kept for access
-control. The catalog reads them and checks their shape, and `Catalog::on` and
-`Catalog::role` answer from them, but no command acts on them yet.
 
 ## Runtime Arguments
 
@@ -170,7 +168,7 @@ refused when the module builds.
 ### Positionals
 
 Only a runtime argument is positional. The argument a person nearly
-always gives, such as the cloud in [`lnk box create aws`](../../../../../../../modules/compute/box/docs/services/boxes/guide.md#create-a-box), is its command's positional. Its flag,
+always gives, such as the cloud in [`lnk box create aws`](../../../../../../../modules/compute/box/docs/services/boxes/README.md#create-a-box), is its command's positional. Its flag,
 where it keeps one, is the optional strict form of the same argument. A
 switch is never positional and never required, and a positional has no
 short flag.

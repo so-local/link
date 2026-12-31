@@ -14,6 +14,7 @@ pub use link_model_contract as models;
 pub use link_sandbox_binding as bridge;
 pub use link_sandbox_client as sandbox;
 pub use link_store_contract::{files, storage, store};
+pub mod env_file;
 pub mod harness;
 pub use harness::*;
 /// Agent folders on the host.

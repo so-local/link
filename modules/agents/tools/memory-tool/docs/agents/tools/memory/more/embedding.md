@@ -15,11 +15,26 @@ words covers everything, and a search's reply says how much is embedded
 
 ### What Comes First
 
-Conversations and notes come first, then documents whose text was
-extracted from a PDF or a Word document, each newest first. A document
-the agent reads moves up beside the newest, so what it's working with is
-searched by meaning sooner. Triggers keep the queue as passages are
+What the last search's words matched comes first, with the documents the
+agent read since, so asking again finds them by meaning too. Then come
+conversations and notes, then documents whose text was extracted from a
+PDF or a Word document, each newest first. Triggers keep the queue as passages are
 written and embedded, in the index's `queue` table (`src/queue.rs`).
+
+### Openings Before the Rest
+
+The first passage of every conversation and note is embedded before any
+is read to its end. A hundred long notes hold thousands of passages, so
+what each is about is known within the first hundred, not once the
+newest few are finished.
+
+### How Long Is Left
+
+Each batch keeps the pace it took, a passage's time in microseconds,
+beside the counters. A search's reply multiplies it by what's left (`The
+rest will be ready in about 14 minutes`), and so does `lnk agent show`.
+Four processor threads embed about [five passages a second](../benchmarks.md#embedding-cost),
+so 4,000 passages take about 13 minutes.
 
 ### Picking a Batch
 
@@ -36,16 +51,17 @@ A service serves every agent of an owner, and one thread embeds for all
 of them (`queue::Embedding`). It takes a batch from each agent's index in
 turn, so one agent's large corpus doesn't hold up another's new note. An
 index whose model fails waits 5 s before its next turn, and the others
-go on. An index joins once its model answers, and leaves when it closes.
+go on. The service ends only once what it began to embed is finished,
+unless the model stops answering. An index joins once its model answers, and leaves when it closes.
 
 ## How Vectors Are Kept
 
-Each embedded passage keeps two forms of its vector, in two files beside
-the index (`index.sqlite.codes` and `index.sqlite.small`), never in the
-index and never loaded whole (`src/vectors.rs`). Both hold
-`[tool.memory] dimensions` of the model's (Link's specification sets
-256), so the target's 31 million passages take 1 GB of codes and 8 GB of
-small vectors.
+Each embedded passage keeps two compressed forms in files beside
+the catalog, rather than full floating-point vectors in memory.
+At 256 dimensions, a binary code uses 32 bytes and a small vector
+uses 272 bytes including its header. That arithmetic excludes the
+catalog and word index. [Storage Results](scale-run.md#storage-results)
+records actual allocated and logical sizes for the measured corpus.
 
 ### Binary Codes
 
@@ -53,16 +69,19 @@ A binary code keeps one bit a dimension, its sign: 32 bytes a passage at
 256 dimensions. A search by meaning compares its query's code with every
 code by counting the bits that differ, from the codes' file mapped
 rather than read, so its pages are the system's page cache, never a copy
-in the service.
+in the service. One pass over the file fills both the nearest and the
+distinct shortlists, and a filtered search skips the slots its filter
+leaves out. On SciFact, the shortlist and small vectors rank as exact
+cosine does, at nDCG@10 0.666 against 0.666.
 
 ### Small Vectors
 
 A small vector keeps one byte a dimension, with its scale. A search
-reads only those of the 400 codes nearest its query's (`rescore` in
-`src/limits.toml`), rescores them by their angle to the query, and
-ranks each document by its best. Over 3,000 generated vectors of 1,024
-dimensions, the true nearest is among the first ten in nearly every
-query, and a search reads no more small vectors than it rescores
+rescores at most 800 passages by their angle to the query: 400 nearest
+slots plus 400 representatives with distinct binary codes, deduplicated
+by slot. Repetition cannot consume the distinct pool. Both bounds are
+in `src/limits.toml`. Each document ranks by its best passage; the
+small vector reads remain bounded independently of corpus size
 (`the_true_nearest_is_found_from_codes_and_small_vectors`).
 
 ### Slots

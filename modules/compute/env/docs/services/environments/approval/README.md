@@ -2,8 +2,8 @@
 
 > Approvals Hand Over Secrets Only on Your Yes
 
-Manage the permission an environment file needs to receive secrets you
-hold. An approval ties the file and its environment name to a secret's
+**Manage the permission an environment file needs to receive secrets you
+hold.** An approval ties the file and its environment name to a secret's
 stable ID. Another path, a changed environment name, or a replaced secret
 needs a new approval. Edits at the same path and name keep the permission,
 so review the file before you run it.

@@ -1,26 +1,43 @@
 schema = 1
 
-[defines.LNK_TEST_NOTES_PARENT]
+[defines.LNK_TEST_MEMORY_EMBEDDINGS]
 type = "string"
-description = "A folder the notes test, on a Mac, saves beneath where memory's sandbox can't read it; the test runs only when it's set"
+description = "A real embedding recording to replay for memory algorithm comparisons; tests otherwise use the checked in recording when present"
+
+[defines.LNK_TEST_MEMORY_SCALE]
+type = "string"
+description = "The typed TOML settings for an explicitly invoked disk-adaptive memory benchmark"
 
 [[uses]]
-name = "LNK_TEST_NOTES_PARENT"
+name = "LNK_TEST_MEMORY_SCALE"
+access = ["read"]
+context = "test"
+
+[defines.LNK_TEST_MEMORY_BENCHMARK]
+type = "string"
+description = "The typed TOML settings for an explicitly invoked standard benchmark, LongMemEval or SciFact, in place of the checked in ones"
+
+[[uses]]
+name = "LNK_TEST_MEMORY_BENCHMARK"
+access = ["read"]
+context = "test"
+
+[defines.LNK_TEST_MEMORY_CAPTURE]
+type = "string"
+description = "The capture TOML for an explicitly invoked real local embedding recording"
+
+[[uses]]
+name = "LNK_TEST_MEMORY_EMBEDDINGS"
+access = ["read"]
+context = "test"
+
+[[uses]]
+name = "LNK_TEST_MEMORY_CAPTURE"
 access = ["read"]
 context = "test"
 
 [[uses]]
 name = "LNK_MEMORY_SPEC"
-access = ["read"]
-context = "runtime"
-
-[[uses]]
-name = "LNK_MEMORY_NOTES"
-access = ["read"]
-context = "runtime"
-
-[[uses]]
-name = "LNK_MEMORY_FROM"
 access = ["read"]
 context = "runtime"
 

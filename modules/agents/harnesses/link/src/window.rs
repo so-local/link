@@ -13,9 +13,11 @@ pub use link_model_contract::context::{IMAGE_TOKENS, PDF_TOKENS_MAX, text_tokens
 use serde::{Deserialize, Serialize};
 
 use crate::event::{self, Event, Kind, Part};
+use crate::waiting::{self, Places};
+use link_model_contract::chat::client::taken_back;
 
 /// About how many tokens `event` takes, of its text, its calls and the
-/// thinking sent back with them, its parts ([`part_tokens`]), and a few
+/// thinking its provider takes back with them, its parts ([`part_tokens`]), and a few
 /// for the message around it ([`text_tokens`]). None for a summary: it's
 /// sent at the window's head, in room of its own, never where it was
 /// written.
@@ -28,13 +30,21 @@ pub fn tokens(event: &Event) -> usize {
         .iter()
         .map(|c| text_tokens(&c.name) + text_tokens(&c.arguments.to_string()) + 4)
         .sum();
-    let thinking: usize = event
-        .thinking
-        .iter()
-        .map(|block| text_tokens(&block.to_string()))
-        .sum();
+    let thinking = thinking_tokens(taken_back(
+        &event.thinking,
+        event.provider.as_deref().unwrap_or_default(),
+    ));
     let parts: usize = event.parts.iter().map(part_tokens).sum();
-    text_tokens(&event.text) + calls + thinking + parts + 4
+    let note = event
+        .note
+        .as_deref()
+        .map_or(0, |note| text_tokens(note) + 4);
+    text_tokens(&event.text) + calls + thinking + parts + note + 4
+}
+
+/// About how many tokens `thinking`, the blocks of it sent back, takes.
+pub fn thinking_tokens<'a>(thinking: impl Iterator<Item = &'a serde_json::Value>) -> usize {
+    thinking.map(|block| text_tokens(&block.to_string())).sum()
 }
 
 /// About how many tokens `part` takes, from its kind and size: an image
@@ -66,22 +76,20 @@ pub fn steady(budget: usize) -> usize {
     budget / step * step
 }
 
-/// The index of the first event the prompt holds, within `budget`.
-///
-/// The drop points are fixed by the conversation itself: the first event
-/// at or after each multiple of half the budget, counting from the start.
-/// The window starts at the first drop point whose rest fits, moved on to
-/// a message of the owner's (never a tool's answer, whose call would be
-/// left out). Where no message of the owner's follows, as when one turn's
-/// calls answer more than the budget holds, it starts at the message that
-/// turn answers, and holds the turn whole past the budget. As events are
-/// added, it moves only when the rest outgrows the budget, and then by
-/// about half of it.
+/// The index of the message a prompt of `events` starts at to hold about
+/// `budget` of them, never inside a turn: the first at or after the walk's
+/// drop point ([`walk`]), else the nearest before it, else the first event.
 pub fn start(events: &[Event], budget: usize) -> usize {
-    match events.first() {
-        Some(first) => walk(events, &Mark::at(first, budget)).0,
-        None => 0,
-    }
+    let Some(first) = events.first() else {
+        return 0;
+    };
+    let Some((dropped, _)) = drop_point(events, &Mark::at(first, budget)) else {
+        return 0;
+    };
+    (dropped..events.len())
+        .find(|i| opens(events, *i))
+        .or_else(|| (0..dropped).rev().find(|i| opens(events, *i)))
+        .unwrap_or(0)
 }
 
 /// How far the walk to a window's start got: the event it goes on from,
@@ -107,14 +115,18 @@ pub struct Mark {
     /// The latest summary, which the window starts with; 0 for none.
     #[serde(default)]
     pub summary: u64,
+    /// The first message of the turn the window starts inside, sent before
+    /// it ([`asked`]); 0 where it starts at a message.
+    #[serde(default)]
+    pub asked: u64,
 }
 
 impl Mark {
     /// The first event a turn reads by this mark: where the window
-    /// starts, or the agent's last answer or the latest summary when
-    /// either is earlier.
+    /// starts, or the agent's last answer, the latest summary or the
+    /// message its turn answers when any is earlier.
     pub fn first(&self) -> u64 {
-        [self.seq, self.answered, self.summary]
+        [self.seq, self.answered, self.summary, self.asked]
             .into_iter()
             .filter(|seq| *seq > 0)
             .min()
@@ -145,6 +157,7 @@ impl Mark {
             next: (budget / 2).max(1),
             answered: 0,
             summary: 0,
+            asked: 0,
         }
     }
 
@@ -164,23 +177,59 @@ impl Mark {
     }
 }
 
+/// Whether a prompt may start at `events[i]`: a message of the owner's,
+/// but one steered in while a call ran, since the call's answer comes
+/// after it, and would be sent without its call.
+pub fn opens(events: &[Event], i: usize) -> bool {
+    let next = events[i..]
+        .iter()
+        .find(|e| matches!(e.role.as_str(), event::ASSISTANT | event::TOOL));
+    events[i].role == event::USER && next.is_none_or(|e| e.role != event::TOOL)
+}
+
 /// The index of the first event the prompt holds, walking on from
-/// `mark`, whose event is `events[0]`; and the mark to go on from next
-/// time.
+/// `mark`, whose event `events` holds, and the mark to go on from next time.
+///
+/// The drop points are fixed by the conversation itself: the first event
+/// at or after each multiple of half the budget, counting from the start.
+/// The window starts near the first drop point whose rest fits ([`near`]).
+/// As events are added, it moves only when the rest outgrows the budget,
+/// and then by about half of it.
 pub fn walk(events: &[Event], mark: &Mark) -> (usize, Mark) {
+    let from = events
+        .iter()
+        .position(|e| e.seq == mark.seq)
+        .unwrap_or_default();
+    let Some((dropped, passed)) = drop_point(&events[from..], mark) else {
+        return (from, mark.clone());
+    };
+    let start = near(events, from + dropped, mark.budget);
+    // Walked on from next time, never from past where the window starts.
+    let mut resume = passed
+        .into_iter()
+        .rev()
+        .find(|(i, _)| from + *i <= start)
+        .map_or_else(|| mark.clone(), |(_, resume)| resume);
+    let asked = asked(events, start).iter().map(|e| e.seq).min();
+    resume.asked = asked.unwrap_or(0);
+    (start, resume)
+}
+
+/// The index in `events`, whose first is `mark`'s, of the first drop point
+/// whose rest fits, with each one passed and the mark that goes on from it.
+/// None while all of it fits.
+fn drop_point(events: &[Event], mark: &Mark) -> Option<(usize, Vec<(usize, Mark)>)> {
     let budget = mark.budget;
     let sizes: Vec<usize> = events.iter().map(tokens).collect();
     let total = sizes
         .iter()
         .fold(mark.before, |sum, size| sum.saturating_add(*size));
     if total <= budget || events.is_empty() {
-        return (0, mark.clone());
+        return None;
     }
     let step = (budget / 2).max(1);
     let mut before = mark.before; // tokens before event `i`
     let mut next_drop = mark.next;
-    let mut start = events.len() - 1;
-    // Each drop point passed, by index, with the mark that goes on from it.
     let mut passed: Vec<(usize, Mark)> = Vec::new();
     for (i, size) in sizes.iter().enumerate() {
         if before >= next_drop {
@@ -201,28 +250,67 @@ pub fn walk(events: &[Event], mark: &Mark) -> (usize, Mark) {
                 .and_then(|n| n.checked_add(next_drop))
                 .unwrap_or(usize::MAX);
             if total - before <= budget {
-                start = i;
-                break;
+                return Some((i, passed));
             }
         }
         before = before.saturating_add(*size);
     }
-    // A window starts with the owner speaking: their next message, else,
-    // where the drop point fell inside a turn whose own calls outgrew the
-    // budget, the message that turn answers, whole. A window starting at
-    // a tool's answer would send it without its call, and the model would
-    // be asked with neither the question nor the answers.
-    let start = (start..events.len())
-        .find(|i| events[*i].role == event::USER)
-        .or_else(|| (0..start).rev().find(|i| events[*i].role == event::USER))
-        .unwrap_or(start);
-    // Walked on from next time, never from past where the window starts.
-    let resume = passed
-        .into_iter()
-        .rev()
-        .find(|(i, _)| *i <= start)
-        .map_or_else(|| mark.clone(), |(_, resume)| resume);
-    (start, resume)
+    Some((events.len() - 1, passed))
+}
+
+/// Where a window dropped to `events[dropped]` starts: at the next message
+/// that opens a turn, or, where a quarter of `budget` or more would leave
+/// with it, between two rounds of the turn it fell in, whose messages
+/// [`asked`] gives. Never at a tool's answer, whose call would be left out.
+fn near(events: &[Event], dropped: usize, budget: usize) -> usize {
+    let round = |i: &usize| events[*i].role == event::ASSISTANT;
+    let opening = (dropped..events.len()).find(|i| opens(events, *i));
+    let next = (dropped..opening.unwrap_or(events.len())).find(round);
+    let start = match (opening, next) {
+        (Some(opening), None) => return opening,
+        (Some(opening), Some(next)) => {
+            let leaves: usize = events[dropped..opening].iter().map(tokens).sum();
+            match leaves <= budget / 4 {
+                true => return opening,
+                false => next,
+            }
+        }
+        (None, Some(next)) => next,
+        (None, None) => (0..dropped)
+            .rev()
+            .find(|i| round(i) || opens(events, *i))
+            .unwrap_or(dropped),
+    };
+    // A turn's first round has nothing of its turn before it to leave: it
+    // starts at its message.
+    let earlier = events[..start].iter().rfind(|e| e.role == event::ASSISTANT);
+    match round(&start) && earlier.is_none_or(waiting::finished) {
+        true => (0..start)
+            .rev()
+            .find(|i| opens(events, *i))
+            .unwrap_or(start),
+        false => start,
+    }
+}
+
+/// The messages a window that starts at `events[start]` is sent first,
+/// where it starts inside a turn: those that turn answers which came before
+/// it, in the order the model read them. None where a turn starts there.
+pub fn asked(events: &[Event], start: usize) -> Vec<Event> {
+    let Some(first) = events.get(start) else {
+        return Vec::new();
+    };
+    let ended = events[..start].iter().rfind(|e| waiting::finished(e));
+    let read = ended.map_or(0, waiting::read_by);
+    let places = Places::of(events);
+    let mut asked: Vec<(u64, &Event)> = events
+        .iter()
+        .filter(|e| e.role == event::USER)
+        .filter_map(|e| Some((places.place(e)?, e)))
+        .filter(|(place, e)| *place > read && *place < first.seq && e.seq != first.seq)
+        .collect();
+    asked.sort_by_key(|(place, e)| (*place, e.seq));
+    asked.into_iter().map(|(_, e)| e.clone()).collect()
 }
 
 #[cfg(test)]
@@ -303,11 +391,11 @@ mod tests {
         for n in 1..=300 {
             events.extend(turn(n, 5 + (n as usize * 7) % 40));
             let mark_now = mark.take().unwrap_or_else(|| Mark::at(&events[0], budget));
-            let from = events.iter().position(|e| e.seq == mark_now.seq).unwrap();
-            let (start_here, next) = walk(&events[from..], &mark_now);
-            assert_eq!(from + start_here, start(&events, budget), "turn {n}");
+            let (start_here, next) = walk(&events, &mark_now);
+            let whole = walk(&events, &Mark::at(&events[0], budget));
+            assert_eq!(start_here, whole.0, "turn {n}");
             assert!(next.seq >= mark_now.seq);
-            assert!(next.seq <= events[from + start_here].seq);
+            assert!(next.seq <= events[start_here].seq);
             mark = Some(next);
         }
         assert!(mark.unwrap().seq > 100);
@@ -406,8 +494,70 @@ mod tests {
         let (walked, mark) = walk(&events, &Mark::at(&events[0], budget));
         assert_eq!(walked, first);
         assert!(mark.seq <= 7, "{mark:?}");
-        let from = events.iter().position(|e| e.seq == mark.seq).unwrap();
-        assert_eq!(from + walk(&events[from..], &mark).0, first);
+        assert_eq!(walk(&events, &mark).0, first);
+    }
+
+    /// A turn that goes on past the budget, round after round: the window
+    /// holds, starts between two of its rounds, never between a call and
+    /// its answer, and is sent the messages the turn answers first. It
+    /// moves rarely, and a mark walked on from finds it again.
+    #[test]
+    fn a_long_turns_window_holds() {
+        let budget = 1_000;
+        let mut events: Vec<Event> = (1..=3).flat_map(|n| turn(n, 10)).collect();
+        events.push(Event {
+            seq: 7,
+            ..Event::user("Build it.")
+        });
+        let mut mark = Mark::at(&events[0], budget);
+        let mut starts = Vec::new();
+        for n in 0..100u64 {
+            let seq = events.last().unwrap().seq;
+            let call = format!("c{n}");
+            events.push(Event {
+                seq: seq + 1,
+                role: event::ASSISTANT.into(),
+                calls: vec![event::Call {
+                    id: call.clone(),
+                    name: "sandbox__run".into(),
+                    ..Default::default()
+                }],
+                ..Event::default()
+            });
+            // Said while a call ran, and read by the next round.
+            if n == 40 {
+                events.push(Event {
+                    seq: seq + 2,
+                    ..Event::user("In blue.")
+                });
+            }
+            events.push(Event {
+                seq: events.last().unwrap().seq + 1,
+                role: event::TOOL.into(),
+                call: Some(call),
+                text: "part ".repeat(50),
+                ..Event::default()
+            });
+            let (start, next) = walk(&events, &mark);
+            assert_eq!(start, walk(&events, &Mark::at(&events[0], budget)).0);
+            let kept: usize = events[start..].iter().map(tokens).sum();
+            assert!(kept <= budget, "round {n}: {kept} tokens kept");
+            assert_ne!(events[start].role, event::TOOL, "round {n}");
+            let asked = asked(&events, start);
+            if events[start].seq > 7 {
+                assert_eq!(asked[0].text, "Build it.", "round {n}");
+                assert_eq!(next.first(), 7);
+            }
+            if start > 100 {
+                assert_eq!(asked.len(), 2, "{asked:?}");
+            }
+            starts.push(start);
+            mark = next;
+        }
+        assert!(starts.windows(2).all(|w| w[0] <= w[1]));
+        let moves = starts.windows(2).filter(|w| w[0] != w[1]).count();
+        assert!((5..=20).contains(&moves), "{moves} moves");
+        assert!(mark.fits(1 << 20));
     }
 
     #[test]

@@ -144,7 +144,13 @@ fn a_sandboxed_agent_searches_memory_through_the_tool_bridge() {
         "{text}"
     );
     let search = line(&text, "SEARCH");
-    let results = search["result"]["structuredContent"]["results"]
+    // An outside client is given the fenced text, and no copy beside it.
+    assert!(
+        search["result"].get("structuredContent").is_none(),
+        "{text}"
+    );
+    let search = crate::document(&search);
+    let results = search["results"]
         .as_array()
         .unwrap_or_else(|| panic!("{text}"));
     let mut kinds: Vec<&str> = results
@@ -160,5 +166,5 @@ fn a_sandboxed_agent_searches_memory_through_the_tool_bridge() {
         "{text}"
     );
     let list = line(&text, "LIST");
-    assert_eq!(list["result"]["structuredContent"]["total"], 1, "{text}");
+    assert_eq!(crate::document(&list)["total"], 1, "{text}");
 }

@@ -50,22 +50,54 @@ pub fn image_tags(tags: &BTreeMap<String, String>) -> anyhow::Result<String> {
     Ok(serde_json::to_string(&specs)?)
 }
 
+/// Tag `key` of `resource`, empty for none.
+fn tag(resource: &serde_json::Value, key: &str) -> String {
+    resource["Tags"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|t| t["Key"] == key)
+        .and_then(|t| t["Value"].as_str())
+        .unwrap_or_default()
+        .to_string()
+}
+
+/// Whether `id` is a snapshot's.
+fn is_snapshot(id: &str) -> bool {
+    id.strip_prefix("snap-")
+        .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
+/// The image `snapshot` was made with, as its description says
+/// (`Created by CreateImage(<instance>) for <image>`).
+fn image_of(snapshot: &serde_json::Value) -> Option<&str> {
+    snapshot["Description"]
+        .as_str()
+        .and_then(|said| said.split(") for ").nth(1))
+        .and_then(|said| said.split_whitespace().next())
+        .filter(|image| check_id(image).is_ok())
+}
+
+/// A snapshot in `region` whose image is gone.
+fn leftover(snapshot: &serde_json::Value, region: &str) -> FoundImage {
+    FoundImage {
+        id: snapshot["SnapshotId"].as_str().unwrap_or_default().into(),
+        name: tag(snapshot, "lnk-image"),
+        place: region.to_string(),
+        state: "leftover".into(),
+        disk_gb: snapshot["VolumeSize"].as_u64(),
+        arch: None,
+        created: snapshot["StartTime"].as_str().map(str::to_string),
+        hash: None,
+    }
+}
+
 /// An image as `describe-images` says it is, in `region`.
 pub fn found_image(image: &serde_json::Value, region: &str) -> FoundImage {
-    let tag = |key: &str| {
-        image["Tags"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|t| t["Key"] == key)
-            .and_then(|t| t["Value"].as_str())
-            .unwrap_or_default()
-            .to_string()
-    };
     let disk_gb = root(image).and_then(|m| m["Ebs"]["VolumeSize"].as_u64());
     FoundImage {
         id: image["ImageId"].as_str().unwrap_or_default().into(),
-        name: tag("lnk-image"),
+        name: tag(image, "lnk-image"),
         place: region.to_string(),
         state: match image["State"].as_str().unwrap_or("unknown") {
             "available" => "ready".into(),
@@ -79,7 +111,7 @@ pub fn found_image(image: &serde_json::Value, region: &str) -> FoundImage {
             .as_str()
             .map(str::to_string)
             .filter(|c| !c.is_empty()),
-        hash: link_cloud_contract::said(tag(link_cloud_contract::IMAGE_HASH)),
+        hash: link_cloud_contract::said(tag(image, link_cloud_contract::IMAGE_HASH)),
     }
 }
 
@@ -227,6 +259,71 @@ impl Aws {
         if let Some(owner) = owner {
             crate::boxes::tag_value(owner)?;
         }
+        let filter = owner.map(|owner| format!("Name=tag:lnk-owner,Values={owner}"));
+        let mut asked = vec!["describe-images", "--owners", "self"];
+        if let Some(filter) = &filter {
+            asked.extend(["--filters", filter, "Name=tag-key,Values=lnk-image"]);
+        }
+        let mut found: Vec<FoundImage> = self
+            .in_regions(regions, &asked)?
+            .iter()
+            .flat_map(|(region, listed)| {
+                let images = listed["Images"].as_array().into_iter().flatten();
+                images.map(|image| found_image(image, region))
+            })
+            .collect();
+        found.sort_by(|a, b| a.name.cmp(&b.name).then(a.place.cmp(&b.place)));
+        Ok(found)
+    }
+
+    /// The snapshots of `owner`'s images that are gone: left by a removal
+    /// cut short, or by an AMI deregistered in AWS's console, and billed
+    /// still. In `regions`, as [`Aws::images`].
+    pub fn leftovers(&self, owner: &str, regions: &[String]) -> anyhow::Result<Vec<FoundImage>> {
+        crate::boxes::tag_value(owner)?;
+        let filter = format!("Name=tag:lnk-owner,Values={owner}");
+        let filters = ["--filters", &filter, "Name=tag-key,Values=lnk-image"];
+        let snapshots = [&["describe-snapshots", "--owner-ids", "self"][..], &filters].concat();
+        let mut found: Vec<FoundImage> = Vec::new();
+        for (region, listed) in self.in_regions(regions, &snapshots)? {
+            let left: Vec<&serde_json::Value> = listed["Snapshots"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|snapshot| snapshot["State"] == "completed")
+                .collect();
+            if left.is_empty() {
+                continue;
+            }
+            // One still in an image goes with it.
+            let images = [&["describe-images", "--owners", "self"][..], &filters].concat();
+            let held: Vec<String> = self
+                .in_regions(std::slice::from_ref(&region), &images)?
+                .iter()
+                .flat_map(|(_, listed)| listed["Images"].as_array().into_iter().flatten())
+                .filter_map(|image| image["ImageId"].as_str().map(str::to_string))
+                .collect();
+            for snapshot in left {
+                match image_of(snapshot) {
+                    Some(image) if !held.iter().any(|id| id == image) => {
+                        found.push(leftover(snapshot, &region));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        found.sort_by(|a, b| a.name.cmp(&b.name).then(a.place.cmp(&b.place)));
+        Ok(found)
+    }
+
+    /// What `aws ec2 <asked>` lists in each of `regions` ([`AT_ONCE`] at a
+    /// time), or, with none, in every region the account has enabled and
+    /// lets this login look in.
+    fn in_regions(
+        &self,
+        regions: &[String],
+        asked: &[&str],
+    ) -> anyhow::Result<Vec<(String, serde_json::Value)>> {
         let every = regions.is_empty();
         let regions = match every {
             false => regions.to_vec(),
@@ -240,26 +337,15 @@ impl Aws {
         for region in &regions {
             crate::boxes::tag_value(region)?;
         }
-        let filter = owner.map(|owner| format!("Name=tag:lnk-owner,Values={owner}"));
         let mut answers = Vec::new();
         for some in regions.chunks(AT_ONCE) {
             answers.extend(std::thread::scope(|scope| {
                 let asking: Vec<_> = some
                     .iter()
                     .map(|region| {
-                        let filter = &filter;
                         scope.spawn(move || {
-                            let mut args = vec![
-                                "ec2",
-                                "describe-images",
-                                "--region",
-                                region,
-                                "--owners",
-                                "self",
-                            ];
-                            if let Some(filter) = filter {
-                                args.extend(["--filters", filter, "Name=tag-key,Values=lnk-image"]);
-                            }
+                            let mut args = vec!["ec2", asked[0], "--region", region];
+                            args.extend(&asked[1..]);
                             self.cli.json(&args)
                         })
                     })
@@ -276,17 +362,13 @@ impl Aws {
         }
         let mut found = Vec::new();
         let mut denied = Vec::new();
-        for (region, listed) in regions.iter().zip(answers) {
-            let listed = match listed {
-                Ok(listed) => listed,
+        for (region, listed) in regions.into_iter().zip(answers) {
+            match listed {
+                Ok(listed) => found.push((region, listed)),
                 Err(err) if every && format!("{err:#}").contains("UnauthorizedOperation") => {
-                    denied.push(region.as_str());
-                    continue;
+                    denied.push(region);
                 }
                 Err(err) => return Err(err),
-            };
-            for image in listed["Images"].as_array().into_iter().flatten() {
-                found.push(found_image(image, region));
             }
         }
         if !denied.is_empty() {
@@ -295,25 +377,23 @@ impl Aws {
                 denied.join(", ")
             )));
         }
-        found.sort_by(|a, b| a.name.cmp(&b.name).then(a.place.cmp(&b.place)));
         Ok(found)
     }
 
     /// Deregisters image `id` and deletes its snapshots, if it's one Link
-    /// made for `owner` (tagged so); gone already is done.
+    /// made for `owner` (tagged so); gone already, its snapshots left by a
+    /// removal cut short go. `id` may be such a snapshot's own, as
+    /// [`Aws::leftovers`] gave it.
     pub fn remove_image(&self, id: &str, owner: &str) -> anyhow::Result<()> {
+        if is_snapshot(id) {
+            return self.remove_leftover(id, owner);
+        }
         let Some(image) = self.own_image(id)? else {
-            return Ok(());
+            return self.delete_snapshots(id, &self.left_behind(id, owner)?);
         };
         let found = found_image(&image, &self.region);
-        let tagged =
-            |key: &str, value: Option<&str>| {
-                image["Tags"].as_array().into_iter().flatten().any(|t| {
-                    t["Key"] == key && value.is_none_or(|v| t["Value"].as_str() == Some(v))
-                })
-            };
         ensure!(
-            !found.name.is_empty() && tagged("lnk-owner", Some(owner)),
+            !found.name.is_empty() && tag(&image, "lnk-owner") == owner,
             "image {id} isn't one Link made for you: it's left as it is"
         );
         let snapshots: Vec<String> = image["BlockDeviceMappings"]
@@ -321,18 +401,73 @@ impl Aws {
             .into_iter()
             .flatten()
             .filter_map(|m| m["Ebs"]["SnapshotId"].as_str())
-            .filter(|s| {
-                s.strip_prefix("snap-")
-                    .is_some_and(|h| h.bytes().all(|b| b.is_ascii_hexdigit()))
-            })
+            .filter(|s| is_snapshot(s))
             .map(str::to_string)
             .collect();
         self.cli
             .run(&["ec2", "deregister-image", "--image-id", id])?;
+        self.delete_snapshots(id, &snapshots)
+    }
+
+    /// Deletes snapshot `id`, if it's one Link made for `owner` whose
+    /// image is gone; gone already is done.
+    fn remove_leftover(&self, id: &str, owner: &str) -> anyhow::Result<()> {
+        let found = match self.cli.json(&[
+            "ec2",
+            "describe-snapshots",
+            "--owner-ids",
+            "self",
+            "--snapshot-ids",
+            id,
+        ]) {
+            Err(err) if format!("{err:#}").contains("InvalidSnapshot.NotFound") => return Ok(()),
+            found => found?,
+        };
+        let snapshot = &found["Snapshots"][0];
+        let image = image_of(snapshot).filter(|_| {
+            !tag(snapshot, "lnk-image").is_empty() && tag(snapshot, "lnk-owner") == owner
+        });
+        let Some(image) = image else {
+            bail!("snapshot {id} isn't one Link made for you: it's left as it is");
+        };
+        ensure!(
+            self.own_image(image)?.is_none(),
+            "snapshot {id} is still in image {image}: delete the image, and it goes too"
+        );
+        self.delete_snapshots(image, &[id.to_string()])
+    }
+
+    /// The snapshots of image `id`, itself gone: those Link tagged for an
+    /// image of `owner`'s, whose description says they were made with it
+    /// (`Created by CreateImage(<instance>) for <image>`).
+    fn left_behind(&self, id: &str, owner: &str) -> anyhow::Result<Vec<String>> {
+        crate::boxes::tag_value(owner)?;
+        let listed = self.cli.json(&[
+            "ec2",
+            "describe-snapshots",
+            "--owner-ids",
+            "self",
+            "--filters",
+            &format!("Name=tag:lnk-owner,Values={owner}"),
+            "Name=tag-key,Values=lnk-image",
+            &format!("Name=description,Values=Created by CreateImage(*) for {id}*"),
+        ])?;
+        Ok(listed["Snapshots"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|snapshot| image_of(snapshot) == Some(id))
+            .filter_map(|snapshot| snapshot["SnapshotId"].as_str())
+            .map(str::to_string)
+            .collect())
+    }
+
+    /// Deletes `snapshots`, image `id`'s; gone already is done.
+    fn delete_snapshots(&self, id: &str, snapshots: &[String]) -> anyhow::Result<()> {
         for snapshot in snapshots {
             match self
                 .cli
-                .run(&["ec2", "delete-snapshot", "--snapshot-id", &snapshot])
+                .run(&["ec2", "delete-snapshot", "--snapshot-id", snapshot])
             {
                 Err(err) if err.to_string().contains("InvalidSnapshot.NotFound") => {}
                 other => {

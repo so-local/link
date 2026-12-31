@@ -10,12 +10,18 @@ use link_format::{
 use link_model::cli::{self, Command};
 use link_model::{added, constants, discover, install};
 
+mod reading;
+
 fn main() -> std::process::ExitCode {
     // Safe to hold a secret before anything else: no core dump, no other
     // process of this user reading it.
     link_secretive::process::guard();
-    link_core::saved::own(&[link_model::added::saved, link_model_contract::facts_saved]);
-    link_core::describe_component!();
+    link_core::saved::own(&[
+        link_model::added::saved,
+        link_model_contract::facts_saved,
+        link_model_contract::policy::saved,
+    ]);
+    link_core::describe_component!(link_model_contract::policy::Policy);
     link_settings::output::run(|out| {
         // Its runtime after it, so the guard took its secrets on one thread.
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -27,7 +33,31 @@ fn main() -> std::process::ExitCode {
 }
 
 async fn try_main(out: &mut Out) -> Result<Done, Report> {
-    let command = cli::parse().command.command;
+    let parsed = cli::parse();
+    if let Command::RecommendationsSpecShow(given) = &parsed.command.command {
+        let shown = if given.thing.is_none() && given.spec.is_none() && parsed.fields.is_empty() {
+            let policy = link_model_contract::policy::load()?;
+            if given.output.json {
+                let format =
+                    <link_model_contract::policy::Policy as link_spec::Specification>::format();
+                String::from_utf8(format.print_json(&policy)?)
+                    .within("encoding the model recommendations")?
+            } else {
+                link_spec::print_spec(&policy)?
+            }
+        } else {
+            link_spec::show::<link_model_contract::policy::Policy>(given, &parsed.fields, None)?
+        };
+        if given.output.json {
+            out.reply(
+                &serde_json::from_str::<serde_json::Value>(&shown).map_err(anyhow::Error::from)?,
+            );
+        } else {
+            out.data(shown.as_bytes());
+        }
+        return Ok(Done::shown());
+    }
+    let command = parsed.command.command;
     if matches!(
         &command,
         Command::ModelUsage(_)
@@ -43,6 +73,8 @@ async fn try_main(out: &mut Out) -> Result<Done, Report> {
         return Err(link_model::cli_api::missing_context());
     }
     match command {
+        Command::RecommendationsSpecShow(_) => unreachable!("handled before model commands"),
+        Command::RecommendationsList(args) => return recommendations(out, &args, &parsed.fields),
         // A chat's model commands are its harness's to run, never parsed
         // here: their surfaces leave out the command line.
         Command::ModelGet(_) | Command::ModelHelp(_) | Command::ModelSet(_) => {
@@ -95,7 +127,7 @@ async fn try_main(out: &mut Out) -> Result<Done, Report> {
         Command::ModelList(args) => return list(out, args.start).await,
         Command::RuntimeList(args) => {
             if args.start {
-                start_installed(out).await;
+                install::start_installed(out).await;
             }
             // Every runtime: each found, and each the owner added
             // (`lnk model runtime add`), answering or not, so a name two
@@ -122,15 +154,10 @@ async fn try_main(out: &mut Out) -> Result<Done, Report> {
             return add(out, &args.url, &args.name).await;
         }
         Command::RuntimeRemove(args) => return remove(&args.name).await,
+        Command::ProviderSet(args) => return provider_set(args.provider, args.kind),
         Command::Uninstall(given) => {
-            let kept = install::kept(&link_files::home_dir());
-            // Ollama's models go through its API before the files go.
-            let delete = |picked: &[String]| {
-                tokio::task::block_in_place(|| {
-                    tokio::runtime::Handle::current().block_on(install::delete_parts(picked))
-                })
-            };
-            link_core::uninstall::run(&given, &kept, || Ok(()), delete)
+            let kept = install::kept();
+            link_core::uninstall::run(&given, &kept, || Ok(()), |_| Ok(()))
                 .within("removing what the models module installed")?;
             return Ok(Done::shown());
         }
@@ -184,6 +211,9 @@ async fn try_main(out: &mut Out) -> Result<Done, Report> {
 
 /// `lnk model list`: the names of the models running here.
 async fn list(out: &mut Out, start: bool) -> Result<Done, Report> {
+    let nothing = sentence!("No model runtime is running on this machine.");
+    // What to say of none listed, and of a program that wasn't asked.
+    let (mut none, mut others) = (nothing, None);
     let listed: Vec<String> = if let Ok(url) = std::env::var("LNK_MODEL_URL") {
         link_model_contract::chat::client::canonical::get(
             &link_model_contract::chat::client::canonical::client()?,
@@ -193,10 +223,18 @@ async fn list(out: &mut Out, start: bool) -> Result<Done, Report> {
         .await?
     } else {
         if start {
-            start_installed(out).await;
+            install::start_installed(out).await;
         }
-        let mut names: Vec<String> = discover::discover()
-            .await
+        let runtimes = discover::discover().await;
+        if !runtimes.is_empty() {
+            let named: Vec<String> = runtimes
+                .iter()
+                .map(|runtime| format!("{} at {}", clean(&runtime.name), runtime.base_url))
+                .collect();
+            none = Sentence::adopt(&format!("No models yet. Running: {}", named.join(", ")));
+        }
+        others = discover::others_said();
+        let mut names: Vec<String> = runtimes
             .into_iter()
             .flat_map(|runtime| runtime.models)
             .filter(|name| link_model_contract::show::plain_name(name))
@@ -206,11 +244,14 @@ async fn list(out: &mut Out, start: bool) -> Result<Done, Report> {
         names
     };
     answer::reply::<cli::Names>(out, &listed)?;
-    let mut table = Table::new(["Model"], Sentence::adopt(&discover::nothing_running()));
+    let mut table = Table::new(["Model"], none);
     for name in &listed {
         table.row([Name::new("model", clean(name))]);
     }
     out.block(table);
+    if let Some(said) = others {
+        out.block(Note(Sentence::adopt(&said)));
+    }
     Ok(match listed.first() {
         Some(first) => Done::shown().next(
             cmd!(
@@ -239,6 +280,7 @@ states! {
 
 /// `lnk model serve`: a model's API on this machine, until stopped.
 async fn serve(out: &mut Out, args: cli::ModelServeArgs) -> Result<Done, Report> {
+    link_format::daemon::keeps_running();
     let cli::ModelServeArgs {
         upstream,
         model,
@@ -309,7 +351,10 @@ async fn serve(out: &mut Out, args: cli::ModelServeArgs) -> Result<Done, Report>
             },
         )?;
         Some(tokio::spawn(async {
-            let _ = tokio::io::copy(&mut tokio::io::stdin(), &mut tokio::io::sink()).await;
+            link_format::Reported::reported(
+                tokio::io::copy(&mut tokio::io::stdin(), &mut tokio::io::sink()).await,
+                "drain the model server's input",
+            );
         }))
     } else {
         None
@@ -326,7 +371,9 @@ async fn serve(out: &mut Out, args: cli::ModelServeArgs) -> Result<Done, Report>
             let (gone, owner_gone) = tokio::sync::oneshot::channel();
             let serving = link_model::serve(listener, target.service, async move {
                 let _ = closed.await;
-                let _ = gone.send(());
+                if gone.send(()).is_err() {
+                    link_format::aside_failed("send to a listener", &"nothing is listening");
+                }
             });
             tokio::pin!(serving);
             tokio::select! {
@@ -347,28 +394,18 @@ async fn serve(out: &mut Out, args: cli::ModelServeArgs) -> Result<Done, Report>
     Ok(Done::shown())
 }
 
-/// `lnk model list --start`: an installed Ollama that isn't running,
-/// started.
-async fn start_installed(out: &mut Out) {
-    if install::ollama_running().await {
-        return;
-    }
-    if let Some(ollama) = install::ollama_installed() {
-        let _wait = out.activity(phrase!("Starting Ollama"));
-        install::start_ollama(&ollama).await;
-    }
-}
-
 async fn models(out: &mut Out) -> Result<Done, Report> {
     let listed = discover::inventory(discover::discover().await, &added::load());
     // Added addresses list even while nothing answers there.
     let (runtimes, silent): (Vec<_>, Vec<_>) = listed.into_iter().partition(|l| l.answering);
     let runtimes: Vec<_> = runtimes.into_iter().map(|l| l.runtime).collect();
     let silent: Vec<_> = silent.into_iter().map(|l| l.runtime).collect();
-    let stopped = !install::ollama_running().await && install::ollama_installed().is_some();
+    let stopped = install::yours().is_ok()
+        && !install::ollama_running().await
+        && install::ollama_installed().is_some();
     let mut table = Table::new(
         ["Model", "Runtime", "Address", "State"],
-        Sentence::adopt(&discover::nothing_running()),
+        sentence!("No model runtime is running on this machine."),
     );
     for runtime in &runtimes {
         let at = || {
@@ -406,6 +443,9 @@ async fn models(out: &mut Out) -> Result<Done, Report> {
     }
     let empty = table.is_empty();
     out.block(table);
+    if let Some(said) = discover::others_said() {
+        out.block(Note(Sentence::adopt(&said)));
+    }
     let first = runtimes.iter().flat_map(|r| r.models.first()).next();
     Ok(match (first, empty, stopped) {
         (Some(model), _, _) => Done::shown()
@@ -504,6 +544,37 @@ async fn remove(name: &str) -> Result<Done, Report> {
     )
 }
 
+/// `lnk model provider set`.
+fn provider_set(
+    provider: link_model_contract::stand_in::HostedProvider,
+    kind: link_model_contract::stand_in::ProviderKind,
+) -> Result<Done, Report> {
+    use link_actions::value::Words;
+    use link_model_contract::stand_in::ProviderKind;
+    added::set_provider(provider, kind).map_err(|why| {
+        Report::error(Sentence::adopt(&format!("{why:#}"))).next(
+            cmd!(
+                "lnk model provider set {} --kind {}",
+                provider.word(),
+                kind.word()
+            ),
+            "try again",
+        )
+    })?;
+    let said = match kind {
+        ProviderKind::StandIn => sentence!(
+            "{}'s models answer from the stand-in on this machine, with no key and nothing spent.",
+            Foreign::new(provider.word())
+        ),
+        ProviderKind::Hosted => sentence!(
+            "{}'s models go to {} again, with your key.",
+            Foreign::new(provider.word()),
+            Foreign::new(provider.word())
+        ),
+    };
+    Ok(Done::success(said).next(cmd!("lnk model list"), "list the models"))
+}
+
 /// `lnk model install`.
 async fn install_model(out: &mut Out, model: Option<String>, yes: bool) -> Result<Done, Report> {
     let model = match model {
@@ -533,6 +604,15 @@ async fn install_model(out: &mut Out, model: Option<String>, yes: bool) -> Resul
         install::pull(out, install::OLLAMA, &model).await?;
         sentence!("Installed {}.", &shown)
     };
+    let readers = link_model_contract::readers::QUESTION
+        .ask(&link_model_contract::readers::ReadersAsk {
+            model: model.clone(),
+        })
+        .into_iter()
+        .map(|answer| answer.reply);
+    for note in reading::still_reading(readers) {
+        out.block(note);
+    }
     Ok(Done::success(done)
         .next(
             cmd!(
@@ -544,9 +624,24 @@ async fn install_model(out: &mut Out, model: Option<String>, yes: bool) -> Resul
         .next(cmd!("lnk model serve --model {}", &shown), "serve it here"))
 }
 
+/// The refusal for `model` when a runtime other than Ollama serves it.
+async fn served_elsewhere(model: &str) -> Result<(), Report> {
+    match discover::held_elsewhere(&discover::discover().await, model) {
+        Some(why) => Err(Report::error(Sentence::adopt(&why))
+            .exit(Exit::Usage)
+            .next(cmd!("lnk model runtime list"), "see each runtime")),
+        None => Ok(()),
+    }
+}
+
 /// `lnk model delete`: a model deleted from Ollama.
 async fn delete(out: &mut Out, model: &str, yes: bool) -> Result<Done, Report> {
+    if let Err(theirs) = install::yours() {
+        served_elsewhere(model).await?;
+        return Err(theirs);
+    }
     let Some(ollama) = discover::probe_one("Ollama", install::OLLAMA).await else {
+        served_elsewhere(model).await?;
         return Err(Report::error(sentence!(
             "Ollama isn't running here, and Link removes only Ollama's models."
         ))
@@ -555,7 +650,11 @@ async fn delete(out: &mut Out, model: &str, yes: bool) -> Result<Done, Report> {
             "start Ollama, if it is installed",
         ));
     };
-    let (_, id) = discover::find_model(std::slice::from_ref(&ollama), model).map_err(|why| {
+    let found = discover::find_model(std::slice::from_ref(&ollama), model);
+    if found.is_err() {
+        served_elsewhere(model).await?;
+    }
+    let (_, id) = found.map_err(|why| {
         Report::error(Sentence::adopt(&why.to_string()))
             .next(cmd!("lnk model list"), "see the models that run here")
     })?;
@@ -631,4 +730,261 @@ fn show(out: &mut Out, shown: &link_model_contract::show::Shown) -> Result<Done,
     }
     out.block(fields);
     Ok(Done::shown().next(cmd!("lnk model list"), "see the models that run here"))
+}
+
+/// `lnk model recommendations list`: the rows the picker shows for a
+/// service and level, cheapest first, from the facts alone. With `--all`,
+/// every model your filters and `--maker` leave, with every column, those
+/// restricted or outside Link's own window among them.
+fn recommendations(
+    out: &mut Out,
+    args: &link_model::cli::RecommendationsListArgs,
+    fields: &link_spec::FieldFlags,
+) -> Result<Done, Report> {
+    use link_model::cli::RecommendationsListArgsLevel as Asked;
+    use link_model_contract::policy::{self, Level};
+    use link_model_contract::resolve::{self, Outcome, Request};
+    let level = match args.level {
+        Asked::Min => Level::Min,
+        Asked::Low => Level::Low,
+        Asked::Medium => Level::Medium,
+        Asked::High => Level::High,
+        Asked::Max => Level::Max,
+    };
+    let file = resolve::facts_file()?;
+    let owner = match args.spec.as_deref() {
+        Some(path) => link_spec::fields::read_with::<policy::Policy>(Some(path), fields)?.spec,
+        None => link_spec::fields::over(&policy::load()?, fields)?,
+    };
+    let rules = policy::rules();
+    let held = resolve::entries(&file, &args.service);
+    if held.is_empty() {
+        return Err(Report::error(sentence!(
+            "Link holds no models served through {}.",
+            clean(&args.service)
+        ))
+        .exit(Exit::Usage)
+        .next(cmd!("lnk model list"), "list the models it knows"));
+    }
+    // A maker is named by its key or by the name the table prints.
+    let maker_key = match &args.maker {
+        None => None,
+        Some(maker) => match resolve::maker_key(&held, maker) {
+            Ok(key) => Some(key),
+            Err(have) => {
+                return Err(Report::error(sentence!(
+                    "No maker with key or name {} has models through {}.",
+                    clean(maker),
+                    clean(&args.service)
+                ))
+                .why(link_format::Prose::from(Sentence::adopt(&format!(
+                    "Its makers are {}.",
+                    clean(&have.join(", "))
+                ))))
+                .exit(Exit::Usage));
+            }
+        },
+    };
+    let asked = args.rows.map_or(rules.rows, |n| n as usize).max(1);
+    let request = Request {
+        service: &args.service,
+        level,
+        maker: maker_key.as_deref(),
+        rows: asked,
+        today: link_model_contract::today_day(),
+    };
+    let outcome = resolve::resolve(&file, rules, &owner, &request);
+    // One line, only where you changed Link's data rule.
+    match policy::data(&owner) {
+        _ if out.is_json() => {}
+        policy::Data::ZeroRetention => out.data(b"Data rule: only hosts that keep nothing.\n"),
+        policy::Data::TrainingAllowed => out.data(b"Data rule: hosts may train on prompts.\n"),
+        policy::Data::NoTraining => {}
+    }
+    if let Outcome::Barred(why) = &outcome {
+        return Err(Report::error(Sentence::adopt(why))
+            .why(prose!("Choose another service."))
+            .exit(Exit::Usage));
+    }
+    // The full list is every model your filters and the maker leave.
+    let everything = args.all.then(|| {
+        resolve::offered(
+            &file,
+            &owner,
+            &args.service,
+            maker_key.as_deref(),
+            request.today,
+        )
+    });
+    let nothing = match (&everything, &outcome) {
+        (Some(everything), _) => everything.is_empty(),
+        (None, outcome) => !matches!(outcome, Outcome::Picked(_)),
+    };
+    if nothing {
+        let who = clean(&args.service);
+        let why = resolve::blame(&file, rules, &owner, &request).join("; ");
+        let headline = match why.is_empty() {
+            true => sentence!("No model can be recommended through {}.", who),
+            false => sentence!(
+                "No model can be recommended through {}: {}.",
+                who,
+                clean(&why)
+            ),
+        };
+        // Where models qualify and none can be chosen, `--all` lists them.
+        let listable = !args.all
+            && !resolve::offered(&file, &owner, &args.service, request.maker, request.today)
+                .is_empty();
+        let advice = Sentence::adopt(&resolve::advice(&owner, request.maker, listable));
+        return Err(Report::error(headline).why(advice).exit(Exit::Usage));
+    }
+    let Some(everything) = everything else {
+        let Outcome::Picked(pick) = &outcome else {
+            unreachable!("a refusal above leaves a pick");
+        };
+        return recommended_table(out, args, pick, level, &owner, rules);
+    };
+    let (cheapest, best, top) = match &outcome {
+        Outcome::Picked(pick) => (
+            Some(pick.rows[pick.cheapest].id.clone()),
+            Some(pick.rows[pick.recommended].id.clone()),
+            pick.top.map(|at| pick.rows[at].id.clone()),
+        ),
+        _ => (None, None, None),
+    };
+    if out.is_json() {
+        let rows = everything
+            .iter()
+            .map(|row| {
+                row_of(
+                    row,
+                    cheapest.as_deref(),
+                    best.as_deref(),
+                    top.as_deref(),
+                    rules,
+                )
+            })
+            .collect();
+        out.reply(&link_model_contract::declared::Recommended(rows));
+        return Ok(Done::shown());
+    }
+    let (header, lines) = link_model_contract::table::full(
+        &everything,
+        cheapest.as_deref(),
+        best.as_deref(),
+        top.as_deref(),
+    );
+    out.data(format!("{header}\n{}\n", lines.join("\n")).as_bytes());
+    if everything.iter().any(|e| e.placed.is_some()) {
+        out.data(format!("{}\n", link_model_contract::table::PLACED_LINE).as_bytes());
+    }
+    if let (Some(index), true) = (&file.index, everything.iter().any(|e| e.score.is_some())) {
+        out.data(format!("{}\n", link_model_contract::table::scores_line(index)).as_bytes());
+    }
+    Ok(Done::shown())
+}
+
+/// One row of the answer, as JSON gives it.
+fn row_of(
+    row: &link_model_contract::resolve::Entry,
+    cheapest: Option<&str>,
+    recommended: Option<&str>,
+    top: Option<&str>,
+    rules: &link_model_contract::policy::Rules,
+) -> link_model_contract::declared::RecommendedRow {
+    use link_model_contract::declared::{RecommendedRowLevel as L, RecommendedRowScoreHow as H};
+    link_model_contract::declared::RecommendedRow {
+        id: row.id.clone(),
+        name: row.name.clone(),
+        maker: row.maker.clone(),
+        price: row.price,
+        score: row.level_score(),
+        score_how: match row.how() {
+            "listed" => Some(H::Listed),
+            "estimated" => Some(H::Estimated),
+            "guessed" => Some(H::Guessed),
+            _ => None,
+        },
+        level: Some(match rules.level_of(row.level_score().unwrap_or(-1.0)) {
+            link_model_contract::policy::Level::Min => L::Min,
+            link_model_contract::policy::Level::Low => L::Low,
+            link_model_contract::policy::Level::Medium => L::Medium,
+            link_model_contract::policy::Level::High => L::High,
+            link_model_contract::policy::Level::Max => L::Max,
+        }),
+        cheapest: (cheapest == Some(row.id.as_str())).then_some(true),
+        license: row.license.clone(),
+        license_class: row.class.map(|class| match class {
+            link_model_contract::License::Permissive => {
+                link_model_contract::declared::RecommendedRowLicenseClass::Permissive
+            }
+            link_model_contract::License::Restricted => {
+                link_model_contract::declared::RecommendedRowLicenseClass::Restricted
+            }
+        }),
+        country: row.country.clone(),
+        weights: row.weights.map(|w| match w {
+            link_model_contract::Weights::Open => {
+                link_model_contract::declared::RecommendedRowWeights::Open
+            }
+            link_model_contract::Weights::Closed => {
+                link_model_contract::declared::RecommendedRowWeights::Closed
+            }
+        }),
+        recommended: (recommended == Some(row.id.as_str())).then_some(true),
+        top_score: (top == Some(row.id.as_str())).then_some(true),
+    }
+}
+
+/// The default table: the level's rows, three of them labeled.
+fn recommended_table(
+    out: &mut Out,
+    args: &link_model::cli::RecommendationsListArgs,
+    pick: &link_model_contract::resolve::Pick,
+    level: link_model_contract::policy::Level,
+    owner: &link_model_contract::policy::Policy,
+    rules: &link_model_contract::policy::Rules,
+) -> Result<Done, Report> {
+    if out.is_json() {
+        let cheapest = pick.rows[pick.cheapest].id.as_str();
+        let best = pick.rows[pick.recommended].id.as_str();
+        let top = pick.top.map(|at| pick.rows[at].id.as_str());
+        let rows = pick
+            .rows
+            .iter()
+            .map(|row| row_of(row, Some(cheapest), Some(best), top, rules))
+            .collect();
+        out.reply(&link_model_contract::declared::Recommended(rows));
+        return Ok(Done::shown());
+    }
+    if pick.level != level {
+        let line = link_model_contract::resolve::stepped(
+            level,
+            pick.level,
+            &args.service,
+            owner,
+            args.maker.as_deref(),
+        );
+        out.data(format!("{line}\n").as_bytes());
+    }
+    let (header, lines) =
+        link_model_contract::table::short(&pick.rows, pick.cheapest, pick.recommended, pick.top);
+    out.data(format!("{header}\n{}\n", lines.join("\n")).as_bytes());
+    for line in link_model_contract::table::placed_note(
+        &pick.rows,
+        pick.at(link_model_contract::policy::pick(owner)),
+    ) {
+        out.data(format!("{line}\n").as_bytes());
+    }
+    // The models your policy and maker leave, not shown here.
+    if pick.hidden > 0 {
+        out.data(
+            format!(
+                "{} more models pass your filters, in any level, with --all.\n",
+                pick.hidden
+            )
+            .as_bytes(),
+        );
+    }
+    Ok(Done::shown())
 }

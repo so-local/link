@@ -1,6 +1,6 @@
 # Team Move Files
 
-Find what this computer keeps of a team it moved whole to one of your boxes, and what a team's move holds on its way. [Move Files](moves.md) lists what one agent's move leaves.
+**Find what this computer keeps of a team moved whole to one of your boxes, and what a team's move holds on its way.** [Move Files](moves.md) lists what one agent's move leaves.
 
 ```sh
 lnk agent team list
@@ -25,6 +25,15 @@ each member's own move, and how far the whole team got. The next `lnk
 agent team move` of the team, or `lnk agent move` or `lnk agent start`
 of any member, finishes it when every member answers where it went, and
 otherwise takes the whole team back. One member is never finished alone.
+
+## `~/.lnk/safe/agents/transfers/teams/<move>/finish.json` (600)
+
+A team's move to or from a cloud that hosts teams, on the computer running
+it: the cloud account, the team's file, each member's own move, and
+whether the switch was heard. It's written before the first member
+pauses, here or in the cloud. The team's next move, or a member's next start or move,
+[asks the cloud how it ended](../team/move.md#when-the-cloud-cant-say-how-it-ended),
+and the file goes once the whole team answers in one place.
 
 ## `~/.lnk/safe/agents/transfers/receiving/team-<move>/` (700)
 

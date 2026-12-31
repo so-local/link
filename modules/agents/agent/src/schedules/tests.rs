@@ -43,6 +43,36 @@ fn returns_and_repeated_imports_keep_identity_zone_destination_and_owner_edits()
     assert!(merge(&definitions, &[conflict]).is_err());
 }
 
+/// A name is for show: a schedule whose name another has keeps coming, as
+/// a name of its own, the same one each time it's merged.
+#[test]
+fn schedules_of_one_name_are_told_apart() {
+    let [one, two, three] = ["one", "two", "three"].map(|job| definition(job, "Europe/Lisbon"));
+    let incoming = [one.clone(), two, three];
+    let merged = merge(&[], &incoming).unwrap();
+    let names: Vec<_> = merged.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "Morning inbox",
+            "Morning inbox (two)",
+            "Morning inbox (three)"
+        ]
+    );
+    assert_eq!(merge(&merged, &incoming).unwrap(), merged);
+    // One the agent's specification has already is told apart too.
+    let mut own = one.clone();
+    (own.id, own.origin) = (ScheduleId("spec:Morning inbox".into()), None);
+    let merged = merge(&[own.clone()], &[one]).unwrap();
+    assert_eq!(merged[0], own);
+    assert_eq!(merged[1].name, "Morning inbox (one)");
+    // A name already taken by a third is passed over.
+    let mut taken = definition("four", "Europe/Lisbon");
+    taken.name = "Morning inbox (one)".into();
+    let merged = merge(&[own, taken], &incoming[..1]).unwrap();
+    assert_eq!(merged[2].name, "Morning inbox (2)");
+}
+
 #[test]
 fn interruptions_at_each_persisted_stage_resume_without_two_firing_owners() {
     // Failure before recording, after recording but before its stage save,
@@ -167,5 +197,41 @@ fn the_record_gives_a_spec_schedule_its_identity_and_revision() {
             fresh[0].origin.is_none()
         ),
         ("spec:Evening", 1, true)
+    );
+}
+
+/// An import that failed takes back what it brought in and nothing else:
+/// what someone changed in the settings meanwhile stays.
+#[test]
+fn a_failed_import_keeps_what_changed_meanwhile() {
+    let with = |schedules: &[Schedule], text: &str| {
+        let written: Vec<_> = schedules
+            .iter()
+            .map(link_agent_spec::Schedule::of)
+            .collect();
+        let behavior = settings::configuration::behavior_text(text)
+            .unwrap()
+            .unwrap_or_else(|| "schema = 1\n".into());
+        let behavior = link_agent_spec::with_schedules(&behavior, &written).unwrap();
+        settings::configuration::with_behavior(text, &behavior).unwrap()
+    };
+    let named = |name: &str| Schedule {
+        name: name.into(),
+        ..definition(name, "Europe/Lisbon")
+    };
+    let before = with(&[named("mine")], "harness = \"openclaw\"\n");
+    let wrote = with(&[named("mine"), named("brought")], &before);
+    assert_eq!(taken_back(&before, &wrote, wrote.clone()).unwrap(), before);
+    let changed = format!(
+        "sandbox = false\n{}",
+        with(&[named("mine"), named("brought"), named("new")], &before)
+    );
+    let left = taken_back(&before, &wrote, changed).unwrap();
+    assert_eq!(
+        left,
+        format!(
+            "sandbox = false\n{}",
+            with(&[named("mine"), named("new")], &before)
+        )
     );
 }

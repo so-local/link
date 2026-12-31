@@ -96,12 +96,6 @@ workspace = true
 [dependencies.link-digest]
 workspace = true
 
-[dependencies.link-agent-place]
-workspace = true
-
-[dependencies.link-fetch]
-workspace = true
-
 [dev-dependencies.link-secret-contract]
 workspace = true
 

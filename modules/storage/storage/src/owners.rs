@@ -23,6 +23,9 @@ use link_storage_contract::{Found as Answered, OWNER, OwnerName};
 use crate::manifest::Manifest;
 use crate::rclone::{self, Rclone};
 
+mod keys;
+pub use keys::{keys, keys_of, revoke};
+
 /// What travels with an owner's folder in its move (`export`), what
 /// `adopt` reads, a bucket as a move carries it and a credential reaching only
 /// one bucket: the shapes `types.toml` declares.
@@ -63,6 +66,10 @@ pub struct Found {
     /// answer.
     #[serde(skip)]
     pub login: Option<String>,
+    /// The cloud's own account that listed it, when its adapter says. Not
+    /// part of `lnk storage find`'s answer.
+    #[serde(skip)]
+    pub cloud_account: Option<String>,
     /// Its labels but those naming it ([`IDENTITY`]), as [`label`] adds
     /// them. Not part of `lnk storage find`'s answer.
     #[serde(skip)]
@@ -72,6 +79,11 @@ pub struct Found {
 /// The labels that say whose bucket it is, which [`find`] finds it by:
 /// made with the bucket ([`connect::label`]), never by [`label`].
 pub const IDENTITY: [&str; 3] = [BUCKET_FOLDER, BUCKET_FOLDER_NAME, BUCKET_OWNER];
+
+/// Buckets a find returned, and each cloud account it couldn't ask, with
+/// why: what [`find_reporting`] and [`of_owner_reporting`] give a caller
+/// that must tell an empty answer from one it couldn't look for.
+type Reported = (Vec<Found>, Vec<(String, anyhow::Error)>);
 
 /// A label [`label`] adds, `<name>=<value>`: a name of Link's (`lnk-`),
 /// but none of [`IDENTITY`], and both as every cloud takes them (up to
@@ -196,8 +208,13 @@ pub fn adopt(
     let mut added = Vec::new();
     // Buckets it had here: their encryption back.
     for account in clouds.clouds.clone() {
-        let Some(cloud) = account.cloud(id).filter(|c| c.encrypted) else {
-            continue;
+        let cloud = match account.cloud(id) {
+            Ok(Some(cloud)) if cloud.encrypted => cloud,
+            Ok(_) => continue,
+            Err(err) => {
+                said.push(format!("{}: {err:#}", account.name));
+                continue;
+            }
         };
         let config = rclone::config_in(&crate::files::config_dir()?);
         let before = rclone::section(&config, &cloud.crypt_section())?;
@@ -231,7 +248,9 @@ pub fn adopt(
     // cloud, and in a cloud `lnk cloud` signs in to, only a bucket
     // labelled as this owner's: never another of yours.
     let mut labelled: Option<Vec<Found>> = found;
+    let config = rclone::config_in(&crate::files::config_dir()?);
     for (name, carried) in &adopting.buckets {
+        let taken = clouds.clouds.clone();
         let Some(account) = clouds.clouds.iter_mut().find(|a| a.name == *name) else {
             continue;
         };
@@ -271,6 +290,11 @@ pub fn adopt(
                 continue;
             }
         }
+        // Two accounts here may be one, whose bucket is one copy.
+        if let Err(err) = connect::check_new(&config, &taken, account, &[bucket], false) {
+            said.push(format!("{name}: {err:#}"));
+            continue;
+        }
         match connect::add_bucket(
             rclone,
             account,
@@ -281,7 +305,18 @@ pub fn adopt(
             Password::Obscured(obscured.expose()),
             &mut no_prompt,
         ) {
-            Ok(_) => added.push(name.clone()),
+            Ok(_) => {
+                // The account that lists it is the one its key is made in.
+                if let (Some(found), Some(bucket)) = (&labelled, account.buckets.get_mut(id)) {
+                    bucket.cloud_account = found
+                        .iter()
+                        .find(|f| {
+                            Some(&f.cloud) == account.account.as_ref() && f.bucket == bucket.name
+                        })
+                        .and_then(|f| f.cloud_account.clone());
+                }
+                added.push(name.clone());
+            }
             Err(err) => said.push(format!("{name}: {err:#}")),
         }
     }
@@ -333,7 +368,10 @@ pub fn adopt(
         );
     }
     for name in &added {
-        if let Some(cloud) = clouds.get(name).and_then(|a| a.cloud(id)) {
+        let Some(account) = clouds.get(name) else {
+            continue;
+        };
+        if let Some(cloud) = account.cloud(id)? {
             let mut manifest = Manifest::open(id)?;
             if let Err(err) = crate::ops::refresh(rclone, &mut manifest, &cloud) {
                 said.push(format!("{name}: listing it: {err:#}"));
@@ -383,6 +421,7 @@ fn keyed(
             .get("region")
             .map(|r| r.expose_owned()),
         path: None,
+        drive: None,
         backend: None,
         buckets: BTreeMap::new(),
         account: None,
@@ -408,7 +447,10 @@ fn keyed(
                 std::thread::sleep(std::time::Duration::from_secs(5));
             }
             Err(err) => {
-                let _ = rclone.remove_section(&account_name);
+                link_format::Reported::reported(
+                    rclone.remove_section(&account_name),
+                    "remove a settings section",
+                );
                 return Err(err);
             }
         }
@@ -527,7 +569,7 @@ pub fn delete(owner: &Owner) -> anyhow::Result<()> {
     let mut clouds = Clouds::load()?;
     let config = rclone::config_in(&crate::files::config_dir()?);
     for account in &clouds.clouds {
-        if let Some(cloud) = account.cloud(id) {
+        if let Some(cloud) = account.recorded(id) {
             rclone::remove_section(&config, &cloud.crypt_section())?;
         }
         if account.only_for.as_deref() == Some(id) {
@@ -538,30 +580,74 @@ pub fn delete(owner: &Owner) -> anyhow::Result<()> {
     clouds.save()
 }
 
-/// Your `lnk cloud` accounts' names (`lnk cloud list --json`); none
-/// without the cloud module.
-fn cloud_accounts() -> Vec<String> {
-    link_core::lnk()
+/// Your `lnk cloud` accounts' names (`lnk cloud list --json`). A failure to
+/// list them is returned, so a caller that must be sure ([`keys::revoke`])
+/// doesn't read it as no accounts and answer done without having looked.
+/// None, with no error, only where the cloud module isn't installed and
+/// this computer records no account: then there are truly none to list.
+fn cloud_accounts() -> anyhow::Result<Vec<String>> {
+    let output = link_core::lnk()
         .args(["cloud", "list", "--json"])
         .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<Vec<serde_json::Value>>(&o.stdout).ok())
-        .unwrap_or_default()
+        .output();
+    let listed = match &output {
+        Ok(output) if output.status.success() => {
+            serde_json::from_slice::<Vec<serde_json::Value>>(&output.stdout)
+                .within("reading what lnk cloud list printed")?
+        }
+        _ => {
+            if link_core::find_module("cloud").is_none() && !any_account_recorded()? {
+                return Ok(Vec::new());
+            }
+            return Err(match output {
+                // Not a refusal: a program Link ran failed, and its own words follow.
+                Ok(output) => anyhow!(
+                    "lnk cloud list ended with {}: {}",
+                    output.status,
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+                Err(err) => anyhow::Error::new(err).context("running lnk cloud list"),
+            });
+        }
+    };
+    Ok(listed
         .iter()
         .filter_map(|a| a["name"].as_str().map(str::to_string))
-        .collect()
+        .collect())
+}
+
+/// Whether this computer records any `lnk cloud` account.
+fn any_account_recorded() -> anyhow::Result<bool> {
+    Ok(!Clouds::load()?.clouds.is_empty())
 }
 
 /// The buckets labelled with `labels` in each of your `lnk cloud`
 /// accounts; a cloud that can't say is said on stderr.
 pub fn find(labels: &BTreeMap<String, String>) -> Vec<Found> {
+    let (found, unreachable) = find_reporting(labels);
+    for (cloud, err) in unreachable {
+        said::warn(
+            sentence!("Looking for buckets in {} didn't work.", cloud.as_str()),
+            &err,
+        );
+    }
+    found
+}
+
+/// [`find`], but also returning each cloud account it couldn't ask, with
+/// why: a caller that must be sure — a [`keys::revoke`] — refuses rather
+/// than read an unreachable cloud as holding no key of the owner's.
+pub fn find_reporting(labels: &BTreeMap<String, String>) -> Reported {
     let request = serde_json::json!({"labels": labels});
+    // Couldn't even list the accounts: a caller that must be sure (revoke)
+    // reads this as an unreachable cloud and refuses; find warns and goes on.
+    let accounts = match cloud_accounts() {
+        Ok(accounts) => accounts,
+        Err(err) => return (Vec::new(), vec![(String::from("your clouds"), err)]),
+    };
     // Each account at once: a cloud's CLI and its API each take a while.
     let replies: Vec<_> = std::thread::scope(|scope| {
-        let asks: Vec<_> = cloud_accounts()
+        let asks: Vec<_> = accounts
             .into_iter()
             .map(|cloud| {
                 let request = &request;
@@ -574,10 +660,11 @@ pub fn find(labels: &BTreeMap<String, String>) -> Vec<Found> {
         asks.into_iter().filter_map(|ask| ask.join().ok()).collect()
     });
     let mut found = Vec::new();
+    let mut unreachable = Vec::new();
     for (cloud, reply) in replies {
         match reply {
-            Ok(reply) => {
-                for bucket in reply.buckets.unwrap_or_default() {
+            Ok(mut reply) => {
+                for bucket in reply.buckets.take().unwrap_or_default() {
                     // As labelled: a cloud answering more than was asked
                     // is held to it.
                     if labels.iter().any(|(k, v)| bucket.labels.get(k) != Some(v)) {
@@ -596,6 +683,7 @@ pub fn find(labels: &BTreeMap<String, String>) -> Vec<Found> {
                         owner,
                         name,
                         login: bucket.labels.get(BUCKET_OWNER).cloned(),
+                        cloud_account: reply.cloud_account.clone(),
                         labels: bucket
                             .labels
                             .into_iter()
@@ -604,13 +692,10 @@ pub fn find(labels: &BTreeMap<String, String>) -> Vec<Found> {
                     });
                 }
             }
-            Err(err) => said::warn(
-                sentence!("Looking for buckets in {} didn't work.", cloud.as_str()),
-                &err,
-            ),
+            Err(err) => unreachable.push((cloud, err)),
         }
     }
-    found
+    (found, unreachable)
 }
 
 /// Every owner's bucket in your `lnk cloud` accounts, by its labels:
@@ -668,13 +753,27 @@ pub fn find_named(text: &str) -> anyhow::Result<Vec<Found>> {
 /// before you logged in, with no account, still is. Two in one cloud are
 /// refused, both named: one of them isn't the owner's.
 fn of_owner(owner: &Owner) -> anyhow::Result<Vec<Found>> {
+    let (found, unreachable) = of_owner_reporting(owner)?;
+    for (cloud, err) in unreachable {
+        said::warn(
+            sentence!("Looking for buckets in {} didn't work.", cloud.as_str()),
+            &err,
+        );
+    }
+    Ok(found)
+}
+
+/// [`of_owner`], also returning each cloud it couldn't ask: a [`keys::revoke`]
+/// refuses over one, so a key it couldn't reach to revoke isn't read as gone.
+fn of_owner_reporting(owner: &Owner) -> anyhow::Result<Reported> {
     let labels = BTreeMap::from([(BUCKET_FOLDER.to_string(), safe(owner))]);
     let login = connect::owner();
-    let found = find(&labels)
+    let (found, unreachable) = find_reporting(&labels);
+    let found = found
         .into_iter()
         .filter(|f| f.owner == *owner && is_ours(f, login.as_deref()))
         .collect();
-    one_per_cloud(found)
+    Ok((one_per_cloud(found)?, unreachable))
 }
 
 /// Whether `found` isn't labelled as another login's than `login`'s.
@@ -704,45 +803,6 @@ pub fn one_per_cloud(found: Vec<Found>) -> anyhow::Result<Vec<Found>> {
         }
     }
     Ok(found)
-}
-
-/// A credential reaching only each of owner `owner`'s buckets, by cloud; a
-/// cloud that can't make one (the account may not make users or service
-/// accounts) is said on stderr and left out.
-pub fn keys(owner: &Owner) -> anyhow::Result<BTreeMap<String, Credential>> {
-    check_owner(owner)?;
-    keys_of(of_owner(owner)?)
-}
-
-/// [`keys`], for the buckets `found` (an owner's, as [`find`] gave them).
-pub fn keys_of(found: Vec<Found>) -> anyhow::Result<BTreeMap<String, Credential>> {
-    let mut keys = BTreeMap::new();
-    for found in found {
-        let request = serde_json::json!({"bucket": found.bucket});
-        match connect::call_cloud(&found.cloud, "bucket-credential", &request) {
-            Ok(reply) => {
-                let credential = Some(reply.credential)
-                    .filter(|credential| !credential.is_empty())
-                    .within("the adapter made no credential")?;
-                keys.insert(
-                    found.cloud.clone(),
-                    Credential {
-                        bucket: found.bucket,
-                        credential,
-                    },
-                );
-            }
-            Err(err) => said::warn(
-                sentence!(
-                    "There is no credential for {} in {}.",
-                    found.bucket.as_str(),
-                    found.cloud.as_str()
-                ),
-                &err,
-            ),
-        }
-    }
-    Ok(keys)
 }
 
 /// `lnk storage label`: `labels` added to owner `owner`'s buckets,
@@ -777,47 +837,6 @@ pub fn label(owner: &Owner, labels: &[String]) -> anyhow::Result<BTreeMap<String
     Ok(labelled)
 }
 
-/// The keys `keys` made for owner `owner`'s buckets, gone: each tried,
-/// and an error naming each that stays, so what asked (a move, a box
-/// deleted) says the key may still work.
-pub fn revoke(owner: &Owner) -> anyhow::Result<()> {
-    check_owner(owner)?;
-    revoke_each(of_owner(owner)?, |found| {
-        connect::revoke_key(&found.cloud, &found.bucket)
-    })
-}
-
-/// [`revoke`] of the buckets `found`, each with `revoke_key`.
-fn revoke_each(
-    found: Vec<Found>,
-    revoke_key: impl Fn(&Found) -> anyhow::Result<()>,
-) -> anyhow::Result<()> {
-    let mut stay = Vec::new();
-    for found in found {
-        if let Err(err) = revoke_key(&found) {
-            said::warn(
-                sentence!(
-                    "The key for {} is still there in {}.",
-                    found.bucket.as_str(),
-                    found.cloud.as_str()
-                ),
-                &err,
-            );
-            stay.push(format!(
-                "{} in {}",
-                link_format::clean(&found.bucket),
-                link_format::clean(&found.cloud)
-            ));
-        }
-    }
-    anyhow::ensure!(
-        stay.is_empty(),
-        "the key for {} is still there",
-        stay.join(", ")
-    );
-    Ok(())
-}
-
 fn no_prompt(asked: connect::Asked) -> anyhow::Result<String> {
     bail!("{asked:?}: nothing to ask here")
 }
@@ -837,42 +856,13 @@ mod tests {
             owner: "job:a1b2c3d4e5f6".parse().unwrap(),
             name: "main".into(),
             login: login.map(str::to_string),
+            cloud_account: None,
             labels: BTreeMap::new(),
         };
         assert!(is_ours(&found(Some("github-1")), Some("github-1")));
         assert!(is_ours(&found(None), Some("github-1")));
         assert!(!is_ours(&found(Some("github-2")), Some("github-1")));
         assert!(is_ours(&found(Some("github-2")), None));
-    }
-
-    /// A key a cloud won't revoke fails the revoke, naming its bucket, so
-    /// a move or a box's removal says it may still work; the rest are
-    /// each tried.
-    #[test]
-    fn a_key_that_stays_fails_the_revoke() {
-        let found = |cloud: &str| Found {
-            cloud: cloud.into(),
-            bucket: format!("lnk-bucket-{cloud}"),
-            place: "eu-west-1".into(),
-            owner: "job:a1b2c3d4e5f6".parse().unwrap(),
-            name: "main".into(),
-            login: None,
-            labels: BTreeMap::new(),
-        };
-        let tried = std::cell::RefCell::new(Vec::new());
-        let refused = revoke_each(vec![found("aws"), found("gcp")], |found| {
-            tried.borrow_mut().push(found.cloud.clone());
-            match found.cloud.as_str() {
-                "aws" => anyhow::bail!("access denied"),
-                _ => Ok(()),
-            }
-        })
-        .unwrap_err();
-        assert_eq!(*tried.borrow(), ["aws", "gcp"]);
-        let refused = format!("{refused:#}");
-        assert!(refused.contains("lnk-bucket-aws in aws"), "{refused}");
-        assert!(!refused.contains("gcp"), "{refused}");
-        revoke_each(vec![found("gcp")], |_| Ok(())).unwrap();
     }
 
     fn credential(bucket: &str, settings: &[(&str, &str)]) -> Credential {

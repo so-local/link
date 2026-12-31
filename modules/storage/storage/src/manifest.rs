@@ -8,8 +8,8 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::said;
-use link_format::{WithinExt, sentence};
+use crate::constants::SAVING_SHARE;
+use link_format::WithinExt;
 use serde::{Deserialize, Serialize};
 
 /// A folder's manifest, naming its schema.
@@ -47,6 +47,122 @@ fn is_zero(n: &u32) -> bool {
     *n == 0
 }
 
+/// A version of a file: the file here as it was when a check proved a
+/// copy the same.
+#[derive(Debug, Clone, Copy, Eq, Serialize, Deserialize)]
+pub struct Version {
+    pub size: u64,
+    pub modified: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub nanos: u32,
+    /// When it was checked.
+    pub checked: u64,
+}
+
+/// The same file, whenever each was checked.
+impl PartialEq for Version {
+    fn eq(&self, other: &Self) -> bool {
+        self.is(other.size, other.modified, other.nanos)
+    }
+}
+
+impl Version {
+    /// Whether a file so long, last written then, is this one. A time may
+    /// lack its nanoseconds, where a file system or a cloud keeps none.
+    pub fn is(&self, size: u64, modified: u64, nanos: u32) -> bool {
+        (self.size, self.modified) == (size, modified)
+            && (self.nanos == nanos || self.nanos == 0 || nanos == 0)
+    }
+}
+
+/// Which versions the copies are, which every command that reads one,
+/// deletes one, or counts on one asks here.
+impl Entry {
+    /// The version `cloud`'s copy is: none for one no check ever proved,
+    /// or written again since. It's then no other's, however long it is.
+    pub fn version(&self, cloud: &str) -> Option<Version> {
+        let copy = self.clouds.get(cloud)?;
+        match copy.checked {
+            Some(checked) => Some(Version {
+                size: self.size,
+                modified: self.modified,
+                nanos: self.nanos,
+                checked,
+            }),
+            // Known only while a listing would tell it was written again.
+            None => copy.older.filter(|_| copy.stamp.is_some()),
+        }
+    }
+
+    /// The clouds whose copy is the latest version any of them is known to
+    /// have: none when no copy's version is known.
+    pub fn current(&self) -> Vec<&str> {
+        let known = || {
+            self.clouds
+                .iter()
+                .filter_map(|(name, copy)| Some((name, copy, self.version(name)?)))
+        };
+        // One checked is of the file as it was last here, so of the latest.
+        let latest = known().max_by_key(|(_, copy, version)| {
+            let written = (version.modified, version.nanos);
+            (copy.checked.is_some(), version.checked, written)
+        });
+        let Some((_, _, latest)) = latest else {
+            return Vec::new();
+        };
+        known()
+            .filter(|(_, _, version)| *version == latest)
+            .map(|(name, ..)| name.as_str())
+            .collect()
+    }
+
+    /// Whether another cloud's copy, in none of `unseen`, is what
+    /// `cloud`'s is.
+    pub fn has_another(&self, cloud: &str, unseen: &[&str]) -> bool {
+        self.version(cloud).is_some_and(|version| {
+            self.clouds.keys().any(|name| {
+                name != cloud
+                    && !unseen.contains(&name.as_str())
+                    && self.version(name) == Some(version)
+            })
+        })
+    }
+
+    /// Takes the file here as so long, last written then. A copy that was
+    /// checked against another keeps the version it was checked as.
+    pub fn becomes(&mut self, size: u64, modified: u64, nanos: u32) {
+        if (self.size, self.modified, self.nanos) != (size, modified, nanos) {
+            let names: Vec<String> = self.clouds.keys().cloned().collect();
+            for name in names {
+                self.uncheck(&name);
+            }
+        }
+        (self.size, self.modified, self.nanos) = (size, modified, nanos);
+    }
+
+    /// The file here is `version`, as a copy of it was: so is every other
+    /// copy of it, whatever time the file here was given.
+    pub fn arrived(&mut self, version: Version) {
+        for copy in self.clouds.values_mut() {
+            if copy.checked.is_none() && copy.older == Some(version) && copy.stamp.is_some() {
+                copy.checked = copy.older.take().map(|older| older.checked);
+                copy.differs = false;
+            }
+        }
+    }
+
+    /// `cloud`'s copy is no longer known to be what's here, only what it
+    /// was when it was last checked, while its cloud lists it so.
+    pub fn uncheck(&mut self, cloud: &str) {
+        let version = self.version(cloud);
+        if let Some(copy) = self.clouds.get_mut(cloud) {
+            copy.older = version;
+            copy.checked = None;
+            copy.proven = None;
+        }
+    }
+}
+
 /// A copy in one cloud.
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Copy {
@@ -67,11 +183,23 @@ pub struct Copy {
     /// no longer what was checked.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stamp: Option<String>,
+    /// The version it was last checked as, once the file here is another.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older: Option<Version>,
     /// What the last check `clean` takes proved, in a cloud whose
     /// checksums can be its uploader's: while the file here and the copy
     /// are both as they were then, the copy isn't read back again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proven: Option<Proven>,
+}
+
+impl Copy {
+    /// Written again behind Link's back, or not what a check of it said:
+    /// of no version known.
+    pub fn written_again(&mut self) {
+        self.differs = true;
+        (self.checked, self.older, self.proven) = (None, None, None);
+    }
 }
 
 /// A file here and its copy, as they were when a check proved them the
@@ -109,29 +237,27 @@ impl Manifest {
     pub fn open_in(dir: &Path, folder: &str) -> anyhow::Result<Locked> {
         let folder = crate::files::safe(folder);
         link_files::create_private_dir(dir).within(format!("creating {}", dir.display()))?;
-        let mut options = std::fs::OpenOptions::new();
-        options.create(true).truncate(false).write(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let lock = options.open(dir.join(format!("lock-{folder}")))?;
-        if lock.try_lock().is_err() {
-            said::note(sentence!(
-                "Waiting for another lnk storage command to finish."
-            ));
-            lock.lock()?;
-        }
+        let lock = crate::files::waited_lock(&dir.join(format!("lock-{folder}")))?;
         let path = dir.join(format!("manifest-{folder}.json"));
-        let manifest = match std::fs::read(&path) {
-            Ok(bytes) => link_files::saved::parse_json(&bytes)
-                .within(format!("reading {}", path.display()))?,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Manifest::default(),
-            Err(e) => return Err(e).within(format!("reading {}", path.display())),
-        };
         Ok(Locked {
-            manifest,
+            manifest: read_at(&path)?,
             path,
             _lock: lock,
         })
+    }
+
+    /// The manifest of the folder whose key is `folder` as it was last
+    /// saved, to read: a command that holds it meanwhile isn't waited for.
+    pub fn read(folder: &str) -> anyhow::Result<Self> {
+        let name = format!("manifest-{}.json", crate::files::safe(folder));
+        read_at(&crate::files::config_dir()?.join(name))
+    }
+
+    /// Whether any file was last seen in `cloud`.
+    pub fn holds(&self, cloud: &str) -> bool {
+        self.files
+            .values()
+            .any(|entry| entry.clouds.contains_key(cloud))
     }
 
     /// Forgets `cloud`'s copies, and files left with no copy anywhere.
@@ -143,13 +269,48 @@ impl Manifest {
     }
 }
 
+/// The manifest saved at `path`, an empty one when none is. Each save
+/// replaces the file whole, so what's read is always one save's.
+fn read_at(path: &Path) -> anyhow::Result<Manifest> {
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            link_files::saved::parse_json(&bytes).within(format!("reading {}", path.display()))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Manifest::default()),
+        Err(e) => Err(e).within(format!("reading {}", path.display())),
+    }
+}
+
 impl Locked {
     /// Writes it back, atomically, as compact JSON (one written pretty
     /// reads the same).
     pub fn save(&self) -> anyhow::Result<()> {
-        let json = link_files::saved::print_json(&self.manifest)?;
-        link_files::write_private(&self.path, &json)
-            .within(format!("writing {}", self.path.display()))
+        self.saver()(&self.manifest)
+    }
+
+    /// What saves the manifest it's given in this one's place, while this
+    /// one is being changed, no more often than keeps it to its share of
+    /// the time ([`SAVING_SHARE`]): [`Self::save`] saves the last of it.
+    pub fn saving(&self) -> impl Fn(&Manifest) -> anyhow::Result<()> + use<> {
+        let save = self.saver();
+        let next = std::cell::Cell::new(None);
+        move |manifest| {
+            let now = std::time::Instant::now();
+            if next.get().is_some_and(|next| now < next) {
+                return Ok(());
+            }
+            save(manifest)?;
+            next.set(Some(now + now.elapsed() * SAVING_SHARE));
+            Ok(())
+        }
+    }
+
+    fn saver(&self) -> impl Fn(&Manifest) -> anyhow::Result<()> + use<> {
+        let path = self.path.clone();
+        move |manifest| {
+            let json = link_files::saved::print_json(manifest)?;
+            link_files::write_private(&path, &json).within(format!("writing {}", path.display()))
+        }
     }
 }
 

@@ -1,0 +1,10 @@
+# A question while it waits, written by whoever asks.
+schema = 1
+kind = "question"
+current = 1
+command = "lnk agent"
+
+[[files]]
+location = "lnk.approvals"
+path = "*/open/*.question.json"
+encoding = "json"

@@ -21,6 +21,22 @@ impl Catalog {
         self.conforms(&declared.schema, value)
     }
 
+    /// `default`, declared of `schema`, is one it takes, in a format this
+    /// can read: a default in any other would be taken as written.
+    pub(crate) fn default_conforms(&self, schema: &Schema, default: &Value) -> anyhow::Result<()> {
+        use crate::schema::Format::*;
+        if let Node::String(text) = &self.resolve(schema)?.node
+            && let Some(format) = text.format
+        {
+            ensure!(
+                matches!(format, Duration | Size | Rate | SealTo | LinkId | Regex),
+                "a {} has no default, which nothing here checks",
+                format.as_str()
+            );
+        }
+        self.conforms(schema, default)
+    }
+
     /// `value` is one `schema` takes, by its type, choices, bounds,
     /// pattern, length, required fields and closed records.
     pub(crate) fn conforms(&self, schema: &Schema, value: &Value) -> anyhow::Result<()> {
@@ -109,6 +125,17 @@ impl Catalog {
                     }
                     Some(crate::schema::Format::SealTo) => {
                         s.parse::<link_secretive::SealTo>()?;
+                    }
+                    Some(crate::schema::Format::LinkId) => {
+                        let (kind, id) = s.split_once(':').context("it isn't <kind>:<id>")?;
+                        ensure!(
+                            text.kind.as_ref().is_none_or(|of| of == kind) && link_id::is_id(id),
+                            "it isn't {}:<id>",
+                            text.kind.as_deref().unwrap_or("<kind>")
+                        );
+                    }
+                    Some(crate::schema::Format::Regex) => {
+                        regex::Regex::new(s)?;
                     }
                     _ => {}
                 }

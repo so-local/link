@@ -6,6 +6,7 @@
 //! A file with no `schema` is refused: Link wrote none of those.
 
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use anyhow::Context;
 
@@ -112,6 +113,41 @@ pub fn lock(path: &Path) -> anyhow::Result<Held> {
         path: path.to_path_buf(),
         _lock: crate::lock_of(path)?,
     })
+}
+
+/// [`lock`], or `None` at once where another holds it. A data file's
+/// lock is opened in a handle on its folder, which is never made or
+/// changed.
+pub fn try_lock(path: &Path) -> anyhow::Result<Option<Held>> {
+    let real = crate::real_path(path)?;
+    let lock = crate::lock_path(path)?;
+    let file = match crate::in_a_safe(&real) {
+        true => crate::open_lock(&lock)?,
+        false => {
+            let folder = crate::fs::control_folder(path)?
+                .with_context(|| format!("{} has no folder", path.display()))?;
+            crate::lock_in(&folder, &lock)?
+        }
+    };
+    let taken =
+        crate::fs::try_lock(&file).with_context(|| format!("locking {}", lock.display()))?;
+    Ok(taken.then(|| Held {
+        path: path.to_path_buf(),
+        _lock: file,
+    }))
+}
+
+/// [`lock`], waited for only until `until`, as an upgrade asks for the
+/// lock of a file others may write: `None` where another holds it still.
+pub fn lock_until(path: &Path, until: Instant) -> anyhow::Result<Option<Held>> {
+    loop {
+        let held = try_lock(path)?;
+        if held.is_some() || Instant::now() >= until {
+            return Ok(held);
+        }
+        #[expect(clippy::disallowed_methods, reason = "a held lock is tried again")]
+        std::thread::sleep(crate::upgrade::LOCK_RETRY);
+    }
 }
 
 /// A saved JSON file's bytes, its schema advanced.

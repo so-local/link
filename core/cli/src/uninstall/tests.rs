@@ -1,5 +1,48 @@
 use super::*;
 
+#[test]
+fn listing_parts_preserves_the_modules_coordination_paths() {
+    let dir = link_test_kit::TempDir::new("parts-coordination");
+    let marker = dir.join("safe/agents/credentials/.lock");
+    let answer = serde_json::json!({"parts": [{
+        "name": "agents", "about": "agents", "paths": [dir.join("safe/agents")],
+        "coordination": [marker]
+    }]})
+    .to_string();
+    std::fs::write(dir.join("answer.json"), answer).unwrap();
+    link_test_kit::write_program(
+        &dir.join("lnk-agent"),
+        "#!/bin/sh\n[ \"$*\" = 'uninstall --parts --json' ] || exit 2\ncat \"$(dirname \"$0\")/answer.json\"\n",
+    ).unwrap();
+    let listed = parts_in(&dir);
+    assert_eq!(listed.parts.len(), 1);
+    assert_eq!(listed.parts[0].coordination, [marker]);
+    let round_trip: link_core::uninstall::Kept =
+        serde_json::from_value(serde_json::to_value(listed).unwrap()).unwrap();
+    assert_eq!(round_trip.parts[0].coordination.len(), 1);
+}
+
+/// Each switch between builds the docs give to paste keeps every part a
+/// module declares and `rest`, since a part it left out would be deleted.
+#[test]
+fn a_switch_the_docs_give_keeps_every_part() {
+    let page = include_str!("../../../../scripts/docs/more/developing/staging.md");
+    let kept: Vec<std::collections::BTreeSet<&str>> = page
+        .lines()
+        .filter(|line| line.contains("lnk uninstall "))
+        .map(|line| {
+            let (_, parts) = line
+                .split_once("lnk uninstall --yes --keep ")
+                .unwrap_or_else(|| panic!("{line} keeps nothing"));
+            parts.trim_end_matches("; fi &&").split(',').collect()
+        })
+        .collect();
+    assert_eq!(kept.len(), 3, "one for each build to go to");
+    for parts in kept {
+        assert_eq!(parts, known_parts());
+    }
+}
+
 /// Parts as three modules say them: two clouds merged into one part.
 fn keepers() -> Vec<Keeper> {
     let kept = |json: serde_json::Value| Keeper {
@@ -29,7 +72,6 @@ fn keepers() -> Vec<Keeper> {
 
 #[test]
 fn parts_by_name_or_number() {
-    let (mut out, _) = Out::capture(false, &["lnk", "uninstall"]);
     let parts = parts_of(&keepers(), &[Path::new("/s"), Path::new("/f")]);
     let names: Vec<&str> = parts.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["agents", "drive", "buckets", "clouds", "rest"]);
@@ -37,26 +79,28 @@ fn parts_by_name_or_number() {
     // nor one with `..`, nor a relative one.
     assert_eq!(parts[3].paths, [PathBuf::from("/s/cloud"), "/s/aws".into()]);
     assert_eq!(parts[0].first, ["back up first"]);
-    let words = |w: &[&str]| w.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert_eq!(
-        named(&mut out, &parts, &words(&["agents", "buckets"])).unwrap(),
-        [0, 2]
-    );
-    assert_eq!(
-        named(&mut out, &parts, &words(&["agents,drive"])).unwrap(),
-        [0, 1]
-    );
-    assert!(named(&mut out, &parts, &words(&["all"])).is_err());
-    // A typo is refused; a part of Link's no module keeps here, passed
-    // over.
-    assert!(named(&mut out, &parts, &words(&["everything"])).is_err());
-    assert!(named(&mut out, &parts, &words(&["agent"])).is_err());
-    assert!(
-        named(&mut out, &parts, &words(&["measures"]))
-            .unwrap()
-            .is_empty()
-    );
-    assert!(named(&mut out, &parts, &[]).unwrap().is_empty());
+    // What's kept, `rest` with it where one is unsaid or no module's here.
+    let named = |w: &[&str]| {
+        let words: Vec<String> = w.iter().map(|s| s.to_string()).collect();
+        let (mut keeping, absent) = named(&parts, &words)?;
+        let (mut out, _) = Out::capture(false, &["lnk", "uninstall"]);
+        let unsaid = std::collections::BTreeSet::from(["clouds"]);
+        keep_unsaid(&mut out, &parts, &unsaid, &absent, &mut keeping);
+        Ok::<_, Report>(keeping)
+    };
+    assert_eq!(named(&["agents", "buckets"]).unwrap(), [0, 2]);
+    assert_eq!(named(&["agents,drive"]).unwrap(), [0, 1]);
+    assert!(named(&["all"]).is_err());
+    // A typo is refused.
+    assert!(named(&["everything"]).is_err());
+    assert!(named(&["agent"]).is_err());
+    // A part of Link's no module keeps here, or one of its modules didn't
+    // answer for, is kept with everything unclaimed, by name or number.
+    assert_eq!(named(&["measures"]).unwrap(), [4]);
+    assert_eq!(named(&["clouds", "agents"]).unwrap(), [3, 0, 4]);
+    assert_eq!(named(&["4"]).unwrap(), [3, 4]);
+    assert_eq!(named(&["rest", "clouds"]).unwrap(), [4, 3]);
+    assert!(named(&[]).unwrap().is_empty());
 }
 
 /// Rest is every file no part claims, however deep: a part claiming
@@ -199,6 +243,7 @@ fn all_leaves_nothing_in_either_folder() {
         ".lnk/safe/link/installation.toml",
         ".lnk/safe/link/settings.toml",
         ".lnk/safe/sandboxes/box/policy.toml",
+        ".lnk/safe/boxes/holds/h1.lock",
         ".lnk/update.json",
         ".lnk/logs/lnk.log",
         "Link/Agents/main/home/notes.txt",
@@ -243,6 +288,59 @@ fn all_leaves_nothing_in_either_folder() {
         })
         .collect();
     assert!(left.is_empty(), "left behind: {left:#?}");
+}
+
+/// Every part picked one by one, as a person answering yes to each
+/// does, leaves nothing either: `rest` takes what no part claims inside
+/// the folders that hold a part's paths (the installation's own safe
+/// beside the agents'), and those folders go once they're empty.
+#[test]
+fn every_part_picked_leaves_nothing() {
+    let dir = link_test_kit::TempDir::new("uninstall-every-part");
+    let (settings, files) = (dir.join(".lnk"), dir.join("Link"));
+    for file in [
+        ".lnk/safe/agents/link-up/agent.toml",
+        ".lnk/safe/link/installation.toml",
+        ".lnk/safe/sandboxes/placeholders.json",
+        ".lnk/data/agents/link-up/state.json",
+        ".lnk/data/archives/link-up.tar.gz",
+        "Link/Agents/link-up/home/notes.txt",
+        "Link/Teams/shared.txt",
+    ] {
+        let path = dir.join(file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, "x").unwrap();
+    }
+    let json = serde_json::json!({"parts": [{"name": "agents", "about": "a",
+        "paths": [settings.join("safe/agents"), settings.join("data/agents"),
+                  files.join("Agents")]}]});
+    let keepers = vec![Keeper {
+        program: PathBuf::from("/x"),
+        kept: serde_json::from_value(json).unwrap(),
+    }];
+    let kept = Kept {
+        parts: parts_of(&keepers, &[&settings, &files]),
+        settings: settings.clone(),
+        files: files.clone(),
+        runtime: None,
+        keys: Ok(Vec::new()),
+    };
+    let mut rest = kept.paths(kept.rest());
+    rest.sort();
+    assert_eq!(
+        rest,
+        [
+            settings.join("data/archives"),
+            settings.join("safe/link"),
+            settings.join("safe/sandboxes"),
+            files.join("Teams"),
+        ]
+    );
+    let chosen: Vec<usize> = (0..kept.parts.len()).collect();
+    let (mut out, _) = Out::capture(false, &["lnk", "uninstall"]);
+    delete_chosen(&mut out, &kept, &chosen, false);
+    assert!(!settings.exists(), "{settings:?} stayed");
+    assert!(!files.exists(), "{files:?} stayed");
 }
 
 /// `--all` takes Link's runtime folder too: its sockets and locks,
@@ -327,15 +425,44 @@ fn a_module_deletes_only_what_was_shown_and_not_kept() {
     let model = &keepers[1].kept.parts;
     let agent = &keepers[0].kept.parts;
     // Agents kept, so nothing chosen: neither module deletes anything.
-    assert_eq!(told(model, &kept, &[], true), ["uninstall"]);
-    assert_eq!(told(agent, &kept, &[], true), ["uninstall"]);
+    assert_eq!(told(model, &kept, &[]), ["uninstall"]);
+    assert_eq!(told(agent, &kept, &[]), ["uninstall"]);
     // Nothing kept, so agents, the one part there, is chosen: it goes,
     // and models, never shown, stays.
-    assert_eq!(told(model, &kept, &[agents], true), ["uninstall"]);
+    assert_eq!(told(model, &kept, &[agents]), ["uninstall"]);
     assert_eq!(
-        told(agent, &kept, &[agents], true),
+        told(agent, &kept, &[agents]),
         ["uninstall", "--delete", "agents"]
     );
+}
+
+/// A module deletes before those whose parts it needs, the rest in the
+/// order they come, and ones that need each other's all go.
+#[test]
+fn a_part_another_needs_goes_after_it() {
+    let keeper = |program: &str, part: &str, needs: &[&str]| Keeper {
+        program: PathBuf::from(program),
+        kept: serde_json::from_value(serde_json::json!({"parts": [
+            {"name": part, "about": part, "needs": needs}]}))
+        .unwrap(),
+    };
+    let order = |keepers: &[Keeper]| -> Vec<String> {
+        let ordered = deleting(keepers);
+        ordered.iter().map(|k| program_name(&k.program)).collect()
+    };
+    let keepers = [
+        keeper("agent", "agents", &[]),
+        keeper("box", "clouds", &[]),
+        keeper("cloud", "clouds", &[]),
+        keeper("secret", "secrets", &["clouds"]),
+        keeper("storage", "drive", &[]),
+    ];
+    assert_eq!(
+        order(&keepers),
+        ["agent", "secret", "box", "cloud", "storage"]
+    );
+    let round = [keeper("a", "a", &["b"]), keeper("b", "b", &["a"])];
+    assert_eq!(order(&round), ["a", "b"]);
 }
 
 /// A module's failure shows what it printed line by line, by the
@@ -366,4 +493,38 @@ fn a_failed_module_says_its_own_lines() {
             "{line:?} isn't a line of its own: {shown}"
         );
     }
+}
+
+#[test]
+fn repeated_channel_notices_are_shown_once() {
+    let keepers: Vec<_> = [
+        "The bridge stops.",
+        "The bridge stops.",
+        "Other services stop.",
+        "",
+    ]
+    .into_iter()
+    .map(|stops| Keeper {
+        program: PathBuf::new(),
+        kept: link_core::uninstall::Kept {
+            stops: stops.into(),
+            ..Default::default()
+        },
+    })
+    .collect();
+    let list = notices(&keepers, |kept| &kept.stops).unwrap();
+    assert_eq!(
+        link_format::render::block(&list.into(), &link_format::render::Ctx::plain()),
+        "- The bridge stops.\n- Other services stop.\n"
+    );
+    assert!(notices(&keepers, |kept| &kept.stays).is_none());
+}
+
+#[test]
+fn folders_alone_are_nothing_to_ask_about() {
+    let dir = link_test_kit::TempDir::new("uninstall-empty");
+    std::fs::create_dir_all(dir.join("part/a/b")).unwrap();
+    assert!(!super::holds::holds_a_file(&dir.join("part")));
+    std::fs::write(dir.join("part/a/b/key"), "k").unwrap();
+    assert!(super::holds::holds_a_file(&dir.join("part")));
 }

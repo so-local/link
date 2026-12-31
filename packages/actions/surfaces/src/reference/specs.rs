@@ -1,8 +1,8 @@
 //! Each spec kind's reference page and its JSON Schema, in the one layout
 //! `link_spec::reference` writes: its title, how to use it, Every Option
 //! as a checked TOML example, then an H2 per top-level key and an H3 per
-//! field, each opening with a quoted line of its type, values, default
-//! and flag, and its description below.
+//! field, each saying what it does, what to write and the flag that sets
+//! it.
 
 use std::{
     collections::BTreeSet,
@@ -13,14 +13,19 @@ use link_actions::{Catalog, Module, TypeName};
 use link_spec::reference::{Composed, every_option_of, key_sections};
 
 use super::{
-    folder,
+    Acronyms, folder,
     page::{Page, Section},
-    title,
+    title, titled,
 };
 use crate::{Files, config::SETTINGS};
 
 /// Each spec kind the module declares: its page and its JSON Schema.
-pub(super) fn generate(catalog: &Catalog, module: &Module, root: &Path) -> anyhow::Result<Files> {
+pub(super) fn generate(
+    catalog: &Catalog,
+    module: &Module,
+    root: &Path,
+    acronyms: &Acronyms,
+) -> anyhow::Result<Files> {
     let mut files = Files::new();
     let folder = folder(module, root)?;
     for (name, declared) in &module.types {
@@ -63,14 +68,13 @@ pub(super) fn generate(catalog: &Catalog, module: &Module, root: &Path) -> anyho
             use_it(catalog, &name, kind, root).into_iter().collect();
         preface.push((
             "Every Option".into(),
-            format!("Every field the reader takes, with an example value.\n\n```toml\n{every}```"),
+            format!("Every field, to look up rather than copy. Each value only shows what the field takes, so write just the fields you need.\n\n```toml\n{every}```"),
         ));
         Page {
-            title: format!("{} Specification", title(kind)),
+            title: format!("{} Specification", titled(kind, acronyms)),
             opening: format!(
-                "{description}The `{kind}` specification is TOML, given to a command that reads it as a \
-                 file, and a field flag sets the field it names, overriding the file. Its JSON \
-                 Schema is [`{kind}.schema.json`]({kind}.schema.json)."
+                "{description}Write it as a TOML file, or set one field at a time with a flag. An editor \
+                 can check the file against [`{kind}.schema.json`]({kind}.schema.json)."
             ),
             sections,
             merged: None,
@@ -169,15 +173,15 @@ fn use_it(catalog: &Catalog, name: &TypeName, kind: &str, root: &Path) -> Option
         format!("{} {verb}", super::sentence(&shows))
     });
     let given = format!(
-        "Give {} a `{kind}` specification as a file, and set any field below with its field flag, \
-         which overrides the file.",
+        "You can give {} this specification as a file. A field's flag sets that field alone, and \
+         wins over the file.",
         super::sentence(&readers)
     );
     let body = match (readers.is_empty(), show) {
         (true, None) => return None,
-        (true, Some(show)) => format!("{show} a `{kind}` specification as it is read."),
+        (true, Some(show)) => format!("{show} this specification with every setting filled in."),
         (false, None) => given,
-        (false, Some(show)) => format!("{given} {show} the specification as it is read."),
+        (false, Some(show)) => format!("{given} {show} the result, with every setting filled in."),
     };
     Some((title(anchor), body))
 }

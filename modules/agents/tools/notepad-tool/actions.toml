@@ -1,0 +1,41 @@
+schema = 1
+
+[verbs]
+serve = { description = "Serve the tool to a harness as an MCP server over stdio, until its input closes", effect = "insert" }
+remember = { description = "Note something in the agent's notes, for a model calling the tool", effect = "update" }
+
+# What the program gives its tool calls at runtime: how much the notes
+# hold.
+[tools]
+fills = ["most"]
+
+[actions."notepad-tool.notepad-tool.serve"]
+description = """
+Serve remember as an MCP server over stdio, which writes the agent's
+notes: the markdown file --notes names in the agent's own folder, at
+most --most bytes (its limits' most if left out). With --from-others,
+a note is written only in a conversation of the owner's, as the harness
+names each call's.
+"""
+role = "plumbing"
+output = "served"
+
+[actions."notepad-tool.notepad-tool.serve".args]
+folder = { type = "string", x-link-path = true, description = "The agent's own folder, its notes in it", required = true, x-link-cli = { position = 1 } }
+notes = { type = "string", description = "The notes' path in the folder, a markdown file", required = true }
+most = { type = "integer", minimum = 1, description = "The most bytes the notes hold [default: its limits' most]" }
+from-others = { type = "boolean", description = "Note in only the owner's conversations: the harness names each call's" }
+
+# The call a model makes, as `serve` offers it (`tools/list`).
+[actions."notepad-tool.notepad-tool.remember"]
+description = "Note something for yourself, a line, kept in your notes, which are in your instructions in your owner's conversations, on some harnesses only later or never (they aren't a file you read). With 'replaces', change the note holding that text instead, or forget it if 'note' is empty. Your notes hold at most {most} bytes: past that, change or forget some first. Never note a secret (a password, a key, a token or a PIN): one that looks like one is refused."
+surfaces = ["tool"]
+output = "core.mcp"
+
+[actions."notepad-tool.notepad-tool.remember".tool]
+name = "remember"
+open-world = false
+
+[actions."notepad-tool.notepad-tool.remember".args]
+note = { type = "string", description = "The note, in a line." }
+replaces = { type = "string", description = "Some of the text of the one note to change, or to forget with an empty 'note'." }

@@ -16,6 +16,7 @@ pub mod cli;
 pub mod constants;
 pub mod discover;
 pub mod install;
+mod listening;
 pub mod serve;
 
 pub use serve::{DEFAULT_UPSTREAM, LlmService, Target, choose, resolve, serve};

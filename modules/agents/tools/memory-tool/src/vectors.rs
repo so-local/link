@@ -1,7 +1,7 @@
 //! Each embedded passage's vector, kept in two files beside the index,
 //! never loaded whole: a binary code, one bit a dimension, which a search
 //! by meaning compares with every other by counting differing bits, from
-//! a file it maps rather than reads ([`scan`]); and a small vector, one
+//! a file it maps rather than reads ([`Kept::scan`]); and a small vector, one
 //! byte a dimension, read only to rescore the best few hundred
 //! ([`read_small`]). A passage's vectors sit at its slot, the same in both
 //! files; a slot let go is taken by the next passage embedded, so the files
@@ -17,7 +17,8 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, params};
-use serde::Deserialize;
+
+mod scan;
 
 /// How a model's vectors are cut to the dimensions kept.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,16 +33,11 @@ impl Cut {
     /// How `model`'s vectors are cut: first, for a model `models.toml`
     /// says was trained to be cut.
     pub fn of(model: &str) -> Cut {
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct Models {
-            cut: Vec<String>,
-        }
-        static MODELS: std::sync::LazyLock<Models> = std::sync::LazyLock::new(|| {
-            toml::from_str(include_str!("models.toml")).expect("models.toml lists models")
-        });
-        let name = model.split(':').next().unwrap_or(model);
-        match MODELS.cut.iter().any(|cut| cut == name) {
+        match crate::semantic::models()
+            .cut
+            .iter()
+            .any(|cut| cut == crate::semantic::base(model))
+        {
             true => Cut::First,
             false => Cut::Rotated,
         }
@@ -190,40 +186,6 @@ impl Kept {
         open(&self.codes)?.write_all_at(&code, slot * self.code_bytes() as u64)?;
         open(&self.small)?.write_all_at(&slot_bytes, slot * self.small_bytes() as u64)?;
         Ok(())
-    }
-
-    /// The `keep` slots, of the first `slots`, whose codes differ least
-    /// from `query`'s ([`code`]): each with how many bits differ, fewest
-    /// first. The codes' file is mapped, never read into memory.
-    pub fn scan(&self, slots: u64, query: &[f32], keep: usize) -> Result<Vec<(u32, u64)>> {
-        let asked = code(query);
-        let bytes = self.code_bytes();
-        let file = match std::fs::File::open(&self.codes) {
-            Ok(file) => file,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(err) => return Err(err).context("opening the vectors' codes"),
-        };
-        let length = (file.metadata()?.len() / bytes as u64).min(slots) as usize * bytes;
-        if length == 0 || keep == 0 {
-            return Ok(Vec::new());
-        }
-        let mapped = Mapped::of(&file, length)?;
-        let mut best: std::collections::BinaryHeap<(u32, u64)> =
-            std::collections::BinaryHeap::with_capacity(keep + 1);
-        for (slot, code) in mapped.bytes().chunks_exact(bytes).enumerate() {
-            let differ: u32 = code
-                .iter()
-                .zip(&asked)
-                .map(|(mine, theirs)| (mine ^ theirs).count_ones())
-                .sum();
-            if best.len() < keep {
-                best.push((differ, slot as u64));
-            } else if best.peek().is_some_and(|worst| differ < worst.0) {
-                best.pop();
-                best.push((differ, slot as u64));
-            }
-        }
-        Ok(best.into_sorted_vec())
     }
 
     /// The small vector at `slot`, if it's passage `passage`'s: as floats.

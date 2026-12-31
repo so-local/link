@@ -14,10 +14,16 @@ pub struct Limits {
     pub line_max: usize,
     /// The most of one diagnostic's message, in characters.
     pub message_max: usize,
+    /// The most of a diagnostic's source or code, in characters.
+    pub label_max: usize,
+    /// The most of a path a server names, in characters.
+    pub path_max: usize,
     /// The most bytes of an answer's listing.
     pub answer_max: usize,
     /// The most bytes of a file read.
     pub file_max: u64,
+    /// The most bytes of files' text kept while one call is answered.
+    pub texts_max: usize,
     /// The protocol versions it speaks to a model's harness, newest first.
     pub versions: Vec<String>,
     /// The most bytes of one header line a server sends.
@@ -30,6 +36,10 @@ pub struct Limits {
     pub progress_max: usize,
     /// The most diagnostics kept of one file.
     pub diagnostics_max: usize,
+    /// The most diagnostics kept of the files a server wasn't given.
+    pub diagnostics_kept: usize,
+    /// The most bytes waiting to be written to a server.
+    pub unread_max: usize,
     /// The most close names suggested for a name that matches no symbol.
     pub close_names_max: usize,
     /// How many lines from a symbol's range start are searched for its
@@ -45,6 +55,7 @@ pub struct Limits {
     quiet_ms: u64,
     unpublished_ms: u64,
     errors_wait_ms: u64,
+    unread_wait_ms: u64,
     stop_ms: u64,
     stop_poll_ms: u64,
 }
@@ -70,6 +81,11 @@ impl Limits {
     /// How long an ended server's errors may stay open.
     pub fn errors_wait(&self) -> Duration {
         Duration::from_millis(self.errors_wait_ms)
+    }
+
+    /// How long a message waits for room when a server left too much unread.
+    pub fn unread_wait(&self) -> Duration {
+        Duration::from_millis(self.unread_wait_ms)
     }
 
     /// How long a server is given to shut down.

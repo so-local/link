@@ -8,8 +8,7 @@ Link Run (`lnk-run-tool`) lets an agent run programs in its files folder, each c
 
 ### Pages
 
-- [Run](docs/agents/tools/run/README.md): Your agent runs shell commands in the agent's files folder, each in a sandbox of its own, with the programs of the toolchains its sandbox grants
-  - [Run Guide](docs/agents/tools/run/guide.md): Run lets your agent build, test, script, and commit in your files folder, each command in a sandbox of its own
+- [Run](docs/agents/tools/run/README.md): Run lets your agent run shell commands in its files folder, each in a sandbox of its own
   - [Run Scripts](docs/agents/tools/run/scripts.md): Give your agent Python or JavaScript, the two languages models write best, and it edits many files at once, works out sums and statistics, and queries tables, in a sandbox that reaches only what you grant
 
 ### References

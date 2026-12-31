@@ -92,20 +92,24 @@ fn only_the_names_its_rules_reach_are_answered() {
     // Any host: any name.
     let any = rules(&[], &["db.example.com:5432"], true);
     assert_eq!(plan("anything.example.org", SRV, &any), Plan::Ask);
-    // With an HTTP upstream, nothing is asked of this machine's resolver:
-    // only the endpoints' own names are answered.
-    let upstream: SocketAddr = "127.0.0.1:3128".parse().unwrap();
-    let http = Filter {
-        upstream: Box::leak(Box::new(Upstream::Http(upstream))),
-        ..both
-    };
-    assert_eq!(plan("github.com", A, &http), Plan::Empty);
-    assert_eq!(plan("github.com", TXT, &http), Plan::Empty);
-    assert_eq!(plan("db.example.com", A, &http), Plan::Own);
-    assert!(matches!(
-        plan("other.example.org", A, &http),
-        Plan::Refuse(_)
-    ));
+    // With an HTTP upstream, at an address or on a socket, nothing is
+    // asked of this machine's resolver: only the endpoints' own names are
+    // answered.
+    for upstream in ["http://127.0.0.1:3128", "http:///run/exit.sock"] {
+        let http = Filter {
+            upstream: Box::leak(Box::new(Upstream::parse(upstream).unwrap())),
+            ..both
+        };
+        for qtype in [A, AAAA, TXT, SRV] {
+            let planned = plan("github.com", qtype, &http);
+            assert_eq!(planned, Plan::Empty, "{upstream}, type {qtype}");
+        }
+        assert_eq!(plan("db.example.com", A, &http), Plan::Own);
+        assert!(matches!(
+            plan("other.example.org", A, &http),
+            Plan::Refuse(_)
+        ));
+    }
 }
 
 #[test]

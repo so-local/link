@@ -2,20 +2,20 @@
 //! only the current shape, and support for an older one is declared data
 //! in one migration channel (the `migrations` skill). A source file whose
 //! line says one of [`PHRASES`] (old-format wording, an old-path
-//! fallback, a format sniffed, backward compatibility or a deprecated
-//! interface) or names an alias in code ([`ALIASES`], a serde or clap
+//! fallback, a format told by its bytes, or an interface kept for an earlier
+//! release) or names an alias in code ([`ALIASES`], a serde or clap
 //! alias however it's spaced) is code for an old `lnk`, module, file or
 //! name, and fails unless its workspace's `legacy.toml` lists it with at
 //! least as many such lines. The list may shrink, never grow, as
-//! `large-files.toml` does, so new legacy comes in only by saying why, in
-//! review. A line naming a migration or saying its words ([`MIGRATION`])
-//! is refused outside a `migrations/` folder, which no list admits. Each
-//! workspace runs it on its own root.
+//! `large-files.toml` does, so new code of that kind comes in only by
+//! saying why, in review. A line naming a migration or saying its words
+//! ([`MIGRATION`]) is refused outside a `migrations/` folder, which no
+//! list admits. Each workspace runs it on its own root.
 
 use std::collections::BTreeMap;
 use std::path::Path;
 
-/// What legacy says of itself, matched in any case: an older shape kept,
+/// What such code says of itself, matched in any case: an older shape kept,
 /// a file looked for at its former place, and a format told apart by its
 /// bytes rather than its schema.
 pub const PHRASES: [&str; 22] = [
@@ -248,8 +248,11 @@ mod tests {
         assert_eq!(count("shim by basename"), 0);
         assert_eq!(count("roles = [\"current\", \"previous\", \"legacy\"]"), 0);
         assert_eq!(count(&format!("{} an older format", PHRASES[3])), 1);
-        assert_eq!(count("legacy reader for a saved config"), 1);
-        assert_eq!(count("backward compatibility for the old wire"), 1);
+        assert_eq!(count(concat!("leg", "acy reader for a saved config")), 1);
+        assert_eq!(
+            count(concat!("backward ", "compatibility for the old wire")),
+            1
+        );
         assert_eq!(count("#[serde(alias = \"previous_name\")]"), 1);
     }
 

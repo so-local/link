@@ -9,6 +9,8 @@ use link_sandbox::bridges::asks;
 use link_sandbox::cli::{self};
 use link_sandbox_proxy::wire;
 
+use super::users;
+
 pub(crate) fn log_command(
     out: &mut Out,
     cli::LogShowArgs {
@@ -32,7 +34,11 @@ pub(crate) fn show(
     out: &mut Out,
     cli::SandboxShowArgs { json, name }: cli::SandboxShowArgs,
 ) -> Result<Done, Report> {
-    let mut carried = wire::traffic(&wire::traffic_dir()?);
+    let mut carried = wire::traffic(&super::stop::traffic_dir()?);
+    let theirs = users::answers(&["show", "--json"], |text| {
+        Ok(serde_json::from_str::<Vec<wire::Traffic>>(text)?)
+    })?;
+    carried.extend(theirs.into_iter().flatten());
     if let Some(name) = &name {
         carried.retain(|t| &t.sandbox == name);
     }
@@ -59,6 +65,7 @@ pub(crate) fn show(
         ]);
     }
     out.block(table);
+    users::say_left_out(out)?;
     Ok(Done::shown().next(cmd!("lnk sandbox log show"), "see the calls they made"))
 }
 
@@ -88,7 +95,18 @@ pub(crate) fn log(
     json: bool,
 ) -> Result<Done, Report> {
     let dir = wire::dir()?;
-    let entries: Vec<_> = wire::read(&dir)
+    let mut entries = wire::read(&dir);
+    // A box's users' sessions too, among the rest by when they called.
+    let every = i64::MAX.to_string();
+    let theirs = users::answers(&["log", "show", "--json", "--lines", &every], |text| {
+        let lines = text.lines().map(serde_json::from_str::<wire::Entry>);
+        Ok(lines.collect::<Result<Vec<_>, _>>()?)
+    })?;
+    if theirs.iter().any(|calls| !calls.is_empty()) {
+        entries.extend(theirs.into_iter().flatten());
+        entries.sort_by_key(|entry| entry.time);
+    }
+    let entries: Vec<_> = entries
         .into_iter()
         .filter(|e| sandbox.is_none_or(|name| e.sandbox == name))
         .filter(|e| !refused || e.outcome == wire::Outcome::Refused)
@@ -126,6 +144,7 @@ pub(crate) fn log(
         table.row(entry.cells());
     }
     out.block(table);
+    users::say_left_out(out)?;
     if !waiting.is_empty() {
         done = done.next(
             cmd!("lnk sandbox question list"),

@@ -61,3 +61,6 @@ workspace = true
 
 [dependencies.link-secretive]
 workspace = true
+
+[dependencies.link-model-contract]
+workspace = true

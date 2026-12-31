@@ -35,7 +35,6 @@ use link_connection_contract::{self as connection, Bot, Bridge, Connected, Reque
 use link_format::{Out, Report};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
 
 /// The connection's name: `lnk-connection-fixture`, threads `connection-fixture:<person>`.
 const NAME: &str = "connection-fixture";
@@ -71,6 +70,32 @@ struct Message {
     text: String,
 }
 
+impl connection::Carried for Message {
+    fn thread(&self) -> String {
+        format!("{NAME}:{}", self.from)
+    }
+
+    fn chat(&self) -> String {
+        self.from.clone()
+    }
+
+    fn in_group(&self) -> bool {
+        false
+    }
+
+    fn member(&self) -> Option<&connection::ChatMember> {
+        None
+    }
+
+    fn text(&self) -> Option<&str> {
+        Some(&self.text)
+    }
+
+    fn replies(&self) -> Option<connection::Reply<'_>> {
+        None
+    }
+}
+
 fn main() -> std::process::ExitCode {
     link_secretive::process::guard();
     connection::main_with_bridge(
@@ -84,6 +109,7 @@ fn main() -> std::process::ExitCode {
 fn about() -> connection::About {
     use link_secret_contract::route::{SecretPath, SecretRest, SecretRule};
     connection::About {
+        send_file: None,
         name: NAME,
         describe: connection::Describe {
             title: "Mini connection".into(),
@@ -115,11 +141,21 @@ fn about() -> connection::About {
     }
 }
 
-/// Where its service is: `LNK_CONNECTION_FIXTURE_SERVICE`, which every test sets.
+/// Where its service is: `LNK_CONNECTION_FIXTURE_SERVICE`, or, for an agent
+/// in the background, which is given none of its starter's variables, what
+/// the test wrote in the home's `connection-fixture`.
 fn service() -> anyhow::Result<String> {
-    std::env::var("LNK_CONNECTION_FIXTURE_SERVICE").context(
-        "LNK_CONNECTION_FIXTURE_SERVICE isn't set: the connection fixture's service is a test's fake",
-    )
+    let variable = std::env::var("LNK_CONNECTION_FIXTURE_SERVICE");
+    variable.or_else(|_| {
+        let written = link_files::try_home_dir()?.join("connection-fixture");
+        std::fs::read_to_string(&written).with_context(|| {
+            format!(
+                "LNK_CONNECTION_FIXTURE_SERVICE isn't set, nor {} written: the connection \
+                 fixture's service is a test's fake",
+                written.display()
+            )
+        })
+    })
 }
 
 /// The service's answer to `method`, for the bot whose token is `token`.
@@ -211,14 +247,11 @@ async fn pair(
 async fn carry(bridge: Bridge) -> anyhow::Result<()> {
     let settings = Settings::of(&bridge)?;
     eprintln!("Carrying {}'s connection fixture messages", bridge.agent);
-    let (queue, messages) = mpsc::unbounded_channel::<Message>();
+    let (queue, messages) = connection::queue::<Message>(&bridge);
     let answering = connection::per_thread(
         messages,
-        |message| format!("{NAME}:{}", message.from),
-        |message| {
-            let (bridge, token) = (&bridge, &settings.token);
-            async move { answer(bridge, token, message).await }
-        },
+        |message| answer(&bridge, &settings.token, message),
+        |message, text| say(&settings.token, message.from.clone(), text),
     );
     let polling = async {
         let mut confirm = 0;
@@ -228,7 +261,7 @@ async fn carry(bridge: Bridge) -> anyhow::Result<()> {
                     for message in messages {
                         confirm = confirm.max(message.id + 1);
                         if settings.allowed_users.contains(&message.from) {
-                            let _ = queue.send(message);
+                            queue.push(message);
                         }
                     }
                 }
@@ -247,22 +280,30 @@ async fn carry(bridge: Bridge) -> anyhow::Result<()> {
 }
 
 /// Asks the harness `message`, and sends its answer back whole.
-async fn answer(bridge: &Bridge, token: &link_secretive::Secret, message: Message) {
+async fn answer(
+    bridge: &Bridge,
+    token: &link_secretive::Secret,
+    message: std::sync::Arc<Message>,
+) -> anyhow::Result<()> {
     let thread = format!("{NAME}:{}", message.from);
     let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     let answer = match connection::ask_for(bridge, &thread, &message.text, &progress).await {
-        // Joined a turn already running: its answer answers this too.
-        Ok(connection::Asked::Steered) => return,
+        // Joined a turn already running, or was read with another message:
+        // the chat is shown one answer to both.
+        Ok(connection::Asked::Steered | connection::Asked::Along(_)) => return Ok(()),
         Ok(connection::Asked::Answer(answer)) if answer.trim().is_empty() => {
             "(Your agent answered nothing.)".to_string()
         }
         Ok(connection::Asked::Answer(answer)) => answer,
-        Err(err) => connection::couldnt_answer(&bridge.agent, &err),
+        Err(err) => connection::couldnt_answer(bridge, &err),
     };
-    let sent = json!({"chat": message.from, "text": answer});
-    if let Err(err) = call(token, "send", sent).await {
-        eprintln!("the connection fixture: {err:#}");
-    }
+    say(token, message.from.clone(), answer).await
+}
+
+/// Says `text` to `chat`.
+async fn say(token: &link_secretive::Secret, chat: String, text: String) -> anyhow::Result<()> {
+    call(token, "send", json!({"chat": chat, "text": text})).await?;
+    Ok(())
 }
 
 /// Sends `text` to `chat`, a message nobody asked for: only to an allowed

@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 
 mod checks;
 use checks::check;
+pub(crate) use checks::{NO_LINKS, check_input, check_input_at};
 pub use checks::{at, check_path, check_values, check_where, word};
-pub(crate) use checks::{check_input, check_input_at};
 
 /// The file's version this `lnk` reads.
 pub const VERSION: u64 = 1;

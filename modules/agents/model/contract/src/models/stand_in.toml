@@ -1,0 +1,9 @@
+# What a provider stood in for (`lnk model provider set <provider> --kind
+# stand-in`) holds in place of its key: the provider's own prefix and a
+# word saying it's the stand-in's, so every place that reads a key by its
+# prefix takes it, and nothing ever sends it to the provider. Each hosted
+# provider Link reaches has one.
+[placeholder]
+anthropic = "sk-ant-api03-link-stand-in"
+openai = "sk-proj-link-stand-in"
+openrouter = "sk-or-v1-link-stand-in"

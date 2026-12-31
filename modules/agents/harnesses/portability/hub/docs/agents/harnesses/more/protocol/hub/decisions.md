@@ -17,6 +17,15 @@ sessions by their threads. An imported session becomes that thread's
 session, so the next message continues it without another mapping in
 the bridge.
 
+## Why does the hub answer for the tools?
+
+A tool such as Notepad acts for the owner alone, so it needs to know whose
+message a call answers. The harness can't say, and the tools' route
+outside the sandbox sees only a call. The hub sees both the message and
+the session, so it's the one place that can join them. A header on each
+session would name its conversation but not the message's sender, which
+changes from one turn to the next.
+
 ## Why does state come from the harness or its store?
 
 A harness advertising Agent State Protocol (ASP) handles its own state. Otherwise its adapter
@@ -30,7 +39,9 @@ export capability never promises an import the harness cannot perform.
 A resume failure can mean a missing file, incompatible runtime or temporarily
 unavailable store. Creating an empty replacement would hide that failure and
 lose the only saved route back to the original conversation. Keeping the
-binding makes recovery explicit. Damaged routing metadata also refuses
+binding makes recovery explicit. A harness that says it has no such session
+leaves no route to keep, and refusing every later message would lose the
+conversation for good, so only that answer begins a new one. Damaged routing metadata also refuses
 startup, including native recovery work that could run before a prompt.
 
 ## Why does capture hold exclusive ownership?

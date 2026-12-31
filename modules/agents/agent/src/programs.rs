@@ -11,6 +11,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use link_sandbox_contract::toolchains::DeveloperTools;
 use serde::Deserialize;
 
 use crate::sandbox_file;
@@ -79,23 +80,41 @@ pub fn caller() -> Vec<String> {
 }
 
 /// The `PATH` agent `agent`'s programs are found on: the folders it was
-/// started with, the system's, then the folders where its toolchains'
+/// started with, a Mac's developer tools' if granted, the system's, then the folders where its toolchains'
 /// standard installs put their programs (Go's `/usr/local/go/bin`), so a
 /// toolchain it's granted is found though whoever started it named no
 /// such folder.
 pub fn path(agent: &Settings) -> String {
-    let toolchains = sandbox_file::of(&agent.name)
+    let sandbox = sandbox_file::of(&agent.name);
+    let toolchains = sandbox
         .commands()
         .map(|commands| commands.toolchains)
         .unwrap_or_default();
-    path_of(&agent.programs, &toolchains)
+    let developer = (sandbox.developer_tools()
+        || toolchains
+            .iter()
+            .any(|t| link_sandbox_contract::toolchains::named(*t).developer_tools))
+    .then(developer_tools)
+    .unwrap_or_default();
+    path_of(&agent.programs, &toolchains, &developer)
 }
 
-/// [`path`] of `programs` (the folders an agent was started with) and
-/// the toolchains it's granted.
+/// The folders of the real developer tools on a Mac that has them, Xcode's
+/// or the Command Line Tools'; none elsewhere. A program granted them
+/// finds them here before the system's launchers of them, which run xcrun:
+/// it complains that it can't write its cache in the user's temp folder,
+/// which the sandbox keeps closed.
+pub(crate) fn developer_tools() -> Vec<String> {
+    let folders = DeveloperTools::here().map_or(&[][..], DeveloperTools::programs);
+    folders.iter().map(|at| at.display().to_string()).collect()
+}
+
+/// [`path`] of `programs` (the folders an agent was started with), the
+/// toolchains it's granted, and the `developer` tools' folders, if granted.
 fn path_of(
     programs: &[String],
     toolchains: &[link_sandbox_contract::toolchains::Toolchain],
+    developer: &[String],
 ) -> String {
     let installs: Vec<String> = link_sandbox_contract::toolchains::installs(toolchains)
         .iter()
@@ -111,6 +130,7 @@ fn path_of(
     for folder in programs
         .iter()
         .map(String::as_str)
+        .chain(developer.iter().map(String::as_str))
         .chain(sandbox_file::PATH.split(':'))
         .chain(installs.iter().map(String::as_str))
     {
@@ -262,9 +282,9 @@ mod tests {
     fn a_granted_toolchains_install_is_on_the_path() {
         use link_sandbox_contract::toolchains::{Toolchain, installs};
         let started = vec!["/opt/tools/bin".to_string()];
-        let plain = path_of(&started, &[]);
+        let plain = path_of(&started, &[], &[]);
         assert_eq!(plain, format!("/opt/tools/bin:{}", sandbox_file::PATH));
-        let with_go = path_of(&started, &[Toolchain::Go]);
+        let with_go = path_of(&started, &[Toolchain::Go], &[]);
         let expected: Vec<String> = installs(&[Toolchain::Go])
             .iter()
             .map(|f| f.display().to_string().trim_end_matches('/').to_string())
@@ -275,6 +295,19 @@ mod tests {
             want.push_str(folder);
         }
         assert_eq!(with_go, want);
+    }
+
+    /// On a Mac, an agent's `git` is the developer tools' own, found
+    /// before the system's launcher of it, whose cache no sandbox writes;
+    /// the folders it was started with still come first.
+    #[test]
+    fn the_developer_tools_are_found_before_the_systems_launchers() {
+        let started = vec!["/opt/tools/bin".to_string()];
+        let tools = ["/tools/compilers", "/tools/bin"].map(String::from);
+        assert_eq!(
+            path_of(&started, &[], &tools),
+            format!("/opt/tools/bin:{}:{}", tools.join(":"), sandbox_file::PATH)
+        );
     }
 
     /// rustup's folder reads `~/.cargo` and `~/.rustup`, its credential

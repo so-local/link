@@ -29,8 +29,10 @@ use crate::connections::Connection;
 use crate::grants::Grants;
 use crate::sandbox_file::Sandbox;
 use serde::{Deserialize, Serialize};
+pub mod arriving;
 mod catalog;
 pub mod configuration;
+mod data_rule;
 mod folders;
 pub mod ids;
 mod loading;
@@ -41,30 +43,33 @@ pub mod records;
 mod team_files;
 mod wiring;
 pub use catalog::{
-    DEFAULT_HARNESS, DEFAULT_MEMORY, KNOWN, MEMORIES, MORE_HARNESSES, harnesses, known_harness,
-    memory_module_of, module_of, runtime_of, takes_proxy,
+    DEFAULT_HARNESS, DEFAULT_MEMORY, KNOWN, MEMORIES, MORE_HARNESSES, REACHES_ANY_RUNTIME,
+    harnesses, known_harness, memory_module_of, module_of, runtime_of, takes_proxy,
 };
-pub use loading::{Peek, away, names, peek};
+pub use loading::{Peek, Several, away, names, names_and_unreadable, peek};
 pub use paths::{
-    Defaults, SETTINGS_FILE, agent_dir, agents, agents_config, boxes, config_of, configuration_of,
-    home, id_of, is_key, key_of, memory_record_of, memory_service_of, memory_tool_of, owner_of,
-    root, running_of, service_of, shared_harness_of, shared_record_of,
+    Defaults, SETTINGS_FILE, SHARED_RECORDS, agent_dir, agents, agents_config, boxes, config_of,
+    configuration_of, home, id_of, is_key, key_of, memory_record_of, memory_service_of,
+    memory_tool_of, owner_of, root, running_of, service_of, shared_harness_of, try_config_of,
+    try_configuration_of, untold,
 };
 pub use ports::{
     BLOCK_MAX, EPHEMERAL, FIRST_PORT, block_for, first_port, free_block_here, free_service_port,
-    listened_on, port_taken, ports_of, save_ports,
+    listened_on, port_taken, ports_of, save_ports, started_on,
 };
 use ports::{fits, others_ports, random_free_block};
 pub use providers::{
     KEY_VARS_TEXT, SetKey, kept_key, kept_key_for_provider, key_for_provider, key_from_env,
     key_var, key_vars, keys_from_env, local_port, provider_of,
 };
+pub(crate) use team_files::toml_files;
 pub use team_files::{
-    HostedReach, RememberTeams, TEAM_DEFINITION_IDENTITY, TeamReach, arriving_grant,
-    check_member_move, check_teams, shared_text, team, team_dir, team_file_text, team_path, teams,
-    teams_dir, teams_except, teams_hidden, teams_in, teams_of,
+    HostedReach, RememberTeams, TEAM_DEFINITION_IDENTITY, TeamReach, Unread, arriving_grant,
+    check_member_move, check_teams, over_a_teams_own, shared_text, team, team_dir, team_file_text,
+    team_path, team_paths, teams, teams_dir, teams_except, teams_hidden, teams_in, teams_of,
+    teams_read,
 };
-pub use wiring::Wired;
+pub use wiring::{Wired, address_of, named_secret, unkeyed};
 
 /// Link's `[files]` template: what tool setup proposes for a work folder
 /// ([`link_agent_spec::LINK_SANDBOX`]).
@@ -146,9 +151,7 @@ pub struct Settings {
     /// Where the harness's traffic goes through its proxy (the sandbox's
     /// filtering proxy): `direct` or a SOCKS upstream. Set on the machine
     /// it runs on, by `lnk agent move` or `lnk agent route`.
-    /// None: `direct`, unless it runs on the network as it is or reaches
-    /// no internet
-    /// ([`Settings::proxy_of`]).
+    /// None: `direct` ([`Settings::proxy_upstream`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upstream: Option<String>,
     /// Behind its proxy: the harness holds a placeholder for its hosted
@@ -205,6 +208,18 @@ pub struct Settings {
     /// leaves the values your secrets hold as they are.
     #[serde(skip)]
     keys_left: bool,
+    /// The grants its first save gives it ([`crate::sandbox_file::begin`]),
+    /// before its settings make it an agent: Link's where it has none.
+    #[serde(skip)]
+    pub first_grants: Option<crate::sandbox_file::Sandbox>,
+    /// When it last lost something, as it was loaded
+    /// ([`crate::losses`]): a start or a save tells whether it lost more.
+    #[serde(skip)]
+    pub(crate) losses: u64,
+    /// How many times it was stopped, as it was loaded: a start tells
+    /// whether it was stopped since it began.
+    #[serde(skip)]
+    pub(crate) stops: u64,
 }
 
 fn yes() -> bool {
@@ -276,7 +291,7 @@ impl Settings {
     /// Its own spec, as `lnk agent start --spec` kept it: none when it
     /// has none, and runs Link's and its teams'.
     pub fn own_spec(&self) -> anyhow::Result<Option<link_agent_spec::Spec>> {
-        let path = Self::path_of(&self.name);
+        let path = Self::try_path_of(&self.name)?;
         if !path.exists() {
             return Ok(self.behavior.clone());
         }
@@ -312,8 +327,15 @@ impl Settings {
         Ok(resolved)
     }
 
-    /// Persist one tool switch in its own spec, without overwriting an owner edit.
+    /// Persist one tool switch in its own spec, without overwriting an
+    /// owner edit. Turning one on holds the agent from reading the spec to
+    /// saving it, as whatever turns one off already does
+    /// ([`crate::losses::losing`]), so neither undoes the other.
     pub fn set_tool_enabled(&self, tool: &str, enabled: bool) -> anyhow::Result<bool> {
+        let _held = match enabled {
+            true => Some(crate::losses::Changing::of(&self.name)?),
+            false => None,
+        };
         let path = Self::path_of(&self.name);
         let read = || -> anyhow::Result<Option<String>> {
             match path.try_exists()? {
@@ -407,6 +429,11 @@ impl Settings {
         configuration_of(name).join(SETTINGS_FILE)
     }
 
+    /// [`Settings::path_of`], an error where Link's folders can't be told.
+    pub fn try_path_of(name: &str) -> anyhow::Result<PathBuf> {
+        Ok(try_configuration_of(name)?.join(SETTINGS_FILE))
+    }
+
     pub fn path(&self) -> PathBuf {
         Self::path_of(&self.name)
     }
@@ -426,12 +453,16 @@ pub(crate) mod tests;
 
 /// An error unless `name` can name a new one of `owner`'s (`agents`,
 /// `teams`) here: a name, and not one the layout keeps in the owner's
-/// folders for itself, as an agent can't be named `journal`.
+/// folders for itself, as an agent can't be named `journal`,
+/// nor one whose folder another install works in ([`crate::moved::lent`]).
 pub fn check_new_name(owner: &str, name: &str) -> anyhow::Result<()> {
     link_machine::machine::check_name(name)?;
     anyhow::ensure!(
         !link_files::layout::reserved(owner).contains(name),
         "{name:?} is a name Link keeps in its folder of {owner}: pick another name"
     );
-    Ok(())
+    match owner {
+        "agents" => crate::moved::lent::check_free(name),
+        _ => Ok(()),
+    }
 }

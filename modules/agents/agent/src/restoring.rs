@@ -56,8 +56,17 @@ pub(crate) async fn restore(
         }
         return Ok(link_agent::hosted::backup(&note, true)?);
     }
+    // One whose restore was cut short isn't here yet: that restore goes on.
+    let begun = match name {
+        Some(name) => moving::backups::half_restored_here(name)?,
+        None => moving::backups::half_restored_here(&Settings::resolve(None)?.name)?,
+    };
+    let absent = match &begun {
+        Some(agent) => Some(agent.name.as_str()),
+        None => name.filter(|n| !Settings::path_of(n).exists()),
+    };
     // An agent here: back to its last backup.
-    let Some(name) = name.filter(|n| !Settings::path_of(n).exists()) else {
+    let Some(name) = absent else {
         if id.is_some() {
             return Err(Report::error(sentence!(
                 "{} picks an agent that isn't here.",

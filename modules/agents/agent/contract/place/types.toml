@@ -12,13 +12,9 @@ required = ["account"]
 additionalProperties = false
 properties.account = { shape = "cloud-contract.account", description = "The account the command acts as" }
 properties.create = { shape = "create", description = "`agent-create`: the blank agent to make" }
-properties.connect = { shape = "connect", description = "`agent-connect`: the connection the host makes for one of its agents" }
-properties.team = { shape = "team-action", description = "`agent-team`: what to do with a team" }
-properties.agent = { shape = "hosted-agent", description = "`agent-in` and `agent-out`, and `agent-receive` and `agent-send` with phase `files`: the agent" }
-
-[request.properties.owner]
-type = "string"
-description = "`agent-list`: whose agents; left out, every owner's."
+properties.call = { shape = "call", description = "`agent-call`: the typed call of an action, sent to the account's own API" }
+properties.team = { shape = "team-action", description = "`agent-team`, and `agent-receive` and `agent-send` with phase `files`: what to do with a team" }
+properties.agent = { shape = "hosted-agent", description = "`agent-in` and `agent-out`: the agent" }
 
 [request.properties.size]
 type = "integer"
@@ -43,14 +39,6 @@ additionalProperties = { type = "string" }
 type = "string"
 format = "seal-to"
 description = "`agent-send`'s switch: the public key the receiving end made and said, which the switch's secrets are sealed to."
-
-[request.properties.thread]
-type = "string"
-description = "`agent-chat`: the `link` thread (`link:<name>`)."
-
-[request.properties.text]
-type = "string"
-description = "`agent-chat`: the owner's message."
 
 [reply]
 type = "object"
@@ -83,11 +71,6 @@ description = "`agent-out`: the bytes of the agent's Home and memory's index."
 type = "boolean"
 description = "`agent-runs`: whether the account runs agents."
 
-[reply.properties.agents]
-type = "array"
-description = "`agent-list`: the agents it hosts. Left out when the reply doesn't say, which never counts as an answer that it hosts none."
-items = "hosted-agent"
-
 [reply.properties.move]
 type = "string"
 description = "`agent-in` and `agent-out`: the move they started."
@@ -105,6 +88,12 @@ description = "`agent-receive` (switch): the agent answers there now."
 type = "string"
 description = "`agent-receive` (switch): the machine it answers on, by its name."
 
+[reply.properties.attachments_left]
+type = "integer"
+minimum = 0
+maximum = 9223372036854775807
+description = "`agent-receive` (switch): how many images and documents in its chats, or a team's members', the account didn't keep; left out where it kept them all."
+
 [reply.properties.team_held]
 type = "object"
 description = "A whole team's exit: the messages held for each member, by the receiving agent's ID."
@@ -112,7 +101,7 @@ additionalProperties = { type = "array", items = "held" }
 
 [reply.properties.held]
 type = "array"
-description = "`agent-left`: the messages that came while it was paused there."
+description = "`agent-left`: the messages that came while it was paused there, the same each time it's asked of one move."
 items = "held"
 default = []
 
@@ -121,6 +110,25 @@ type = "integer"
 minimum = 0
 maximum = 9223372036854775807
 description = "`agent-backup` and `agent-restore`: when the backup was taken, in Unix seconds."
+
+[ended]
+description = "`agent-abort`'s answer: how the move ended, now or by an earlier call, told apart by `ended`. An error says it can't be told, so the agent stays stopped where it's stopped"
+oneOf = ["ended-undone", "ended-switched"]
+
+[ended-undone]
+type = "object"
+description = "It was taken back: the agent isn't at the end the move was going to, and answers again where it was"
+required = ["ended"]
+additionalProperties = false
+properties.ended = { const = "undone" }
+
+[ended-switched]
+type = "object"
+description = "It had switched already: the agent answers at the end the move was going to, and nothing was taken back"
+required = ["ended", "machine"]
+additionalProperties = false
+properties.ended = { const = "switched" }
+properties.machine = { type = "string", description = "The machine it answers on, by its name: shown to a person, never followed." }
 
 [phase]
 type = "string"
@@ -136,7 +144,8 @@ additionalProperties = false
 properties.id = { type = "string", description = "Its ID, as every machine knows it." }
 properties.name = { type = "string", description = "Its name." }
 properties.owner = { type = "string", description = "Whose it is (`acct-<id>`), when it has an owner." }
-properties.state = { type = "string", description = "`agent-list`: `running`, `paused`, `moving` and the like, as the cloud says; left out when it says none." }
+properties.state = { type = "string", description = "`running`, `paused`, `moving` and the like, as the cloud says; left out when it says none." }
+properties.since = { type = "integer", minimum = 0, description = "When the agent came to the cloud, created there or last moved in, in milliseconds since the Unix epoch; left out when the cloud says none." }
 
 [create]
 type = "object"
@@ -146,18 +155,61 @@ additionalProperties = false
 properties.name = { type = "string", description = "The agent's name." }
 properties.from = { type = "string", description = "The readymade agent it starts from, one the host lists; left out for a blank agent." }
 
-[connect]
+[call]
 type = "object"
-description = "A hosted connection's fields, as its service takes them from a form"
-required = ["connection", "token"]
+description = "A typed call of one action, as `agent-call` carries it: the account's adapter builds its request from the action's declaration"
+required = ["action", "args"]
 additionalProperties = false
-properties.connection = { type = "string", description = "The chat app's connection." }
-properties.token = { type = "string", x-link-sensitive = true, description = "The chat app's token." }
-properties.user = { type = "string", description = "Who on the chat app it answers." }
+properties.action = { type = "string", description = "The action, by its ID (`agent.chat.send`)." }
+properties.args = { x-link-any = true, description = "Its runtime arguments given, by their declared names: an object." }
+properties.spec = { x-link-any = true, description = "The specification it reads, where its action binds one; left out, none." }
+properties.resource = { type = "string", description = "What it acts on, by its ID (`agent:<id>`); left out for an action on the account." }
+
+[called]
+description = "One line `agent-call` writes: an event of a streamed answer as it comes, then how the call ended, each told apart by its kind"
+oneOf = ["called-event", "called-ended", "called-later", "called-unsent"]
+
+[called-event]
+type = "object"
+description = "One event of a streamed answer, as its action declares its events"
+required = ["kind", "event"]
+additionalProperties = false
+properties.kind = { const = "event" }
+properties.event = { x-link-any = true, description = "The event, one of the action's declared events." }
+
+[called-ended]
+type = "object"
+description = "How the call ended, the last line: its outcome, with its output when it completed"
+required = ["kind", "outcome"]
+additionalProperties = false
+properties.kind = { const = "ended" }
+properties.outcome = { x-link-any = true, description = "The call's outcome (`link_actions::Outcome`): completed with its output, refused, failed or interrupted, each with why." }
+
+[called-later]
+type = "object"
+description = "The call refused for now, the last line: nothing was taken, and it may be sent again at `retry_at`, to wherever what it acts on is then"
+required = ["kind", "why", "retry_at"]
+additionalProperties = false
+properties.kind = { const = "later" }
+properties.why = { type = "string", description = "Why not now, for a person (the agent is moving)." }
+
+[called-later.properties.retry_at]
+type = "integer"
+minimum = 0
+maximum = 9223372036854775807
+description = "When it may be sent again, in Unix seconds."
+
+[called-unsent]
+type = "object"
+description = "The call refused before anything was sent, the only line: its action isn't offered on the account's API, or it gives an argument the API doesn't take"
+required = ["kind", "why"]
+additionalProperties = false
+properties.kind = { const = "unsent" }
+properties.why = { type = "string", description = "Why, naming the action or its argument." }
 
 [refused]
 type = "object"
-description = "Why a cloud that hosts agents refused a move or a chat, and when it may be asked again"
+description = "Why a cloud that hosts agents refused a move or a team's chat, and when it may be asked again"
 required = ["why"]
 additionalProperties = false
 properties.why = { type = "string", description = "Why, for a person." }
@@ -175,8 +227,9 @@ where the agent is, it's answered once.
 [held]
 type = "object"
 description = "A message that came for an agent while it was paused on a cloud that hosts agents"
-required = ["connection", "chat", "from", "text"]
+required = ["id", "connection", "chat", "from", "text"]
 additionalProperties = false
+properties.id = { type = "string", description = "Its own ID, the same each time it's handed over, so it's given once: up to 64 lowercase letters, digits and dashes." }
 properties.connection = { type = "string", description = "The connection it came on." }
 properties.chat = { type = "string", description = "The chat it's in." }
 properties.from = { type = "string", description = "Who sent it there, as the connection's pairing names them." }
@@ -191,17 +244,8 @@ a later one. Left out from a cloud that names none.
 """
 
 [team-action]
-description = "`agent-team`'s request: what to do with a team, by its `action`"
-oneOf = ["team-chat", "team-list", "team-folder", "team-backup", "team-restore", "team-begin-in", "team-begin-out", "team-get", "team-put", "team-apply", "team-start", "team-stop", "team-delete", "team-invites", "team-join", "team-leave"]
-
-[team-chat]
-type = "object"
-description = "An owner's message to a team, carried by `agent-chat` with its thread and text, never by `agent-team`"
-required = ["action", "team"]
-additionalProperties = false
-properties.action = { const = "chat" }
-properties.team = { type = "string", description = "The team." }
-properties.member = { type = "string", description = "The member it's for; left out, the team's lead." }
+description = "`agent-team`'s request: a step of a team's move, or what a member's own move reads of a team, by its `action`"
+oneOf = ["team-list", "team-folder", "team-begin-in", "team-begin-out", "team-get"]
 
 [team-list]
 type = "object"
@@ -218,22 +262,6 @@ additionalProperties = false
 properties.action = { const = "folder" }
 properties.team = { type = "string", description = "The team." }
 
-[team-backup]
-type = "object"
-description = "Back a team up where it's hosted"
-required = ["action", "team"]
-additionalProperties = false
-properties.action = { const = "backup" }
-properties.team = { type = "string", description = "The team." }
-
-[team-restore]
-type = "object"
-description = "Restore a team from its last backup"
-required = ["action", "team"]
-additionalProperties = false
-properties.action = { const = "restore" }
-properties.team = { type = "string", description = "The team." }
-
 [team-begin-in]
 type = "object"
 description = "Start moving a team into the account"
@@ -241,13 +269,22 @@ required = ["action", "file", "agents", "size"]
 additionalProperties = false
 properties.action = { const = "begin-in" }
 properties.file = { type = "string", description = "The team's file, as TOML." }
-properties.agents = { type = "array", items = "hosted-agent", description = "Its members." }
+properties.agents = { type = "array", items = "team-member-in", description = "Its members, each with its settings, so the cloud decides whether it runs every member before any copy starts." }
 
 [team-begin-in.properties.size]
 type = "integer"
 minimum = 0
 maximum = 9223372036854775807
 description = "The bytes of its members' Homes and memory's indexes."
+
+[team-member-in]
+type = "object"
+description = "A member of a team moving in, with what decides whether the cloud runs it"
+required = ["id", "name", "settings"]
+additionalProperties = false
+properties.id = { type = "string", description = "The agent's ID." }
+properties.name = { type = "string", description = "Its name." }
+properties.settings = { type = "object", additionalProperties = { type = "string" }, description = "Its Safe's settings files it has, `settings.toml`, `agent.toml` and `sandbox.toml`, each by name, as text." }
 
 [team-begin-out]
 type = "object"
@@ -265,87 +302,6 @@ additionalProperties = false
 properties.action = { const = "get" }
 properties.team = { type = "string", description = "The team." }
 
-[team-put]
-type = "object"
-description = "Replace a team's file, if it's still the version read"
-required = ["action", "team", "file", "version"]
-additionalProperties = false
-properties.action = { const = "put" }
-properties.team = { type = "string", description = "The team." }
-properties.file = { type = "string", description = "The team's file, as TOML." }
-
-[team-put.properties.version]
-type = "integer"
-minimum = 0
-maximum = 9223372036854775807
-description = "The version it replaces."
-
-[team-apply]
-type = "object"
-description = "Create or update a team from its file"
-required = ["action", "file", "version"]
-additionalProperties = false
-properties.action = { const = "apply" }
-properties.file = { type = "string", description = "The team's file, as TOML." }
-
-[team-apply.properties.version]
-type = "integer"
-minimum = 0
-maximum = 9223372036854775807
-description = "The version it replaces, or 0 for a new team."
-
-[team-start]
-type = "object"
-description = "Start a team's members"
-required = ["action", "team"]
-additionalProperties = false
-properties.action = { const = "start" }
-properties.team = { type = "string", description = "The team." }
-
-[team-stop]
-type = "object"
-description = "Stop a team's members"
-required = ["action", "team"]
-additionalProperties = false
-properties.action = { const = "stop" }
-properties.team = { type = "string", description = "The team." }
-
-[team-delete]
-type = "object"
-description = "Delete a team"
-required = ["action", "team"]
-additionalProperties = false
-properties.action = { const = "delete" }
-properties.team = { type = "string", description = "The team." }
-
-[team-invites]
-type = "object"
-description = "List the teams an agent is invited to"
-required = ["action", "agent"]
-additionalProperties = false
-properties.action = { const = "invites" }
-properties.agent = { type = "string", description = "The agent, by its ID." }
-
-[team-join]
-type = "object"
-description = "Join an agent to another account's team"
-required = ["action", "owner", "team", "agent"]
-additionalProperties = false
-properties.action = { const = "join" }
-properties.owner = { type = "string", description = "The team owner's account." }
-properties.team = { type = "string", description = "The team." }
-properties.agent = { type = "string", description = "The agent, by its ID." }
-
-[team-leave]
-type = "object"
-description = "Take an agent off another account's team"
-required = ["action", "owner", "team", "agent"]
-additionalProperties = false
-properties.action = { const = "leave" }
-properties.owner = { type = "string", description = "The team owner's account." }
-properties.team = { type = "string", description = "The team." }
-properties.agent = { type = "string", description = "The agent, by its ID." }
-
 [team-reply]
 type = "object"
 description = "What `agent-team` answers, by its action"
@@ -353,19 +309,6 @@ additionalProperties = false
 properties.file = { shape = "team-file", description = "`get`: the team's file" }
 properties.movement = { shape = "movement", description = "`begin-in` and `begin-out`: the team's move" }
 properties.teams = { type = "array", items = "hosted-team", description = "`list`: the teams the account hosts." }
-properties.invites = { type = "array", items = "invitation", description = "`invites`: the teams the agent is invited to." }
-
-[team-reply.properties.version]
-type = "integer"
-minimum = 0
-maximum = 9223372036854775807
-description = "`put` and `apply`: the file's new version."
-
-[team-reply.properties.at]
-type = "integer"
-minimum = 0
-maximum = 9223372036854775807
-description = "`backup` and `restore`: when the backup was taken, in Unix seconds."
 
 [team-file]
 type = "object"
@@ -393,8 +336,7 @@ additionalProperties = false
 properties.id = { type = "string", description = "Its ID." }
 properties.name = { type = "string", description = "Its name." }
 properties.members = { type = "array", items = { type = "string" }, description = "Its members, by their IDs." }
-properties.owner = { type = "string", description = "The team owner's account (`acct-<32 hex>`), as the host names it on its team relay; left out from a host that doesn't say." }
-properties.relay = { type = "string", description = "Where the team's relay is (`https://<host>`), for a member that runs on a machine of yours; left out from a host without one." }
+properties.owner = { type = "string", description = "The team owner's account (`acct-<32 hex>`), as the host names it; left out from a host that doesn't say." }
 properties.files = { type = "string", description = "Where the team's folder service is (`https://<host>/<path>`, before `/v1`), for a member that runs on a machine of yours; left out from a host without one." }
 
 [invitation]

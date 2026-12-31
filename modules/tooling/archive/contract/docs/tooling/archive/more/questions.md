@@ -1,6 +1,6 @@
 # Archive Questions
 
-The five questions each kind's module answers so `lnk archive` can export and import its things. The archive module asks them, and the module `layout.toml`'s `[owners]` names for the kind answers them.
+**The five questions each kind's module answers so `lnk archive` can export and import its things.** The archive module asks them, and the module `layout.toml`'s `[owners]` names for the kind answers them.
 
 ## Who Answers
 
@@ -63,7 +63,14 @@ The answer's `with` names the other things the thing brings, each by
 the owner's own label for it, such as a team's member by its name on the
 team: `{"with": {"scout": "agent.scout"}}`. Export carries each one too,
 and `archive.toml` records them in the thing's table, so import brings
-them along even when only the thing is selected. Its protocol is 2.
+them along even when only the thing is selected.
+
+### Notes About What's Carried
+
+The answer's `notes` are sentences export prints under its list, such as
+one naming files the thing holds and doesn't read. `missing` is true when
+the thing has something here the archive doesn't hold, which a note says.
+Its protocol is 3.
 
 ## `archive.missing`
 

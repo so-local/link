@@ -1,7 +1,6 @@
 # Environment Life Cycle
 
-An environment is a file you keep, `env.toml`, and Local Link keeps a few
-records about it. This page explains what an environment is as a thing,
+**An environment goes from a file you write to a machine set up as the file says.** Local Link keeps a few records about the environment. This page explains what an environment is as a thing,
 how it's created and changed, what happens when it's put on a machine,
 how it's removed, and where each record lives.
 
@@ -60,7 +59,7 @@ explains.
 
 An environment is created by writing its file: no command makes one.
 Start from the smallest file, check it, and add the stages and services
-your work needs, as the [Environments Guide](guide.md#environment-file)
+your work needs, as [Environments](README.md#write-the-environment-file)
 shows. Each check reads the file strictly and names the line of
 anything wrong, so a file that passes is one every command reads.
 
@@ -94,7 +93,7 @@ follows this from the box's side.
 
 A service that keeps state, such as a database, can be put back as the
 image had it with its own reset command, for a clean run without a new
-box, as [Reset a Service](guide.md#reset-a-service) shows.
+box, as [Reset a Service](README.md#reset-a-service) shows.
 
 ## Change an Environment
 
@@ -133,19 +132,46 @@ is allowed only on that box.
 
 `~/.lnk/safe/envs/envs/<name>/` holds the environment file and the
 inputs and specifications it names, on a box or, for a run here, on this
-computer. `~/.lnk/safe/envs/prepared/<name>` holds the hash whose image
+computer. An agent's environment is in `agent-<agent>.<name>/` there and
+a box's made here in `box-<box>.<name>/`, so two made from one file
+share nothing. `~/.lnk/safe/envs/prepared/<name>` holds the hash whose image
 stages finished there, so the
 [preparation interface](more/protocol.md#captured-work-directories) skips
-them while the hash still matches. `~/.lnk/safe/envs/runs/<label>.toml`
-holds the sandbox specification a stage runs in, private to the runner.
+them while the hash still matches.
+
+#### While Something Runs
+
+`~/.lnk/safe/envs/runs/<label>.toml`
+holds the sandbox specification a stage runs in, private to the runner,
+and `~/.lnk/safe/envs/held/` what a job locks while it runs a service.
+`~/.lnk/safe/envs/copies/<job>/` holds a job's own copy of the environment's
+files, removed when the job ends, so two jobs at once never read each
+other's.
 
 ### Service Logs and Names
 
-`~/.lnk/data/envs/logs/<name>-<service>.log` holds a started service's
+`~/.lnk/data/envs/logs/<name>.<service>.log` holds a started service's
 output, so read it when a service fails or never becomes ready. A
-service runs as `lnk-env-<name>-<service>.service` under systemd, Linux's
+service runs as `lnk-env-<name>.<service>.service` under systemd, Linux's
 service manager, or as `link.env.<name>.<service>` under launchd on a
-Mac.
+Mac. For an agent or a box made here, `<name>` starts with its owner, as
+its folder does.
+
+### Service Ports
+
+Services here share this machine's ports. A service whose port another
+environment's running service has isn't started, and the error names the
+one that has it. The same goes for any other program that answers on the
+port first, since it would pass for the service. Stop it, or give this
+service another port.
+
+### Two Runs at Once
+
+A job runs its environment's services for itself and stops them at its
+end. A second job here that needs the same service, or its port, says
+which environment's run has it and waits for that run to end, and the wait
+counts toward its own timeout. A service that `lnk env prepare` or `lnk
+env create` started is shared, and no job waits for it.
 
 ## Command Environment
 
@@ -154,11 +180,14 @@ lists the environment variables a command reads, as its
 [`variables.toml`](../../../variables.toml) declares them. These are the
 ones the environment module reads beyond its records.
 
-### `LNK_JOB_OUT`
+### `LNK_ENV_INPUTS` and `LNK_JOB_OUT`
 
-A run is given the folder whose files are kept after the run, when its
-caller asks for one. Write results there when they must outlive the
-machine, rather than assuming every file on it is kept.
+A stage reads the `inputs` it names in the folder `LNK_ENV_INPUTS`, as
+`"$LNK_ENV_INPUTS/setup.py"`. For a stage in a sandbox, that folder holds
+read only copies of those files alone, deleted when the stage ends. A
+sandbox opens no other file of the environment. A run is given `LNK_JOB_OUT`, the folder
+whose files are kept after the run, when its caller asks for one: write
+results there when they must outlive the machine.
 
 ### Isolated Test Inputs
 

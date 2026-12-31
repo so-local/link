@@ -37,11 +37,6 @@ workspace = true
 [dependencies.link-harness-contract]
 workspace = true
 
-# A teammate's message's receipt says what became of its delegation
-# (`namespace::Recipient`), as the host's interactions name it.
-[dependencies.link-interactions]
-workspace = true
-
 [dependencies.link-sandbox-client]
 workspace = true
 

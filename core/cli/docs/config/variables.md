@@ -1,8 +1,6 @@
 # Variables
 
-`lnk variable list` lists the environment variables Local Link's
-commands read, by name, with the commands that read each and what it's
-for. It never reads a variable's value, so it shows nothing private.
+**Local Link's commands read environment variables listed by `lnk variable list`.** The list gives each variable's name, the commands that read the variable, and what the variable is for. It never reads a variable's value, so it shows nothing private.
 
 ## List a Command's Variables
 

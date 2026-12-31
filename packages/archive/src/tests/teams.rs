@@ -40,6 +40,8 @@ impl Owner for Teams {
         let with = staging.join("team.toml");
         write(&with, &format!("{text}carried\n"));
         Ok(Carried {
+            notes: Vec::new(),
+            missing: false,
             replaced: vec![Replaced {
                 file: file.clone(),
                 with: Some(with),

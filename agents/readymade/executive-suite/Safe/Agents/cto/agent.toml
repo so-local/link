@@ -9,18 +9,10 @@ schema = 1
 # be served, it starts without it and says so.
 memory = "link"
 
-# Every executive thinks with Claude Sonnet 5.5, Anthropic's current
-# Sonnet: one model for the whole suite, chosen for this team (Link's
-# default is a small one). lnk agent model set changes it for one executive.
+# Recommend medium intelligence; the owner chooses the model service.
 [behavior.model]
-default = "anthropic/claude-sonnet-5-5"
-
-[behavior.model.anthropic]
+level = "medium"
 thinking = "medium"   # planning a change and reading a diff reward some reasoning
-
-[behavior.turns]
-rounds = 40   # a change is many rounds of read, edit and run; Link's 8 stops mid-task
-calls = 80    # and a round may read or edit several files at once
 
 [behavior.instructions]
 repository = "link"   # the repository's AGENTS.md or CLAUDE.md is in its prompt

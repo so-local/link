@@ -59,6 +59,21 @@ pub fn web_url(url: &str) -> Option<String> {
 pub struct Channel {
     pub limit: usize,
     pub counted: Counted,
+    /// The most bytes, where the chat limits those too.
+    #[serde(default)]
+    pub bytes: Option<usize>,
+    /// The most of a [`verbatim`] text's message, as `counted`, where the
+    /// chat hides the end of one longer.
+    #[serde(default)]
+    pub shown: Option<usize>,
+}
+
+impl Channel {
+    /// Whether one message holds `text`, of a [`verbatim`] text or not.
+    fn takes(&self, text: &str, verbatim: bool) -> bool {
+        let most = self.shown.filter(|_| verbatim).unwrap_or(self.limit);
+        self.counted.count(text) <= most && self.bytes.is_none_or(|most| text.len() <= most)
+    }
 }
 
 /// How a chat counts a message's length.
@@ -110,4 +125,46 @@ pub struct Piece<O> {
 /// last. None for an answer of no text.
 pub fn pieces<D: Dialect>(markdown: &str, dialect: &D) -> Vec<Piece<D::Out>> {
     fit::pieces(Document::parse(markdown), dialect)
+}
+
+/// What marks a code block as [`verbatim`]'s, before what it is.
+const VERBATIM: &str = "link-verbatim-";
+
+/// `markdown` as a terminal shows it: each [`verbatim`] block its text,
+/// without the lines that mark it, each line set in, so none passes for one
+/// of Link's own around it. The rest is as it was.
+pub fn unmarked(markdown: &str) -> String {
+    let mut out = Vec::new();
+    let mut lines = markdown.split('\n');
+    while let Some(line) = lines.next() {
+        let fence = line.split(VERBATIM).next().filter(|fence| {
+            fence.len() > 2 && fence.len() < line.len() && fence.bytes().all(|b| b == b'`')
+        });
+        match fence {
+            Some(fence) => {
+                let block = lines.by_ref().take_while(|line| *line != fence);
+                out.extend(block.map(|line| match line.is_empty() {
+                    true => String::new(),
+                    false => format!("  {line}"),
+                }));
+            }
+            None => out.push(line.to_string()),
+        }
+    }
+    out.join("\n")
+}
+
+/// `text`, of a `what` such as `question`, as Markdown every chat shows
+/// exactly as written: a code block whose fence is longer than any run of
+/// backticks inside, so nothing in it ends the block or is read as markup.
+/// [`pieces`] cuts it between lines, or inside one longer than a message,
+/// and each message then says, outside the block, which part it is.
+pub fn verbatim(what: &str, text: &str) -> String {
+    let longest = text
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or_default();
+    let fence: String = std::iter::repeat_n('`', longest.max(2) + 1).collect();
+    format!("{fence}{VERBATIM}{what}\n{text}\n{fence}\n")
 }

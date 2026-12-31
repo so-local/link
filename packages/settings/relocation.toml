@@ -1,5 +1,12 @@
 # Limits and native database signatures for bounded path rewriting.
 max-text-bytes = 16777216
+# How many folders deep a tree is walked, each holding a handle open: a
+# dependency's nest deeper than what a move carries, and a Mac gives a
+# program 256 handles.
+max-depth = 128
+# How much of the machine's settings, 64 KiB at most, the paths moves
+# couldn't reach take: past it, the folders they're in are named instead.
+max-left-bytes = 16384
 database-header = "SQLite format 3\u0000"
 wal-prefixes = [[55, 127, 6, 130], [55, 127, 6, 131]]
 companions = ["-wal", "-shm", "-journal"]

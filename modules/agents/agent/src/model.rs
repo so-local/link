@@ -14,6 +14,9 @@ use crate::permissions::YES;
 use crate::status::port_answers;
 use crate::{absolute, expand};
 pub(crate) mod answered;
+mod keyed;
+pub(crate) mod reach;
+mod selecting;
 mod validation;
 
 /// Persist an exact provider ID, then apply it to a running agent.
@@ -31,15 +34,58 @@ pub(crate) async fn set(
                 "set one up",
             ));
     }
-    if args.key_on_stdin {
-        let route = placed(routed(args.model.trim())?);
-        answered::hand(route.provider.id(), handed_key()?);
-        // The key handed is the one asked for: none kept before is taken.
-        agent.model = None;
+    let spec = agent.spec()?;
+    reach::check_wanted(
+        &agent,
+        &spec,
+        agent.harness(),
+        args.model.trim(),
+        reach::Asked::ModelSet(args.model.trim()),
+    )?;
+    if let Some(address) = &args.base_url {
+        return set_at(out, agent, &spec, args, address).await;
     }
-    first_run(out, &mut agent, Some(args.model.trim().to_string()), None).await?;
-    agent.save()?;
-    crate::granting::restart_agent_now(out, &mut agent).await?;
+    if args.key_on_stdin {
+        let name = spec.spec.model_named(args.model.trim());
+        let provider = selecting::explicit_provider(Some(&name), None)?
+            .or_else(|| {
+                agent
+                    .model
+                    .as_ref()
+                    .and_then(|model| Provider::of_saved(&model.provider))
+            })
+            .within("an alias credential needs an existing model service")?;
+        answered::hand(provider.id(), keyed::handed_key()?);
+        // A handed credential answers this provider before an older saved credential.
+    }
+    // The key its proxy adds while it runs in a terminal, when it adds
+    // its model's.
+    let key = |agent: &Settings| agent.model.as_ref().map(|model| model.api_key.duplicate());
+    let added =
+        match link_agent::service::foreground_running(&agent.name) && agent.adds_model_key()? {
+            true => key(&agent),
+            false => None,
+        };
+    let harness = agent.harness().to_string();
+    first_run(
+        out,
+        &mut agent,
+        &harness,
+        Some(args.model.trim().to_string()),
+        Some(&spec),
+        None,
+    )
+    .await?;
+    // Which runtime serves a model here is known by now.
+    if let Some(model) = &agent.model {
+        let asked = reach::Asked::ModelSet(args.model.trim());
+        reach::check(&agent, &spec, &harness, &model.provider, asked)?;
+    }
+    // The model or the key it had is one it loses.
+    agent.losing(|agent| agent.save_held())?;
+    let took = crate::restarting::Change::Took;
+    let refused = added.is_some() && added != key(&agent);
+    crate::granting::restart_agent_modelled(out, &mut agent, took, refused).await?;
     let route = agent
         .model
         .as_ref()
@@ -57,11 +103,107 @@ pub(crate) async fn set(
     }))
 }
 
+/// `lnk agent model set --base-url`: `agent`'s model or fallback at
+/// `address`, never sent its provider's key, and sent the secret named for
+/// it, which is checked before anything is saved.
+async fn set_at(
+    out: &mut Out,
+    mut agent: Settings,
+    spec: &link_agent_spec::Resolved,
+    args: &link_agent::cli::ModelSetArgs,
+    address: &str,
+) -> Result<Done, Report> {
+    let usage = |why: String| {
+        Report::error(sentence!("Can't use that address."))
+            .why(Sentence::adopt(&why))
+            .exit(Exit::Usage)
+    };
+    let wanted = spec.spec.model_named(args.model.trim());
+    let route = routed(&wanted)?;
+    let provider = route.provider.id();
+    if !link_model_contract::route::PROVIDERS.contains(&provider) {
+        return Err(usage(format!(
+            "--base-url is for a model that speaks Anthropic's, OpenAI's or OpenRouter's API, \
+             named as openai/<model>, not {wanted}"
+        )));
+    }
+    selecting::permitted(spec, provider, &route.id)?;
+    let current = match args.fallback {
+        true => agent.fallback.take(),
+        false => agent.model.take(),
+    };
+    // Its provider's key stays its own, for when it's back at its address.
+    let current = current.filter(|model| model.provider == provider);
+    let model = Model {
+        provider: provider.into(),
+        name: Some(route.id.clone()),
+        base_url: Some(address.trim_end_matches('/').into()),
+        secret: args.secret.clone(),
+        account_url: current
+            .as_ref()
+            .filter(|model| {
+                let was = model
+                    .base_url
+                    .as_deref()
+                    .map(|was| was.trim_end_matches('/'));
+                was == Some(address.trim_end_matches('/'))
+            })
+            .and_then(|model| model.account_url.clone()),
+        api_key: current.map(|model| model.api_key).unwrap_or_default(),
+        ..Model::default()
+    };
+    if !settings::unkeyed(&model) {
+        return Err(usage(format!(
+            "{address} is on this machine: name a model there local/<model>, once lnk model \
+             runtime list shows it"
+        )));
+    }
+    if args.secret.is_some() {
+        let at = link_model_contract::route::At::new(provider, address)
+            .map_err(|why| usage(format!("{why:#}")))?;
+        agent.address_secret(provider, &at, args.secret.as_deref().unwrap_or_default())?;
+    } else if !address.starts_with("https://") && !address.starts_with("http://") {
+        return Err(usage(format!("{address} isn't an http or https address")));
+    }
+    let what = match args.fallback {
+        true => "fallback",
+        false => "model",
+    };
+    let slot = match args.fallback {
+        true => &mut agent.fallback,
+        false => &mut agent.model,
+    };
+    *slot = Some(model);
+    agent.save()?;
+    if let Some(secret) = &args.secret {
+        out.block(Note(sentence!(
+            "{} now goes with this model's requests alone: what the agent runs can't use it.",
+            Name::new("secret", secret)
+        )));
+    }
+    let gave = crate::restarting::Change::Gave;
+    crate::granting::restart_agent_now(out, &mut agent, gave).await?;
+    let done = Done::success(sentence!(
+        "The agent's {} is now {}, at {}.",
+        what,
+        Name::new("model", route.to_string()),
+        Address::new(address)
+    ));
+    Ok(
+        match validation::behind_the_wall(&agent.name, address).map_err(Report::from)? {
+            Some(host) => done.next(
+                cmd!("lnk agent permission add --lan.hosts {}", host),
+                "let it reach that machine of your network, which it can't yet",
+            ),
+            None => done,
+        },
+    )
+}
+
 /// `lnk agent model set` for agent `name`, which moved to box `on`: run
-/// there as typed (`arguments`, the agent named apart). A hosted model's
-/// key, from its provider's variable here or asked for, is handed over on
-/// the box's input (`--key-on-stdin`), never on a command line there.
-pub(crate) fn set_there(
+/// there as typed (`arguments`, the agent named apart), with a hosted
+/// model's key handed on its input (`--key-on-stdin`), never its command line.
+pub(crate) async fn set_there(
     out: &mut Out,
     name: &str,
     on: &str,
@@ -69,13 +211,12 @@ pub(crate) fn set_there(
     arguments: &[std::ffi::OsString],
 ) -> Result<Done, Report> {
     use std::io::Write;
-    let route = routed(args.model.trim())?;
-    let key = match route.provider {
-        Provider::Local => None,
-        provider => Some(match settings::key_for_provider(provider.id(), None) {
-            Some(key) => key,
-            None => ask_key(out, provider.id(), &route.to_string())?,
-        }),
+    let provider = selecting::explicit_provider(Some(args.model.trim()), None)?;
+    let key = match provider {
+        // An address of its own takes a secret kept there, never this key.
+        _ if args.base_url.is_some() => None,
+        None | Some(Provider::Local) => None,
+        Some(provider) => Some(keyed::there(out, provider.id(), args.model.trim()).await?),
     };
     let mut there = link_core::lnk();
     there
@@ -100,129 +241,63 @@ pub(crate) fn set_there(
     Ok(Done::passed(status.code().unwrap_or(1)))
 }
 
-/// The key handed on this process's input (`--key-on-stdin`): its first
-/// line, refused empty.
-fn handed_key() -> Result<Secret, Report> {
-    use std::io::BufRead;
-    let mut line = String::new();
-    std::io::stdin()
-        .lock()
-        .read_line(&mut line)
-        .within("reading the key handed on input")?;
-    let key = line.trim();
-    if key.is_empty() {
-        return Err(Report::error(sentence!("No key came on input.")).exit(Exit::Usage));
-    }
-    Ok(Secret::from(key.to_string()))
-}
-
 /// Asks for what's missing: the model (one running here, or a key for a
-/// hosted one), and the files folder.
+/// hosted one), and the files folder. Only the services `harness` reaches
+/// are offered.
 pub(crate) async fn first_run(
     out: &mut Out,
     settings: &mut Settings,
+    harness: &str,
     model: Option<String>,
     spec: Option<&link_agent_spec::Resolved>,
+    fields: Option<&link_spec::FieldFlags>,
 ) -> Result<(), Report> {
-    let selecting = model.is_some() || settings.model.is_none();
-    match model {
-        // A model's name says who serves it (`local/qwen3:8b`,
-        // `openai/gpt-6.1-sol`): one here is looked for here, and a hosted
-        // one takes its own provider's key, from its variable, the key
-        // saved for that provider, or asked for.
-        Some(wanted) => {
-            let route = placed(routed(&wanted)?);
-            settings.model = Some(match route.provider {
-                Provider::Local => here(out, &route)?,
-                provider => {
-                    let key =
-                        match settings::key_for_provider(provider.id(), settings.model.as_ref()) {
-                            Some(key) => key,
-                            None => ask_key(out, provider.id(), &route.to_string())?,
-                        };
-                    hosted_at(&route, &key)?
-                }
-            });
-            said(out, &wanted, &route);
-        }
-        None => {
-            match &mut settings.model {
-                // Its provider's variable renews its key.
-                Some(model) if !model.is_local() => {
-                    if let Some(key) = settings::key_from_env(model) {
-                        model.api_key = key;
-                    }
-                }
-                // A local model, and a hosted provider's key set: never
-                // ignored. In a terminal it's asked whether to switch; else
-                // said, with how.
-                Some(model) => {
-                    if let [set] = settings::keys_from_env().as_slice() {
-                        let provider = set.provider;
-                        let key = set.key.duplicate();
-                        let var = settings::key_var(provider).unwrap_or("its variable");
-                        let now = model.name.as_deref().unwrap_or("a local model").to_string();
-                        let to = hosted(&key, None)?;
-                        let named = validation::name(&to, spec)?.unwrap_or_default();
-                        let full = Route::of_saved(&to.provider, &named)
-                            .map_or_else(|| named.clone(), |route| route.to_string());
-                        let switch = may_ask()
-                            && !YES.load(std::sync::atomic::Ordering::Relaxed)
-                            && out.ask(Question::confirm(
-                                sentence!(
-                                    "{} is set. Think with {} from {} instead of {}?",
-                                    var.to_string(),
-                                    Name::new("model", &named),
-                                    Product::new(provider_name(provider)),
-                                    Name::new("model", &now)
-                                ),
-                                true,
-                            ))?;
-                        match switch {
-                        true => *model = to,
-                        false => out.block(Note(sentence!(
-                            "{} is set, but your agent thinks with {} here, and {} switches it.",
-                            var.to_string(),
-                            Name::new("model", &now),
-                            cmd!("lnk agent start --model.default {}", Name::new("model", &full))
-                        ))),
-                    }
-                    }
-                }
-                None => {
-                    settings.model = Some(match settings::keys_from_env().as_slice() {
-                        // With no terminal to ask in, a key kept here picks
-                        // its provider's model, as one in a variable does.
-                        [] if !out.can_ask()
-                            && let Some(key) = settings::kept_key() =>
-                        {
-                            hosted(&key, None)?
-                        }
-                        [] => choose(out, &settings.name)?,
-                        [set] => hosted(&set.key, None)?,
-                        several => hosted(&pick_key(out, &settings.name, several)?, None)?,
-                    });
-                }
+    let selecting = selecting::changing(fields)
+        || model.is_some()
+        || settings
+            .model
+            .as_ref()
+            .is_none_or(|model| model.name.is_none());
+    if selecting {
+        let spec = spec.within("the effective specification is needed to choose a model")?;
+        let choice = selecting::Choice {
+            saved: settings.model.as_ref(),
+            wanted: model.as_deref(),
+            spec,
+            fields,
+            reached: &reach::providers(harness)?,
+        };
+        let mut chosen = selecting::choose(out, &choice).map_err(|report| {
+            if out.can_ask() || model.is_some() {
+                report
+            } else {
+                let made = settings.path().exists();
+                recovery(report, &out.typed(), &settings.name, made)
             }
+        })?;
+        if let Some(name) = &chosen.name {
+            selecting::permitted(spec, &chosen.provider, name)?;
         }
+        keyed::accepted(out, &mut chosen).await?;
+        validation::selected(&chosen, Some(spec)).await?;
+        settings.model = Some(chosen);
+    } else if let Some(model) = settings
+        .model
+        .as_mut()
+        .filter(|model| !model.is_local() && !settings::unkeyed(model))
+        && let Some(key) = settings::key_from_env(model)
+    {
+        model.api_key = key;
     }
-    if selecting && let Some(model) = &settings.model {
-        validation::selected(model, spec).await?;
+    for keyless in keyless(settings)? {
+        out.block(keyless);
+    }
+    if let Some(refused) = small_models(settings)? {
+        out.block(refused);
     }
     if settings.files.is_none() {
         let default = settings.files();
-        let keep = Question::confirm(
-            sentence!(
-                "Your agent works in {}. Keep that folder?",
-                Path::new(&default)
-            ),
-            true,
-        )
-        .why(prose!("The field flag --run.files picks another."))
-        .unasked(sentence!(
-            "Your agent works in {}, and --run.files picks another.",
-            Path::new(&default)
-        ));
+        let keep = keep_files(&default, YES.load(std::sync::atomic::Ordering::Relaxed));
         settings.files = Some(match out.ask(keep)? {
             true => default,
             false => {
@@ -237,17 +312,134 @@ pub(crate) async fn first_run(
     Ok(())
 }
 
-/// Whether anyone can be asked a question: a terminal in and out.
-fn may_ask() -> bool {
-    use std::io::IsTerminal;
-    std::io::stdin().is_terminal() && link_format::streams::stderr_is_terminal()
+/// That the agent's list of models leaves out one its harness asks for by
+/// itself, and the command that lists it: none when it leaves out none.
+fn small_models(settings: &Settings) -> Result<Option<Report>, Report> {
+    let spec = settings.spec()?;
+    let provider = settings.model.as_ref().map(|model| model.provider.as_str());
+    let allow = provider.and_then(|provider| spec.model_for(provider).allow);
+    let (Some(provider), Some(allow)) = (provider, allow) else {
+        return Ok(None);
+    };
+    // A harness that isn't here yet is the start's to refuse.
+    let Ok(adapter) = link_agent::adapter::Adapter::find(settings.harness()) else {
+        return Ok(None);
+    };
+    let small = settings.small_refused(&spec, &adapter.contract()?.small_models);
+    if small.is_empty() {
+        return Ok(None);
+    }
+    let mut lists = format!("lnk agent start --agent {}", settings.name);
+    for name in allow.iter().chain(&small) {
+        let name = match name.contains('/') {
+            true => name.clone(),
+            false => format!("{provider}/{name}"),
+        };
+        lists.push_str(&format!(" --model.allow {name}"));
+    }
+    Ok(Some(
+        Report::warning(sentence!(
+            "{} also asks for {}, which your agent may not run.",
+            Name::new("harness", settings.harness()),
+            Name::new("model", small.join(", "))
+        ))
+        .why(prose!(
+            "It uses a smaller model for some helpers, and model.allow leaves it out. Those \
+             helpers fail, and the answer goes on without them."
+        ))
+        .next(link_format::Command::fill(&lists, vec![]), "list it too"),
+    ))
+}
+
+/// That each of its models at an address its settings give it, with no
+/// secret named, is sent no key.
+pub(crate) fn keyless(settings: &Settings) -> Result<Vec<Report>, Report> {
+    use link_agent::transfer::Role;
+    use link_secretive::Duplicate as _;
+    let mut said = Vec::new();
+    for (model, role) in [
+        (&settings.model, Role::Model),
+        (&settings.fallback, Role::Fallback),
+    ] {
+        let Some(model) = model else { continue };
+        if !settings::unkeyed(model) || settings::named_secret(model).is_some() {
+            continue;
+        }
+        let mut model = model.duplicate();
+        model.name = Settings::model_name(&model, &settings.spec()?);
+        if let Some(address) = settings::address_of(&model) {
+            said.push(no_key(&settings.name, &model, role, address));
+        }
+    }
+    Ok(said)
+}
+
+/// That `agent`'s `model`, at the `address` its settings give it, is sent
+/// no key, and the commands that give it one.
+fn no_key(agent: &str, model: &Model, role: link_agent::transfer::Role, address: &str) -> Report {
+    let provider = Product::new(provider_name(&model.provider));
+    let warning = Report::warning(sentence!(
+        "Your {} key isn't sent to {}.",
+        provider.clone(),
+        Address::new(address)
+    ));
+    let at = link_model_contract::route::At::new(&model.provider, address);
+    let (Ok(at), Some(set)) = (at, link_agent::transfer::address_again(agent, model, role)) else {
+        return warning.why(prose!(
+            "The key is for {}'s own address, and this model is at another. A model there \
+             answers only if it needs no key: Link adds one only to an address over HTTPS, \
+             where the provider's clients look.",
+            provider
+        ));
+    };
+    // Named for its host, since keeping a secret again replaces it.
+    let named = |c: char| match c.is_ascii_alphanumeric() {
+        true => c.to_ascii_uppercase(),
+        false => '_',
+    };
+    let secret: String = at.host.chars().map(named).chain("_KEY".chars()).collect();
+    let run = |command: &str| link_format::Command::fill(command, vec![]);
+    warning
+        .why(prose!(
+            "The key is for {}'s own address, and this model is at another. A model there \
+             answers only if it needs no key. If it takes one, keep it as a secret, let the \
+             agent use it and name it for the address.",
+            provider
+        ))
+        .next(
+            run(&at.seals(&model.provider, &secret)),
+            "keep the key it takes",
+        )
+        .next(
+            run(&format!("lnk secret add {secret} --to agent:{agent}")),
+            "let the agent use it",
+        )
+        .next(run(&format!("{set} --secret {secret}")), "send it there")
+}
+
+/// Whether the agent keeps its folder, `default`: `--yes` keeps it
+/// unasked, as a start with no terminal does.
+fn keep_files(default: &std::path::Path, yes: bool) -> Question<bool> {
+    Question::confirm(
+        sentence!(
+            "Your agent works in {}. Keep that folder?",
+            Path::new(default)
+        ),
+        true,
+    )
+    .why(prose!("The field flag --run.files picks another folder."))
+    .unasked(sentence!(
+        "Your agent works in {}, and --run.files picks another.",
+        Path::new(default)
+    ))
+    .yes(yes)
 }
 
 /// Its fallback, as its spec's `[model] fallback_model` and `fallback`
 /// say: a hosted model named as `model.default` names one, its key
 /// [`FALLBACK_CREDENTIAL`], else as the model's is found. Refused where its
 /// harness couldn't be handed it ([`Settings::fallback_unwired`]).
-pub(crate) fn set_fallback(out: &mut Out, settings: &mut Settings) -> Result<(), Report> {
+pub(crate) async fn set_fallback(out: &mut Out, settings: &mut Settings) -> Result<(), Report> {
     let spec = settings.spec()?.spec;
     let model = spec.model.clone().unwrap_or_default();
     // `[model] fallback = false`: none, whatever it had.
@@ -261,7 +453,45 @@ pub(crate) fn set_fallback(out: &mut Out, settings: &mut Settings) -> Result<(),
         .filter(|_| falls_back)
         .map(|name| spec.model_named(&name));
     if let Some(wanted) = wanted.as_ref() {
-        let route = placed(routed(wanted)?);
+        let route = if let Some(level) = selecting::level(wanted) {
+            let primary = settings
+                .model
+                .as_ref()
+                .within("a level fallback needs a selected model service")?;
+            let service = primary.provider.as_str();
+            let maker = if service == "openrouter" {
+                primary
+                    .name
+                    .as_deref()
+                    .and_then(|name| name.split_once('/').map(|(maker, _)| maker))
+            } else {
+                Some(service)
+            };
+            let candidate = link_model_contract::resolve::recommend(
+                &link_model_contract::resolve::facts_file()?,
+                link_model_contract::policy::rules(),
+                &link_model_contract::policy::load()?,
+                &link_model_contract::resolve::Request {
+                    service,
+                    level,
+                    maker,
+                    rows: 1,
+                    today: link_model_contract::today_day(),
+                },
+            )
+            .ok_or_else(|| {
+                Report::error(sentence!(
+                    "Link has no {}-level recommendation through {}.",
+                    level.to_string(),
+                    service.to_string()
+                ))
+                .why(prose!("Name an exact fallback model."))
+                .exit(Exit::Usage)
+            })?;
+            selecting::within_service(service, &candidate.id)?
+        } else {
+            routed(wanted)?
+        };
         if route.provider == Provider::Local {
             return Err(Report::error(sentence!(
                 "{} runs on this machine.",
@@ -271,6 +501,15 @@ pub(crate) fn set_fallback(out: &mut Out, settings: &mut Settings) -> Result<(),
                 "A fallback is a hosted model, for when this machine's can't answer."
             ))
             .exit(Exit::Usage));
+        }
+        // One at an address set by hand stays there while its model is named.
+        let kept = settings.fallback.as_ref().filter(|fallback| {
+            settings::unkeyed(fallback)
+                && fallback.provider == route.provider.id()
+                && fallback.name.as_deref() == Some(route.id.as_str())
+        });
+        if kept.is_some() {
+            return Ok(());
         }
         let given = fallback_key(|var| Secret::from_env(var).map(Secret::into_exposed));
         let key = match given {
@@ -282,8 +521,9 @@ pub(crate) fn set_fallback(out: &mut Out, settings: &mut Settings) -> Result<(),
                 }
             }
         };
-        settings.fallback = Some(hosted_at(&route, &key)?);
-        said(out, wanted, &route);
+        let mut fallback = hosted_at(&route, &key)?;
+        keyed::accepted(out, &mut fallback).await?;
+        settings.fallback = Some(fallback);
     }
     if let Some(why) = settings.fallback_unwired()? {
         return Err(Report::error(sentence!("The fallback can't be used."))
@@ -316,6 +556,9 @@ pub(crate) fn hosted(key: &Secret, name: Option<String>) -> anyhow::Result<Model
     };
     Ok(Model {
         actions_url: None,
+        names_requests: false,
+        account_url: None,
+        secret: None,
         provider: provider.into(),
         api_key: key,
         name,
@@ -323,41 +566,20 @@ pub(crate) fn hosted(key: &Secret, name: Option<String>) -> anyhow::Result<Model
     })
 }
 
-/// `wanted` placed: who serves it, as its name says, or why it can't be.
+/// `wanted` placed: who serves it, as its ID says, a retired model read
+/// as its successor, or why it can't be.
 fn routed(wanted: &str) -> Result<Route, Report> {
-    Route::parse(wanted).map_err(|why| {
-        Report::error(sentence!(
-            "Can't tell where {} runs.",
-            Name::typed("model", wanted)
-        ))
-        .why(Sentence::adopt(&why))
-        .exit(Exit::Usage)
-    })
-}
-
-/// `route` where it goes: a bare name to the model of that name running
-/// here, when one runs, else its owner or OpenRouter. A bare name with an
-/// owner takes only a model here of exactly its name (or that name with a
-/// tag), never one it merely starts, so `gpt-5` never finds `gpt-5-x`.
-fn placed(route: Route) -> Route {
-    if !route.here_first {
-        return route;
-    }
-    let runs = local_runtimes().ok().is_some_and(|runtimes| {
-        find_local(&runtimes, &route.id).is_some_and(|found| {
-            !route.owned()
-                || found.name.as_deref().is_some_and(|name| {
-                    name == route.id
-                        || name
-                            .split_once(':')
-                            .is_some_and(|(base, _)| base == route.id)
-                })
+    link_model_contract::retiring::follow(wanted.trim())
+        .map_err(|why| format!("{why:#}"))
+        .and_then(|wanted| Route::parse(&wanted))
+        .map_err(|why| {
+            Report::error(sentence!(
+                "Can't tell where {} runs.",
+                Name::typed("model", wanted)
+            ))
+            .why(Sentence::adopt(&why))
+            .exit(Exit::Usage)
         })
-    });
-    match runs {
-        true => route.here(),
-        false => route,
-    }
 }
 
 /// Hosted model `route`, with `key`: refused when the key is another
@@ -412,6 +634,9 @@ fn declared_at(
     }
     Ok(Model {
         actions_url: None,
+        names_requests: false,
+        account_url: None,
+        secret: None,
         provider: route.provider.id().into(),
         api_key: key,
         name: Some(route.id.clone()),
@@ -445,31 +670,24 @@ fn here(out: &mut Out, route: &Route) -> Result<Model, Report> {
     .exit(Exit::Usage))
 }
 
-/// Says where `wanted` goes when its name didn't say in so many words: a
-/// bare `claude-...`, or another vendor's model, through OpenRouter.
-fn said(out: &mut Out, wanted: &str, route: &Route) {
-    if !Route::said(wanted) {
-        out.block(Note(sentence!(
-            "{} is {}, sent to {}.",
-            Name::new("model", wanted.trim()),
-            Name::new("model", route.to_string()),
-            Product::new(route.provider.title())
-        )));
-    }
+/// That `provider`'s key was found rather than asked for, and the flag
+/// that picks the service it's for.
+fn key_found(provider: &str) -> Note {
+    Note(sentence!(
+        "Using an available API credential for {}, and --model.service picks another service.",
+        Product::new(provider_name(provider))
+    ))
 }
 
 /// `provider`'s key for model `wanted`: the one this process was
-/// answered already ([`answered`]), else, with no terminal and no
-/// variable, the one kept on this installation for that provider, else
-/// asked for.
+/// answered already ([`answered`]), else an available matching credential,
+/// else asked for. A credential never chooses the provider.
 pub(crate) fn ask_key(out: &mut Out, provider: &str, wanted: &str) -> Result<Secret, Report> {
     answered::key(provider, || {
-        // With no terminal to ask in, and no variable to answer, the key
-        // already kept here for this provider answers.
-        if !out.can_ask()
-            && settings::key_for_provider(provider, None).is_none()
-            && let Some(key) = settings::kept_key_for_provider(provider)
+        if let Some(key) = settings::key_for_provider(provider, None)
+            .or_else(|| settings::kept_key_for_provider(provider))
         {
+            out.block(key_found(provider));
             return Ok(key);
         }
         asked_key(out, provider, wanted)
@@ -578,6 +796,9 @@ fn chosen_among(out: &mut Out, runtimes: &[Runtime], model: &Model) -> Result<()
 pub(crate) fn local_model(runtime: &Runtime, id: &str) -> Model {
     Model {
         actions_url: None,
+        names_requests: false,
+        account_url: None,
+        secret: None,
         provider: if runtime.name == "Ollama" {
             "ollama"
         } else {
@@ -587,77 +808,6 @@ pub(crate) fn local_model(runtime: &Runtime, id: &str) -> Model {
         api_key: Secret::default(),
         name: Some(id.to_string()),
         base_url: Some(runtime.base_url.clone()),
-    }
-}
-
-/// The model an agent naming none thinks with: the one this process was
-/// answered already ([`answered`]), else asked for.
-fn choose(out: &mut Out, named: &str) -> Result<Model, Report> {
-    answered::chosen(|| chosen_now(out, named))
-}
-
-/// Offers the models running here, else asks for a key.
-fn chosen_now(out: &mut Out, named: &str) -> Result<Model, Report> {
-    let runtimes = local_runtimes().unwrap_or_else(|why| {
-        let note = match why.contains("(lnk-model), which isn't installed") {
-            true => sentence!("There are no local models yet, and lnk up models adds them."),
-            false => sentence!("Link isn't looking for models on this machine."),
-        };
-        out.block(Note(note));
-        if !why.contains("(lnk-model), which isn't installed") {
-            out.block(Note(Sentence::adopt(&why)));
-        }
-        Vec::new()
-    });
-    let local: Vec<_> = runtimes
-        .iter()
-        .flat_map(|r| r.models.iter().map(move |m| (r, m)))
-        .collect();
-    let key = || -> (Value, Phrase) {
-        (
-            Value::from("an API key"),
-            phrase!("from Anthropic, OpenAI or OpenRouter"),
-        )
-    };
-    let ask_for_key = |out: &mut Out| -> Result<Model, Report> {
-        let key = out.ask(
-            Question::hidden(sentence!("What is your API key?"))
-                .why(prose!("Paste one from Anthropic, OpenAI or OpenRouter."))
-                .variable("ANTHROPIC_API_KEY"),
-        )?;
-        Ok(hosted(&key, None)?)
-    };
-    if local.is_empty() {
-        if let Some(pick) = recommended() {
-            let options = vec![
-                (
-                    Value::from(pick.clone()),
-                    phrase!("free and private on this Mac, installed with Ollama"),
-                ),
-                key(),
-            ];
-            let picked = ask_model(out, named, options)?;
-            return match picked {
-                0 => install_local(out, &pick),
-                _ => ask_for_key(out),
-            };
-        }
-        return ask_for_key(out);
-    }
-    let mut options: Vec<(Value, Phrase)> = local
-        .iter()
-        .map(|(runtime, model)| {
-            (
-                Value::from(model.to_string()),
-                phrase!("on {}, free and private", Product::new(&runtime.name)),
-            )
-        })
-        .collect();
-    options.push(key());
-    let picked = ask_model(out, named, options)?;
-    match local.get(picked) {
-        Some((runtime, id)) => Ok(local_model(runtime, id)),
-        None => ask_for_key(out),
     }
 }
 
@@ -695,54 +845,54 @@ fn ask_model_of(
     made: bool,
     options: Vec<(Value, Phrase)>,
 ) -> Result<usize, Report> {
+    let typed = out.typed();
     let question = Question::choose(
         sentence!("Which model should your agent think with?"),
         options,
     )
     .default(0);
     match made {
-        true => out.ask(question).map_err(|report| {
-            report.next(
-                cmd!(
-                    "lnk agent model set <model> --agent {}",
-                    Name::new("agent", named)
-                ),
-                "choose this agent's model",
-            )
-        }),
+        true => out
+            .ask(question)
+            .map_err(|report| recovery(report, &typed, named, true)),
         // A refused create made no agent: its flag answers it, said in
         // the refusal's headline, and the create again is what to type,
         // whichever command asked (a team's start has no such flag).
         false => out
             .ask(question.flag("--model.default"))
-            .map_err(|mut report| {
-                report.next = link_format::Next::default();
-                report.next(
-                    cmd!(
-                        "lnk agent create {} --model.default <model>",
-                        Name::new("agent", named)
-                    ),
-                    "make it again with its model",
-                )
-            }),
+            .map_err(|report| recovery(report, &typed, named, false)),
+    }
+}
+
+/// `report` with what answers it: the model set for an agent `made`
+/// already, or `typed`, where that's its create, again with a model.
+fn recovery(mut report: Report, typed: &link_format::Command, named: &str, made: bool) -> Report {
+    report.next = link_format::Next::default();
+    if made {
+        report.next(
+            cmd!(
+                "lnk agent model set <model> --agent {}",
+                Name::new("agent", named)
+            ),
+            "choose this agent's model",
+        )
+    } else {
+        report.next(
+            crate::creating::with_a_model(typed, named),
+            "make it again with its model",
+        )
     }
 }
 
 /// The local model that suits this machine, the one the models module
 /// installs (`lnk model list --fit --json`, a list of it alone), if any.
 pub(crate) fn recommended() -> Option<String> {
-    let output = link_core::lnk()
-        .args(["model", "list", "--fit", "--json"])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    serde_json::from_slice::<Vec<String>>(&output.stdout)
-        .ok()?
-        .into_iter()
-        .next()
+    crate::answered::json_of::<Vec<String>>(
+        link_core::lnk().args(["model", "list", "--fit", "--json"]),
+        "lnk model list --fit --json",
+    )?
+    .into_iter()
+    .next()
 }
 
 /// What installs `model`: the models module's own command, which asks
@@ -836,25 +986,10 @@ pub(crate) fn provider_name(provider: &str) -> &str {
     }
 }
 
-/// A provider a module adds, declared for this test process as a fixture
-/// under the name only a module provides (`link`), the module's answer
-/// never asked.
 #[cfg(test)]
-pub(crate) fn example_models() -> &'static link_model_contract::providers::Declared {
-    use link_model_contract::providers::{Declared, Providers, declare, declared};
-    declare(Providers {
-        provider: std::collections::BTreeMap::from([(
-            "link".into(),
-            Declared {
-                title: "Example Models".into(),
-                base_url: "https://models.gw.example/v1".into(),
-                speaks: "openai".into(),
-                key_prefix: "ex_key_".into(),
-            },
-        )]),
-    });
-    declared("link").expect("the example provider is declared")
-}
+mod examples;
+#[cfg(test)]
+pub(crate) use examples::example_models;
 
 #[cfg(test)]
 mod tests;

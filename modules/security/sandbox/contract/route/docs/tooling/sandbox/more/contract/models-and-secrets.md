@@ -1,4 +1,4 @@
-# Models and Secrets on the Wire
+# Models and Secrets
 
 How a hosted model's key and a service's secret are added to a
 sandbox's calls outside it, by [a route of its proxy's](routes.md).
@@ -77,7 +77,8 @@ there, by the proxy's `local-model` route (the models module's bridge).
 
 - Each request's head is read, and only these pass, by method and exact
   path: `/`, `/health`, Ollama's chat, generate, embed, tags, ps and
-  version, and `/v1`'s chat, completions, embeddings and transcriptions.
+  version, and `/v1`'s chat, completions, responses, messages,
+  embeddings and transcriptions.
   The route answers `/v1/models` (plain ids) and `/_link/model/show` (one
   shape) itself. A body up to 32 MB goes with its head; a longer or
   chunked one streams.
@@ -85,15 +86,22 @@ there, by the proxy's `local-model` route (the models module's bridge).
   a connection closed with nothing.
 - Anything else gets a 403 and never reaches the runtime: pull, create,
   copy, push, delete, an encoded or relative path.
+- `/v1/responses` and `/v1/messages`, which Codex and Claude Code ask in,
+  pass with the program's own tools. Tools a server runs itself, such as
+  web search or a remote MCP server, are taken out, so each request is
+  JSON that says its length, 32 MB at most.
+- A runtime with neither API gets the client a 404 naming the one it
+  lacks and what works instead.
 - A request for a model's answer (Ollama's chat and generate, `/v1`'s
-  chat and completions) asks for it uncompressed, and its usage is
+  chat, completions, responses and messages) asks for it uncompressed, and its usage is
   counted as it passes, as for a hosted model.
 
 ### One request a connection
 
 Each is rewritten to close its connection after its response, so the
 next one is read too, with no protocol switch and one way to tell its
-body's length.
+body's length. The runtime is sent the body to that length, or to its
+last chunk, and nothing the program sends after it.
 
 ### `Connection: close`
 
@@ -121,7 +129,7 @@ loopback port fixed per agent, the last of its block: `main`'s is
 An agent's sandbox has this with keys on the wire: by default for an
 agent whose harness takes the proxy's address (Link Harness, and a
 harness whose adapter says so), any agent's with `lnk agent secret wire`.
-[`lnk sandbox run`](../../../../../../../docs/tooling/sandbox/guide.md#sandbox-guide) adds no hosted model's key. Providers: Anthropic,
+[`lnk sandbox run`](../../../../../../../docs/tooling/sandbox/README.md#sandbox) adds no hosted model's key. Providers: Anthropic,
 OpenAI and OpenRouter, at their own addresses or at one of a model's own
 (a module's declared provider's, a `base_url`), on a route of its own.
 
@@ -171,10 +179,41 @@ those operations before it forwards a request carrying the model credential.
 
 ### Server-side tools
 
-It removes the provider's server-side tools by allow-list, with MCP
-servers, containers and OpenRouter's web modules, `:online` on a model
-or any of its fallbacks (`models`), and refuses OpenRouter's presets
-(`@preset/...`), which can bring their own.
+It keeps only the tools the program runs, wherever a request holds them:
+in `tools`, in a group of tools, in a summary of a conversation, or added
+partway through one. Everything else that is a provider's own goes, such
+as MCP servers, containers, and shells a provider runs. `:online` is taken
+out of a model's name and out of each fallback's (`models` and
+`fallbacks`). Every
+request to OpenRouter turns its web search off, since an account can have
+it on by default.
+
+### Request fields
+
+It passes only what's listed for each provider's API. The fields at the
+top are in
+[`fields.toml`](../../../../../../../../../agents/model/src/bridge/hosted/fields.toml).
+The messages, blocks, tools, and files they may hold are in
+[`shapes.toml`](../../../../../../../../../agents/model/src/bridge/hosted/shapes.toml),
+by type and with their own fields. What an address may ask after its `?`
+is listed by path too. Anything else is dropped until someone reads what it
+does and lists it. Link's log names what was dropped, and never says what
+it held. A body checked as JSON is always sent as `application/json`, and
+a request for the models list goes without one.
+
+### A voice note's form
+
+A request to hear a voice note is a form, not JSON. Its fields are held
+to the same list, its model is checked as any other, and the form is
+written afresh. A form that could be read two ways is refused. None goes
+to OpenRouter, since a form can't carry the data rule.
+
+### Saved at the provider
+
+It refuses a request naming something saved at the provider that can
+bring its own tools: an OpenRouter preset, in a model's name
+(`@preset/...`) or in `preset`, and OpenAI's saved `prompt`. It refuses
+`openrouter/fusion`, a model that searches the web.
 
 ### Searching by nature
 
@@ -184,24 +223,28 @@ models).
 
 ### What stays
 
-A function or custom tool, Anthropic's bash, text editor, computer and
-memory, and OpenAI's local shell and patch tools stay, and Link turns
-none of the rest back on.
+A function or custom tool, a tool search the program does itself,
+Anthropic's bash, text editor, computer, browser, and memory, and
+OpenAI's computer and patch tools stay. OpenAI's shell stays only when the
+request says that it runs locally, and never at OpenRouter, which runs it
+on its own servers. OpenRouter's own router for `openrouter/pareto-code`
+stays too. Link turns none of the rest back on.
 
 ### A URL to fetch
 
-It refuses a request asking the provider to fetch a URL: a web address,
-in any case, under any key ending in `url` or `_data` (`image_url`,
-OpenRouter's `file_data`), in any block. Only the `input` of a tool's
-call (`tool_use`, `function_call` and the like) is left out, never the
-request's own.
+It refuses a request asking the provider to fetch a file. Where a
+request holds an image, a document, a video, or a voice, it takes only the
+file itself, as `data:` or plain base64, or the `file_id` of one saved at
+the provider already, and never an address of any kind.
+What a tool was called with isn't read for addresses, since no provider
+fetches it.
 
 ### Its usage
 
-For a request for a model's answer (messages, chat completions,
-completions, responses), it asks for it uncompressed (`Accept-Encoding:
-identity`), and reads the usage the answer gives as it passes it on,
-unchanged and never held back: the numbers of its tokens, added to the
+Every answer is asked for uncompressed (`Accept-Encoding: identity`). For
+a request a model runs (messages, chat completions, completions,
+responses, embeddings, transcriptions), it reads the usage the answer
+gives as it passes it on, unchanged and never held back: the numbers of its tokens, added to the
 agent's count for [`lnk measure`](../../../../../../../../../tooling/measure/docs/tooling/measure/README.md#measure) (`~/.lnk/safe/measures/credentials/<agent
 ID>.json`, 600), never a word of the answer.
 
@@ -209,13 +252,18 @@ ID>.json`, 600), never a word of the answer.
 
 The route names the key, the caller's model's or fallback's: the models
 module's bridge reads it at each call from your secrets granted the
-caller (`routes.json` holds none), refusing a caller granted none. It is
-never in the sandbox, its environment or a command line.
+caller (`routes.json` holds none), refusing a caller granted none, or
+granted [another than the route was made for](routes.md#the-value-a-route-was-made-for).
+It is never in the sandbox, its environment or a command line.
 
 ### Its provider
 
 The provider is dialed like any host: never this machine, through the
 route's SOCKS proxy if there is one, whatever hosts the specification lists.
+A request follows the rules of the provider its address belongs to,
+whichever API it speaks. A server at an address of the owner's own is also
+sent the fields such servers take beyond OpenAI's, such as
+`chat_template_kwargs`. A hosted provider never is.
 
 ## A service's secret, added by the proxy
 
@@ -247,7 +295,8 @@ secret module's):
 - refuses a call without that placeholder in its path or header, so
   another program on the machine can't use the secret;
 - reads each request's head, as for any request, and passes only `GET`
-  and `POST` (or the rule's methods) of the rule's paths, taken as sent:
+  and `POST` (or the rule's methods, [which a method named elsewhere is
+  held to as well](#a-method-named-elsewhere)) of the rule's paths, taken as sent:
   a name of letters and digits (Telegram's `/bot<token>/<method>`), or a
   path of plain parts (`/file/bot<token>/<path>`), no encoded, relative
   or empty part;
@@ -257,15 +306,30 @@ secret module's):
 - puts the real secret in the path or header, drops whatever `Host`,
   `Authorization` and hop-by-hop headers the program sent, closes the
   program's connection after its answer, and passes the body as it
-  comes, long polls and uploads too.
+  comes, long polls and uploads too. A body in chunks goes without any
+  `Content-Length` sent beside it, so it ends in one place, and a call
+  with two lengths that differ is refused.
+
+### A method named elsewhere
+
+Some servers take a call for another method than its own. The bridge
+refuses a method the rule doesn't allow where it's named in:
+
+- a header such as `X-HTTP-Method-Override`;
+- the same name, or `_method`, in the query, however PHP would read it
+  (`+_method` and `.method` are both `_method` there);
+- `method` in the query, when its value is an HTTP method.
+
+A method named in the body isn't looked for, since a body passes as it
+comes. A rule by method trusts the service not to read one there: for a
+service that does, use a secret that can't do what the rule leaves out.
 
 ### Its host
 
 It speaks TLS to the rule's one host (a name, never a wildcard or an
 address), checking its certificate against the machine's trust store,
-and keeps that connection open for the next call when the request's body
-has one length. A chunked upload is the last call on its connection. The
-host is dialed like any host, whatever hosts the specification lists.
+and [keeps that connection](#connections-kept-to-a-provider-and-to-a-secrets-service)
+open for the caller's next call. The host is dialed like any host, whatever hosts the specification lists.
 
 ### Its routes, never written
 
@@ -294,14 +358,23 @@ The bridges keep their connections to a hosted model's provider and to
 a secret's service (Telegram's API) open between calls, so a call
 doesn't pay for DNS, TCP and TLS each time.
 
-- Up to 4 per host and way out (where the traffic leaves from), for 30
-  seconds, in the bridge of one user, so never another user's.
+- For the caller it was opened for alone, by its agent, service and owner,
+  and by its user in the keeper, which serves every user. No two callers'
+  secrets or answers share one.
+- Up to 4 per caller, host and way out (where the traffic leaves from),
+  for 30 seconds.
 - Only once the answer was read to the end its head gave, with nothing
   after it; any other is closed.
 - Only for a request whose end the bridge wrote itself: a hosted
   model's body, which it sends with its own length, or a secret's call
   whose one `Content-Length` it copies exactly. A request with a
   `Transfer-Encoding`, or a length said twice, closes its connection.
+- Only after a request its service is sure to have read whole. One with a
+  body closes its connection unless it's a `POST`, `PUT` or `PATCH`, since
+  a service that answers a `GET` or a `HEAD` without reading its body
+  takes what's left as the next request.
+
+An answer to a `HEAD` ends with its head, whatever length that names.
 
 ### Sent again
 

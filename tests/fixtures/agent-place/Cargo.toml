@@ -75,8 +75,16 @@ workspace = true
 [dependencies.link-core]
 workspace = true
 
+# Each listed file's SHA-256, as the place contract's listing gives it.
+[dependencies.link-digest]
+workspace = true
+
 [dependencies.link-types]
 workspace = true
 
 [dependencies.serde]
+workspace = true
+
+# A team kept here read from its file, as a cloud reads one.
+[dependencies.link-agent-spec]
 workspace = true

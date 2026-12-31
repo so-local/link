@@ -16,6 +16,7 @@ pub mod declared {
 }
 mod connection;
 pub use connection::*;
+pub use link_interactions::stops::Number;
 pub use link_interactions_contract::TransportEventId;
 pub mod constants;
 #[cfg(test)]

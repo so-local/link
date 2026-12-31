@@ -18,6 +18,13 @@ answer_room = 3072
 # The most calls one session runs at once; one past it waits for one to end.
 calls_at_once = 16
 
+# Past this many background commands at once, another starts only while
+# the machine has this much memory free, however many the agent's
+# specification allows: each is a process and its sandbox. A machine that
+# doesn't say what's free holds to the specification alone.
+background_roomy = 4
+background_free = 1073741824
+
 # The most bytes of a call's command: a guard on what the model writes,
 # not a limit a command meets.
 command_max = 1048576
@@ -45,6 +52,19 @@ settle_ms = 500
 # stop asked, and the signals it was sent, in milliseconds.
 tick_ms = 50
 
+# How long a background command's folder may be gone before the command,
+# which nobody could list or stop, is ended, in seconds: a network drive
+# comes back a while after the machine wakes, and lost work costs more
+# than a command left running.
+gone_secs = 300
+
 # How long a sweep keeps trying to tell of a background command's end
-# while the agent's way in isn't there, in seconds.
+# while the agent's way in isn't there, and its supervisor to save it on
+# a full disk, in seconds.
 tell_for_secs = 600
+
+# How long the one who tells of a background command's end waits for the
+# agent's bridge to answer, which it does once the agent's turn on that
+# ending is done, in seconds: a refusal is answered at once, and one that
+# comes later is still read.
+tell_answer_secs = 600

@@ -12,7 +12,7 @@ a grant is for. The `lnk-env` module runs the environment.
 
 ### Pages
 
-- [Environment Files](docs/services/environments/files.md): An environment file says what every machine made from it has before work starts
+- [Environment Files](docs/services/environments/files.md): An environment file names the OS, the stages that set a machine up, and the services the machine runs
 
 ### More
 

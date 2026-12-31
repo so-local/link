@@ -7,13 +7,14 @@ use std::io::Write;
 use std::process::Stdio;
 
 use anyhow::ensure;
-use link_agent::moved;
 use link_agent::settings;
-use link_agent::transfer::{Have, Phase};
+use link_agent::transfer::{self, Have, Phase};
+use link_agent::{box_teams, moved};
 use link_agent_contract::moving;
-use link_format::{Out, WithinExt};
+use link_format::{Note, Out, Sentence, WithinExt};
 
 use super::super::place;
+use super::super::there::WholeTeam;
 
 /// Where a team's shared folder is in its stream.
 pub(super) const SHARED: &str = "files/shared";
@@ -138,18 +139,29 @@ pub(crate) fn receive(
         Ok(root.clone())
     })?;
     let file = file.within("the team's stream holds no team file")?;
+    // Its copy's staging goes once the move is over (`left`).
+    let _landing = crate::moving::claim::landing(team_id)?;
+    if phase == Phase::Switch && !root.join(TEAM_FILE).exists() {
+        link_format::aside_unless_missing(&root, std::fs::remove_dir_all(&root));
+        return Err(link_format::refused(anyhow::anyhow!(
+            "the team isn't put in place here: that move is over"
+        )));
+    }
     link_files::write_private(&root.join(TEAM_FILE), file.as_bytes())?;
     if phase == Phase::Copy {
-        return print_have(out, &root);
+        return print_staged(out, &root);
     }
     // Staging keeps the team's file and where an earlier folder was put
     // aside, for `left --undo` to put it back; it goes with the move.
-    place_team(&root, &file)
+    for note in place_team(&root, &file)? {
+        out.block(Note(Sentence::adopt(&note)));
+    }
+    Ok(())
 }
 
-/// What staging `root` holds of the team's shared folder and memory, one
-/// JSON line on stdout for the sending side.
-fn print_have(out: &mut Out, root: &std::path::Path) -> anyhow::Result<()> {
+/// What staging `root` holds, as a [`Have`], printed on one line for
+/// the side that sent it.
+fn print_staged(out: &mut Out, root: &std::path::Path) -> anyhow::Result<()> {
     let mut have = moving::have_of(&root.join(SHARED), SHARED)?;
     have.extend(moving::have_of(&root.join(MEMORY), MEMORY)?);
     out.data(format!("{}\n", serde_json::to_string(&have)?).as_bytes());
@@ -160,7 +172,15 @@ fn print_have(out: &mut Out, root: &std::path::Path) -> anyhow::Result<()> {
 /// in its ledger, its shared folder and memory where its file says, at
 /// `~/Link/Teams/<team>/`, never at a path another machine named. Its
 /// memory, when its file turns it on, is served at each member's start.
-pub(super) fn place_team(root: &std::path::Path, file: &str) -> anyhow::Result<()> {
+/// Coming back from a box, its file is held to the one this machine kept
+/// when it left ([`transfer::settle_team`]). Returns what to say of it.
+pub(super) fn place_team(root: &std::path::Path, file: &str) -> anyhow::Result<Vec<String>> {
+    let mut away = box_teams::Away::load()?;
+    let (file, notes) = match away.teams.remove(&link_agent_spec::parse_team(file)?.id) {
+        Some(left) => transfer::settle_team(file, Some(&left.file), &left.members)?,
+        None => (file.to_string(), Vec::new()),
+    };
+    let file = file.as_str();
     let team = link_agent_spec::parse_team(file)?;
     link_machine::machine::check_name(&team.name)?;
     let path = settings::team_path(&team.name);
@@ -178,7 +198,7 @@ pub(super) fn place_team(root: &std::path::Path, file: &str) -> anyhow::Result<(
     // noted in staging so a move that doesn't finish puts it back.
     if dir.symlink_metadata().is_ok() {
         let aside = moved::aside_for(&format!("team-{}", team.name))?;
-        std::fs::rename(&dir, &aside).within(format!(
+        crate::teams::aside::place(&dir, &aside).within(format!(
             "moving {} to {}",
             dir.display(),
             aside.display()
@@ -195,7 +215,7 @@ pub(super) fn place_team(root: &std::path::Path, file: &str) -> anyhow::Result<(
     if team.shared.is_some() {
         let shared = dir.join("shared");
         match root.join(SHARED).is_dir() {
-            true => std::fs::rename(root.join(SHARED), &shared)?,
+            true => crate::teams::aside::place(&root.join(SHARED), &shared)?,
             false => link_files::create_private_dir(&shared)?,
         }
         table.insert(
@@ -210,7 +230,7 @@ pub(super) fn place_team(root: &std::path::Path, file: &str) -> anyhow::Result<(
         );
     }
     if root.join(MEMORY).is_dir() {
-        std::fs::rename(root.join(MEMORY), dir.join("memory"))?;
+        crate::teams::aside::place(&root.join(MEMORY), &dir.join("memory"))?;
     }
     // Its file as it came, byte for byte, where its folder's path is the
     // one every machine reads alike; written again where it named another.
@@ -227,7 +247,7 @@ pub(super) fn place_team(root: &std::path::Path, file: &str) -> anyhow::Result<(
             &link_agent_spec::listed_members(file)?,
         )?,
     }
-    Ok(())
+    Ok(notes)
 }
 
 /// `lnk agent team left`: team `name` (`team_id`) left this machine. Its
@@ -246,6 +266,7 @@ pub(crate) fn left(
     if let Some(move_id) = move_id {
         moving::check_move_id(move_id)?;
     }
+    let _landing = crate::moving::claim::landing(team_id)?;
     // Where this move put an earlier folder aside, if it did: only ever a
     // folder of the moved files' own.
     let aside = move_id
@@ -273,27 +294,24 @@ pub(crate) fn left(
                 std::fs::remove_dir_all(&dir)?;
             }
             if let Some(aside) = aside {
-                std::fs::rename(&aside, &dir).within(format!("putting {} back", dir.display()))?;
+                crate::teams::aside::place(&aside, &dir)
+                    .within(format!("putting {} back", dir.display()))?;
             }
         }
         // Its switch never came here: nothing of the team is to remove.
         (true, false) => {}
         (false, _) => {
-            if dir.symlink_metadata().is_ok() {
-                let kept = moved::aside_for(&format!("team-{name}"))?;
-                std::fs::rename(&dir, &kept).within(format!(
-                    "moving {} to {}",
-                    dir.display(),
-                    kept.display()
-                ))?;
-            }
+            crate::teams::put_aside(name)?;
         }
     }
     if team.is_some() {
         std::fs::remove_file(&path).within(format!("removing {}", path.display()))?;
     }
     if let Some(move_id) = move_id {
-        let _ = std::fs::remove_dir_all(staging(move_id));
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(&staging(move_id)),
+            std::fs::remove_dir_all(staging(move_id)),
+        );
     }
     Ok(())
 }
@@ -380,14 +398,18 @@ pub(super) fn carry(
 }
 
 /// Team `name` (`team_id`) gone from `at` (`lnk agent team left`), or what
-/// its move there put there gone (`undo`): whether it is.
+/// its move there put there gone (`undo`), as `whole` says the other end of
+/// that move has it: whether it is.
 pub(super) fn team_left(
     at: &Option<String>,
-    name: &str,
-    team_id: &str,
+    (name, team_id): (&str, &str),
     move_id: &str,
     undo: bool,
+    whole: &WholeTeam,
 ) -> bool {
+    if !whole.frees(team_id, at) {
+        return false;
+    }
     let mut args = vec!["left", name, "--team-id", team_id, "--move", move_id];
     if undo {
         args.push("--undo");

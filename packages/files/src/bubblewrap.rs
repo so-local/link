@@ -7,6 +7,10 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{LazyLock, OnceLock};
 
+/// Where Link's AppArmor profile for bubblewrap goes, which the sandbox adds
+/// and `lnk uninstall` removes.
+pub const APPARMOR_PROFILE: &str = "/etc/apparmor.d/lnk-bwrap";
+
 /// One place bubblewrap may be, and who may own it.
 #[derive(Debug, Clone, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

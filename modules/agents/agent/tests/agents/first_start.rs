@@ -48,7 +48,7 @@ fn a_start_without_a_terminal_names_the_key_it_needs_and_how_to_give_it() {
             "--harness",
             "fake",
             "--model.default",
-            "nobody/no-such-model",
+            "openrouter/nobody/no-such-model",
         ],
     ));
     // Its refusal's own line, which a caller keeping only that shows.
@@ -94,22 +94,44 @@ fn a_create_without_a_terminal_or_variable_takes_the_key_kept_for_its_provider()
     assert_eq!(key.as_deref(), Some("sk-ant-kept"));
 }
 
-/// A create naming no model, with no terminal and no variable, thinks with
-/// the provider of the key already kept here, rather than asking which
-/// model.
+/// A kept credential answers only its service's credential question. A new
+/// agent still needs an explicit service when no terminal can choose one.
 #[test]
-fn a_create_naming_no_model_without_a_terminal_takes_the_provider_of_the_kept_key() {
+fn a_kept_key_never_selects_a_new_agents_service_without_a_terminal() {
     let world = World::new("kept-model");
     crate::common::write_agent(
         &world.home,
         "first",
         "harness = \"fake\"\n[model]\nprovider = \"anthropic\"\napi_key = \"sk-ant-kept\"\n",
     );
-    ok(&world.start_keyed("work", &["create", "work", "--harness", "fake"], false));
-    let key = crate::common::kept_key(
-        &world.home,
-        "work",
-        &link_agent_identity::own::OwnSecret::Model.to_use().unwrap(),
+    let said = failed(&world.start_keyed("work", &["create", "work", "--harness", "fake"], false));
+    assert!(
+        said.contains("Which model service") && said.contains("--model.service"),
+        "{said}"
     );
-    assert_eq!(key.as_deref(), Some("sk-ant-kept"));
+    assert!(!world.home.join("Link/Safe/Agents/work/agent.toml").exists());
+}
+
+impl World {
+    pub(super) fn start_keyed(&self, name: &str, args: &[&str], variable: bool) -> Output {
+        let files = self.agent(name).join("home").display().to_string();
+        let mut args = args.to_vec();
+        // Most scenarios test running agents rather than selection. Their
+        // fixture chooses a service explicitly for a new, unselected agent.
+        let saved = self
+            .home
+            .join(format!("Link/Safe/Agents/{name}/agent.toml"));
+        let has_model = std::fs::read_to_string(saved)
+            .ok()
+            .and_then(|text| text.parse::<toml::Table>().ok())
+            .is_some_and(|table| table.contains_key("model"));
+        if variable && !has_model && !args.iter().any(|arg| arg.starts_with("--model")) {
+            args.extend(["--model.service", "anthropic"]);
+        }
+        args.extend(["--foreground", "--run.files", &files]);
+        if !self.sandboxed {
+            args.push("--no-sandbox");
+        }
+        self.lnk_keyed(&args, variable)
+    }
 }

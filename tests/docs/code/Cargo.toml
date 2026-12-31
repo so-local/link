@@ -66,6 +66,13 @@ workspace = true
 [dependencies.link-memory-tool]
 workspace = true
 
+[dependencies.link-notepad-tool]
+workspace = true
+
+# A stand-in script a page shows, read as the stand-in reads it.
+[dependencies.link-model-stand-in]
+workspace = true
+
 [dependencies.link-mcp]
 workspace = true
 

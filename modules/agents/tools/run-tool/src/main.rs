@@ -77,7 +77,7 @@ fn run_of(serve: RunToolServeArgs) -> anyhow::Result<Run> {
         Some(state) => {
             let missing = || anyhow::anyhow!(Usage);
             Some(Background {
-                program: std::env::current_exe().context("finding this program")?,
+                program: link_secretive::process::program().context("finding this program")?,
                 state,
                 way_in: serve.way_in.ok_or_else(missing)?,
                 caller: background::Caller {
@@ -106,6 +106,12 @@ fn run_of(serve: RunToolServeArgs) -> anyhow::Result<Run> {
         files: serve.files,
         path: serve.programs_path,
         commands: serve.program,
+        no_path: serve.no_path,
+        sealed: serve
+            .sealed
+            .iter()
+            .map(|given| serde_json::from_str(given).context("--sealed"))
+            .collect::<anyhow::Result<_>>()?,
         sandbox: serve.sandbox,
         env,
         timeout: duration(&serve.timeout)?,
@@ -143,13 +149,25 @@ fn try_main(out: &mut Out) -> anyhow::Result<Done> {
                         state: background.state.clone(),
                     }
                     .argv();
-                    let _ = link_secretive::process::command(&background.program)
+                    match link_secretive::process::command(&background.program)
                         .args(sweep)
                         .stdin(std::process::Stdio::null())
                         .stdout(std::process::Stdio::null())
                         .stderr(std::process::Stdio::null())
                         .spawn()
-                        .map(|mut child| std::thread::spawn(move || child.wait()));
+                    {
+                        Ok(mut child) => {
+                            std::thread::spawn(move || {
+                                link_format::Reported::reported(
+                                    child.wait(),
+                                    "wait for the sweep of finished calls",
+                                );
+                            });
+                        }
+                        Err(err) => {
+                            link_format::aside_failed("start the sweep of finished calls", &err)
+                        }
+                    }
                 }
             }
             serve(

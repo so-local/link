@@ -1,0 +1,56 @@
+# Where it keeps instructions and skills of its own.
+instructions = [
+    "~/.hermes/SOUL.md",
+    "~/.hermes/skills",
+]
+
+# What stays in Hermes's home as its agent leaves Link's sandbox; all else
+# there goes aside, its settings too, which Link writes again.
+data = [
+    "~/.hermes/link-threads.json",
+    "~/.hermes/link-imports.json",
+    # Its conversations, a database and the files beside it.
+    "~/.hermes/state.db",
+    "~/.hermes/state.db-shm",
+    "~/.hermes/state.db-wal",
+    "~/.hermes/sessions",
+    "~/.hermes/memories",
+    "~/.hermes/SOUL.md",
+    "~/.hermes/skills",
+    # What it remembers beside that, and its conversations over its API.
+    "~/.hermes/memory_store.db",
+    "~/.hermes/memory_store.db-shm",
+    "~/.hermes/memory_store.db-wal",
+    "~/.hermes/response_store.db",
+    "~/.hermes/response_store.db-shm",
+    "~/.hermes/response_store.db-wal",
+    # What the agent made, and what it was sent. Its board (`kanban.db`)
+    # isn't here: its gateway starts work on a task there by itself. Nor are
+    # `scripts`, which its jobs and its gateway run by name.
+    "~/.hermes/workspace",
+    "~/.hermes/kanban/workspaces",
+    "~/.hermes/kanban/attachments",
+    "~/.hermes/images",
+    "~/.hermes/pastes",
+    "~/.hermes/session-exports",
+    "~/.hermes/image_cache",
+    "~/.hermes/audio_cache",
+    "~/.hermes/video_cache",
+    "~/.hermes/document_cache",
+    "~/.hermes/browser_screenshots",
+    "~/.hermes/cache/images",
+    "~/.hermes/cache/audio",
+    "~/.hermes/cache/videos",
+    "~/.hermes/cache/documents",
+    "~/.hermes/cache/screenshots",
+]
+# Hidden files there set up the programs that read them.
+apart = [
+    "~/.hermes/workspace/.*",
+    "~/.hermes/workspace/**/.hermes",
+    "~/.hermes/kanban/workspaces/**/.hermes",
+]
+
+[[files]]
+what = "Plugins of Hermes's"
+paths = ["./.hermes/plugins"]

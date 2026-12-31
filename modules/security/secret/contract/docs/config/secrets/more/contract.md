@@ -23,10 +23,14 @@ the shape before IDs, each secret under its name, is refused.
 its value, and those no longer kept but with copies left elsewhere, by
 their copies alone. A command names a secret by its name or
 `secret:<id>` (`Called`), never told apart by an ID's shape.
+
+#### Read for a service
+
 `for_service` gives what a service is granted, by its ID, its own or
 what [`lnk secret add`](../../../../../docs/config/secrets/README.md#grant-access-to-a-secret)
-gave it; a value the Keychain should hold and doesn't is an error,
-naming it.
+gave it. Asked for one of them (`Which::OwnFor`, `Which::Variable`), it
+reads no other's value. A value the Keychain should hold and doesn't is
+an error, naming it.
 
 ### Read as you
 
@@ -42,8 +46,10 @@ where its grant says, replacing whatever was kept by that name, whose
 ID it retires; it gives the new ID. `grant` adds and takes grants of a
 secret named by name or ID. `keep_own` keeps a service's own secrets,
 dropping one no longer its own, and is written only when something
-changed. `clear` removes every secret kept
-for you, and their store, for [`lnk uninstall`](../../../../../../../../docs/more/modules/guide.md#uninstall).
+changed. `clear` removes every secret kept for you, and their store, for
+[`lnk uninstall`](../../../../../../../../docs/more/modules/guide.md#uninstall),
+once every copy a move left on a box is reached. Until then it's refused,
+and every secret stays.
 
 ### Own secrets
 
@@ -146,7 +152,9 @@ The keeper runs as `lnk-secrets` (`KEEPER_USER`), which holds secrets
 and runs nothing else, and answers on `/run/lnk-secrets/keeper.sock`
 (`SOCKET`) and, for sealed routes, `/run/lnk-secrets/secret.sock`
 (`ROUTE_SOCKET`). `here` says whether there's a keeper on this machine,
-and `running_as_keeper` whether this process is it.
+and `running_as_keeper` whether this process is it. A machine that can't
+read its user database can't say, and every call is then refused: a
+secret is never written in your own file because the keeper wasn't found.
 
 ### Its protocol
 
@@ -168,6 +176,14 @@ user's store and the note of whose it was (`remove_user_store` on the
 keeper's side), before that user is removed; any other caller is
 refused.
 
+#### Whose Folder It Is
+
+Every call, clearing included, checks the name the folder notes before
+it reads, writes or removes anything there. A folder is removed only
+while no call is answered from one, and a call that came before its
+user's folder was removed is refused, so it never writes the secrets
+back.
+
 #### Its version
 
 On the socket, each call is one line of JSON each way,
@@ -183,8 +199,12 @@ upgrade. [The versions](../../../../../../../../packages/version/docs/more/libra
 first, then atomically replaces and syncs the file and its directories;
 without a TPM the file is the keeper's private fallback, never the
 working user's. `at_rest::read` opens a private file, and migrates
-plaintext when asked. `at_rest::require_sealing`, which the keeper calls
-when its unit says `--sealed`, makes a write that finds no TPM fail
+plaintext when asked. It asks the TPM once for each file, and again only
+when the file was sealed anew by another process.
+
+### Sealing required
+
+`at_rest::require_sealing`, which the keeper calls when its unit says `--sealed`, makes a write that finds no TPM fail
 rather than write plaintext. The payload is sealed at the envelope's
 schema version and opens from its oldest (`open_sealed_within`), so a
 change to it is a step of that schema.
@@ -237,8 +257,9 @@ the bridge reads no frame: each crosses as it came, both ways
 ### Names on the proxy
 
 `proxy_name` gives a sealed secret's name on the proxy (`stripe-key`
-for `STRIPE_KEY`), which `check_secret_name` holds to 1 to 40 lowercase
-letters, digits and `-`, not starting with `-`. `sealed_url_var` gives
+for `STRIPE_KEY`), which `check_secret_name` holds to 1 to 64 lowercase
+letters, digits and `-`, not starting with `-`, so every variable has one.
+`sealed_url_var` gives
 the variable what runs calls its service at, `LNK_SEALED_<NAME>_URL`,
 and `url` that address on a proxy's port.
 

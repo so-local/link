@@ -3,6 +3,16 @@
 
 use super::*;
 
+/// What [`refresh`] found in a cloud.
+#[derive(Debug, Default)]
+pub struct Seen {
+    /// How many files it holds.
+    pub files: usize,
+    /// The names there no file of a folder may have, left out of the
+    /// manifest: one could climb out of the folder.
+    pub refused: Vec<String>,
+}
+
 /// Lists `cloud` again and makes the manifest match: copies no longer
 /// there are forgotten, new ones added (not checked yet), and a copy
 /// whose size changed loses its check.
@@ -10,13 +20,11 @@ pub fn refresh(
     engine: &dyn Engine,
     manifest: &mut Manifest,
     cloud: &Cloud,
-) -> anyhow::Result<usize> {
-    // A name that could climb out of the folder is never recorded.
-    let listed: Vec<_> = engine
-        .list(cloud)?
+) -> anyhow::Result<Seen> {
+    let (listed, refused): (Vec<_>, Vec<_>) = engine
+        .list(cloud, "")?
         .into_iter()
-        .filter(|l| files::safe_path(&l.path))
-        .collect();
+        .partition(|l| files::safe_path(&l.path));
     let names: std::collections::HashSet<&str> = listed.iter().map(|l| l.path.as_str()).collect();
     manifest.files.retain(|path, entry| {
         if !names.contains(path.as_str()) {
@@ -34,42 +42,105 @@ pub fn refresh(
             });
         let copy = entry.clouds.entry(cloud.name.clone()).or_default();
         if copy.size != item.size {
-            copy.checked = None;
-            copy.proven = None;
+            (copy.checked, copy.older, copy.proven) = (None, None, None);
         }
         // Listed otherwise than when it was checked: written again since,
         // it's no longer the copy that was checked.
         if copy.stamp.is_some() && item.stamp.is_some() && copy.stamp != item.stamp {
-            copy.checked = None;
-            copy.proven = None;
-            copy.differs = true;
+            copy.written_again();
         }
         copy.size = item.size;
         copy.class = item.class.clone();
     }
-    Ok(listed.len())
+    Ok(Seen {
+        files: listed.len(),
+        refused: refused.into_iter().map(|l| l.path).collect(),
+    })
 }
 
-/// Files whose only good copy is in `cloud` (not here, nowhere else).
-/// Without the folder's `root`, where it is here isn't known, so a file
-/// no other cloud has counts, here or not.
-pub fn only_in(root: Option<&Path>, manifest: &Manifest, cloud: &str) -> Vec<String> {
+/// Files whose only copy is in `cloud`, whose own copies `manifest`
+/// already has as it lists them now: not here, and in none of `others`
+/// ([`seen_now`]), as a check knows them to be the same.
+pub fn only_in_now(
+    engine: &dyn Engine,
+    root: Option<&Path>,
+    manifest: &mut Manifest,
+    cloud: &str,
+    others: &[Cloud],
+) -> Vec<String> {
+    let held = |_: &str, entry: &Entry| entry.clouds.contains_key(cloud);
+    let unseen = seen_now(engine, manifest, others, &held);
+    only_in(root, manifest, cloud, &unseen)
+}
+
+/// Lists each of `clouds` again that's said to hold a file `asked` picks
+/// ([`refresh`]), and returns those that couldn't be: said, and holding
+/// nothing as far as anyone can tell.
+pub(super) fn seen_now<'a>(
+    engine: &dyn Engine,
+    manifest: &mut Manifest,
+    clouds: &'a [Cloud],
+    asked: &dyn Fn(&str, &Entry) -> bool,
+) -> Vec<&'a str> {
+    let mut unseen = Vec::new();
+    for cloud in clouds {
+        let counted = |(path, entry): (&String, &Entry)| {
+            entry.clouds.contains_key(&cloud.name) && asked(path, entry)
+        };
+        if !manifest.files.iter().any(counted) {
+            continue;
+        }
+        let listed = refresh(engine, manifest, cloud);
+        if let Err(err) = listed {
+            crate::said::warn(
+                link_format::sentence!(
+                    "{} couldn't be listed, so no copy there is counted.",
+                    link_format::Name::new("storage", cloud.name.clone())
+                ),
+                &err,
+            );
+            unseen.push(cloud.name.as_str());
+        }
+    }
+    unseen
+}
+
+/// Files whose copy in `cloud` is the only one of its version: not here,
+/// and in no other cloud, those of `unseen` not counted. One no check
+/// knows the version of is always its own only one ([`Entry::version`]).
+/// Without the folder's `root`, where it is here isn't known, so a file no
+/// other cloud has counts, here or not.
+pub fn only_in(
+    root: Option<&Path>,
+    manifest: &Manifest,
+    cloud: &str,
+    unseen: &[&str],
+) -> Vec<String> {
     manifest
         .files
         .iter()
         .filter(|(path, entry)| {
-            entry.clouds.get(cloud).is_some_and(|c| !c.differs)
-                && !entry
-                    .clouds
-                    .iter()
-                    .any(|(name, c)| name != cloud && !c.differs)
-                && !root.is_some_and(|root| {
-                    files::parents_are_real(root, path)
-                        && std::fs::symlink_metadata(root.join(path)).is_ok_and(|m| m.is_file())
-                })
+            let here = root.is_some_and(|root| {
+                entry
+                    .version(cloud)
+                    .is_some_and(|version| is_here(root, path, &version))
+            });
+            entry.clouds.contains_key(cloud) && !here && !entry.has_another(cloud, unseen)
         })
         .map(|(path, _)| path.clone())
         .collect()
+}
+
+/// Whether the file at `path` in `root` is `version`: as long, and not
+/// written since.
+pub(super) fn is_here(root: &Path, path: &str, version: &Version) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    files::parents_are_real(root, path)
+        && std::fs::symlink_metadata(root.join(path)).is_ok_and(|here| {
+            let modified = u64::try_from(here.mtime()).unwrap_or(0);
+            let nanos = u32::try_from(here.mtime_nsec()).unwrap_or(0);
+            here.is_file() && version.is(here.len(), modified, nanos)
+        })
 }
 
 /// Where a file is, on this machine.

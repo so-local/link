@@ -1,4 +1,4 @@
-//! A message to a retained child (`message`), by its task's ID: each
+//! A message to a subagent (`message`), by its task's ID: each
 //! refusal says what to do instead, as a model reads it.
 
 use super::*;
@@ -10,35 +10,43 @@ pub(super) fn message(
     id: &str,
     hops: u32,
 ) -> anyhow::Result<Job> {
-    let interactions = tool.store.interactions.as_ref().context(
-        "Not sent: this harness keeps no retained children. Start a subagent with the task \
-             instead.",
-    )?;
-    let token = made.meta["link.local/work"].as_str().with_context(|| {
-        format!(
-            "Not sent: only a conversation its harness runs as retained work may message a \
-                 child. {LIST_CALL} shows your subagents; start a new one instead."
-        )
-    })?;
-    let revision = made.meta["link.local/control_revision"].as_u64().context(
-        "Not sent: the harness gave no control revision with the call, so the child can't be \
-             checked. Try again on your next turn.",
-    )?;
     let target = args["id"].as_str().with_context(|| {
-        format!("Not sent: 'id' is a retained child's task ID, as {LIST_CALL} gives it.")
+        format!("Not sent: 'id' is a subagent's task ID, as {LIST_CALL} gives it.")
     })?;
-    let thread = interactions.child_message_target(token, revision, target)?;
+    let child = mine(&tool.store, made)?
+        .into_iter()
+        .find(|job| job.kind == Kind::Task && job.id == target)
+        .with_context(|| {
+            format!(
+                "Not sent: {} isn't a subagent of this conversation's. {LIST_CALL} shows them: \
+                 message one of those, or start a new one.",
+                link_format::clean(target)
+            )
+        })?;
+    ensure!(
+        !matches!(
+            child.outcome.as_ref().map(|ended| &ended.how),
+            Some(crate::How::Cancelled { .. })
+        ),
+        "Not sent: subagent {target} was cancelled. Start a new one instead."
+    );
     Ok(Job {
+        number: made.number,
+        owners: made.owners(),
+        made: made.call(id),
+        firing: None,
         occurrence: None,
         portable: None,
         id: id.into(),
         kind: Kind::ChildMessage,
-        thread,
+        thread: child.thread,
         text: super::making::message(args, "message")?,
         answer: AnswerTo::Nowhere,
         due: now(),
         cron: None,
         zone: None,
+        untimed: false,
+        origin: None,
         hops,
         created: now(),
         tries: 0,
@@ -46,9 +54,11 @@ pub(super) fn message(
         standing: made.standing()?,
         model: None,
         to: None,
-        parent: super::making::coordinator(made),
+        parent: super::making::coordinator(&tool.store, made),
         after: Vec::new(),
         description: None,
         outcome: None,
+        failed: None,
+        delayed: None,
     })
 }

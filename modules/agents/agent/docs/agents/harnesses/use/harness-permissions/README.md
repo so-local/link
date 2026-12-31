@@ -38,7 +38,7 @@ runs.
 ! openclaw may do more on this machine than link.
 
   GRANT                IT OPENS                                        WHY
-  --commands.toolchains node  a toolchain's programs, beyond your [commands]  openclaw says: it runs the Node it installed in its home, and the commands its tools run
+  --commands.toolchains node  a toolchain's programs, beyond your [commands]  openclaw says: OpenClaw runs its own programs, and the commands your agent asks for
 
   This holds for main, and every other agent here that runs openclaw.
 
@@ -57,8 +57,8 @@ agent has of its own asks nothing. A harness needing your home
 ## Answer Without a Terminal
 
 `--yes` answers for you. Without it, the switch or start fails and
-says so. Local Link never asks about a harness that needs no sandbox at all. It refuses the
-start unless your agent runs with none (`--no-sandbox`),
+says so. No harness can ask to run with no sandbox, so every harness
+runs in the sandbox unless you start your agent with `--no-sandbox`,
 which `--yes` never implies. Any machine whose trusted
 `~/.lnk/safe/agents/policy.toml` says `unsandboxed = false` refuses
 `--no-sandbox`.

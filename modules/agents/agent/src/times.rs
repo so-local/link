@@ -9,8 +9,8 @@
 //! timed since the machine started, else warm. A stop is timed from when
 //! it's asked until none of the main processes it had is left. A start in
 //! a terminal (`--foreground`) is timed the same way, until its health
-//! check answers, and its stop by `lnk agent stop` until the terminal lets
-//! go of its lock; Ctrl-C in that terminal, and the system's own start
+//! check answers, and its stop by `lnk agent stop` until the terminal's
+//! owner exits; Ctrl-C in that terminal, and the system's own start
 //! of a service at boot or login, aren't: nothing waits for them here.
 
 use std::path::{Path, PathBuf};
@@ -59,7 +59,7 @@ fn keep(path: &Path, agent: &str, id: Option<&str>, name: &str, seconds: f64) {
     };
     let points = vec![Point::new(name, seconds, measure::now())];
     let request = measure::otlp(&[Report { unit, points }], "lnk-agent");
-    let _ = measure::append(path, &request);
+    link_format::Reported::reported(measure::append(path, &request), "record the measured time");
 }
 
 /// A start being timed, from its harness's service started.
@@ -123,7 +123,7 @@ impl Stopping {
     }
 
     /// Agent `agent` has stopped, as its caller saw: how long that took,
-    /// kept now. For a terminal's agent, whose lock lets go as it ends.
+    /// kept now. For a terminal's agent, once its captured owner exits.
     pub fn ended(self, agent: &str) {
         let id = Settings::load(agent)
             .ok()

@@ -127,7 +127,7 @@ fn the_index_is_written_back_and_fetched_whole() {
         .unwrap();
     let file = dir.join("cache/index.sqlite");
     std::fs::create_dir_all(dir.join("cache")).unwrap();
-    assert_eq!(cache::fetch(&client, &file).unwrap(), None);
+    assert_eq!(cache::fetch(&client, &file, 2 << 30).unwrap(), None);
     let mut index = Index::open_tree(
         Box::new(tree::Bridged::new(client.duplicate(), None)),
         Some(&file),
@@ -158,7 +158,10 @@ fn the_index_is_written_back_and_fetched_whole() {
     assert_eq!(segments.len(), manifest.segments.len());
     drop(index);
     let fetched = dir.join("fetched/index.sqlite");
-    assert_eq!(cache::fetch(&client, &fetched).unwrap(), Some(second));
+    assert_eq!(
+        cache::fetch(&client, &fetched, 2 << 30).unwrap(),
+        Some(second)
+    );
     // Its words came with it, in their folder beside it.
     assert!(dir.join("fetched/index.sqlite.words/meta.json").exists());
     assert!(manifest.size > std::fs::metadata(&fetched).unwrap().len());

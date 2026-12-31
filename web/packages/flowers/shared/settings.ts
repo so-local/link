@@ -116,15 +116,11 @@ export function resolveFlower(options: FlowerOptions = {}): FlowerSettings {
 
 export const motionConstants = {
   radians: Math.PI / 180, straight: .00001, initialWidth: 1280, initialHeight: 590,
-  maxFrame: 50, returnEase: 1.53, pointerSoftness: 28, verticalPush: 8 / 18,
+  maxFrame: 50, pauseTime: 500, returnEase: 1.53, pointerSoftness: 28, verticalPush: 8 / 18,
   skyVertical: 1.25, skyPeriod: 54000, skyDriftX: 28, skyDriftY: 12,
+  cloudPeriod: 180000,
   skyTop: "#6db9ed", skyBottom: "#e2f2ff", groundTop: "#8EBD79", groundMiddle: "#62A45B",
   singleRootY: 105,
-  // A background comes to rest over settleTime ms once the page scrolls
-  // past scrollRest pixels, and starts again as gently back at the top.
-  settleTime: 1200, scrollRest: 0,
-  // A field fades in over revealTime ms once it has its real size.
-  revealTime: 500,
 } as const;
 
 // Link Up's picture, the readymade agent drawn in the agents' one

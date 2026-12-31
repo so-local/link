@@ -1,9 +1,0 @@
-schema = 1
-kind = "cloud teams"
-current = 1
-command = "lnk agent team list"
-
-[[files]]
-location = "lnk.agent-places"
-path = "cloud-teams.toml"
-encoding = "toml"

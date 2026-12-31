@@ -9,7 +9,7 @@
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use link_memory_tool_contract::declared::{Agent, Agents};
@@ -79,11 +79,9 @@ fn call_once(
         .unwrap_or_else(|_| reply["result"].clone())
 }
 
-/// An agent's files folder, with `word` in a file of its own, and its
-/// notes folder.
+/// An agent's files folder, with `word` in a file of its own.
 fn agent(root: &Path, name: &str, word: &str) -> PathBuf {
     let folder = root.join(name);
-    std::fs::create_dir_all(folder.join("instructions")).unwrap();
     std::fs::create_dir_all(folder.join("memory")).unwrap();
     std::fs::write(
         folder.join(format!("memory/{name}.md")),
@@ -105,8 +103,6 @@ fn each_session_is_its_agents_alone() {
             folder.display().to_string(),
             "--index".into(),
             root.join(format!("{name}.sqlite")).display().to_string(),
-            "--notes".into(),
-            folder.join("instructions/notes.md").display().to_string(),
         ],
         env: Default::default(),
     };
@@ -156,18 +152,6 @@ fn each_session_is_its_agents_alone() {
             assert!(!read.to_string().contains(other), "{read}");
         }
     }
-
-    // A note goes in its own agent's notes alone.
-    call(
-        &mut a_out,
-        &mut a_in,
-        5,
-        "remember",
-        json!({"note": "likes herons"}),
-    );
-    let notes = std::fs::read_to_string(ada.join("instructions/notes.md")).unwrap();
-    assert!(notes.contains("likes herons"), "{notes}");
-    assert!(!bea.join("instructions/notes.md").exists());
 
     // An agent it doesn't serve is refused, and its session closed.
     let (welcome, mut out, mut input) = session(&socket, "cid0000000cc");
@@ -236,8 +220,14 @@ fn embeddings_server(slow: Duration) -> String {
 
 /// The service over `agents` (each a folder, and the arguments its
 /// `serve` takes after it), on a socket in `root`.
-#[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn service(root: &Path, agents: &[(&str, &Path, &[String])]) -> (PathBuf, Child) {
+    let (socket, mut command) = serving(root, agents);
+    (socket, command.spawn().unwrap())
+}
+
+/// [`service`], not started yet.
+#[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
+fn serving(root: &Path, agents: &[(&str, &Path, &[String])]) -> (PathBuf, Command) {
     let me = env!("CARGO_BIN_EXE_lnk-memory-tool");
     let agents = Agents(
         agents
@@ -256,15 +246,13 @@ fn service(root: &Path, agents: &[(&str, &Path, &[String])]) -> (PathBuf, Child)
     let file = root.join("agents.json");
     std::fs::write(&file, link_files::saved::print_json(&agents).unwrap()).unwrap();
     let socket = root.join("memory.sock");
-    let child = Command::new(me)
-        .args([
-            "serve-many",
-            &socket.display().to_string(),
-            &file.display().to_string(),
-        ])
-        .spawn()
-        .unwrap();
-    (socket, child)
+    let mut command = Command::new(me);
+    command.args([
+        "serve-many",
+        &socket.display().to_string(),
+        &file.display().to_string(),
+    ]);
+    (socket, command)
 }
 
 /// A session waiting for its search's words to be embedded holds up no
@@ -325,6 +313,82 @@ fn a_slow_search_holds_up_no_other_session() {
     assert!(line.contains("heron"), "{line}");
     drop((a_out, a_in, b_out, b_in));
     assert!(service.wait().unwrap().success());
+}
+
+/// What a session began to embed is finished once it ends: a service
+/// that stopped there would leave the notes unread until the next.
+#[test]
+fn embedding_is_finished_after_the_last_session() {
+    let root = link_test_kit::TempDir::new("service-embeds");
+    assert_eq!(embedded_after_a_session(&root, false, || {}), (41, 41));
+}
+
+/// A service another replaced leaves the rest to it: the two never embed
+/// the same notes for long.
+#[test]
+fn a_service_replaced_leaves_its_embedding_to_the_next() {
+    let root = link_test_kit::TempDir::new("service-replaced");
+    let mut next = None;
+    let (embedded, passages) = embedded_after_a_session(&root, false, || {
+        next = Some(std::os::unix::net::UnixListener::bind(root.join("next.sock")).unwrap());
+    });
+    assert_eq!(passages, 41);
+    assert!(embedded < 41, "{embedded}");
+}
+
+/// A service whose input closes, as it does once its agents are stopped,
+/// embeds no more, and what's left waits for its next start.
+#[test]
+fn a_service_told_to_end_leaves_its_embedding() {
+    let root = link_test_kit::TempDir::new("service-stopped");
+    let (embedded, passages) = embedded_after_a_session(&root, true, || {});
+    assert_eq!(passages, 41);
+    assert!(embedded < 41, "{embedded}");
+}
+
+/// How many passages of 41 are embedded, and how many there are, once a
+/// service that takes 3 s for each 16 has ended by itself: its one session
+/// ended as embedding began, just after `ending`, and its input closed
+/// then too when it's `stopped`.
+fn embedded_after_a_session(root: &Path, stopped: bool, ending: impl FnOnce()) -> (u64, u64) {
+    let ada = agent(root, "ada", "heron");
+    // Each batch takes longer than the service waits for a session.
+    let slow = Duration::from_secs(3);
+    for note in 0..40 {
+        let path = ada.join(format!("memory/note-{note}.md"));
+        std::fs::write(path, format!("Number {note}, read slowly.\n")).unwrap();
+    }
+    let url = embeddings_server(slow);
+    let index = root.join("ada.sqlite");
+    let args: Vec<String> = [
+        "--index",
+        &index.display().to_string(),
+        "--embed",
+        "fake",
+        "--embed-url",
+        &url,
+    ]
+    .map(String::from)
+    .to_vec();
+    let (socket, mut service) = serving(root, &[("ada0000000aa", &ada, &args)]);
+    if stopped {
+        service.arg("--until-input-ends").stdin(Stdio::piped());
+    }
+    let mut service = service.spawn().unwrap();
+    let (_, mut out, mut input) = session(&socket, "ada0000000aa");
+    link_test_kit::wait::eventually("embedding begun", Duration::from_secs(20), || {
+        let found = call(&mut out, &mut input, 1, "search", json!({"query": "heron"}));
+        found["semantic"]
+            .as_str()
+            .is_some_and(|said| said.contains("so far"))
+            .then_some(())
+    });
+    ending();
+    drop((out, input));
+    // Closed by the wait, where it's piped.
+    assert!(service.wait().unwrap().success());
+    let progress = link_memory_tool::progress(&index).unwrap();
+    (progress.embedded, progress.passages)
 }
 
 /// A model served for an agent that never answers holds up neither its
@@ -450,5 +514,175 @@ fn an_overlong_message_ends_its_session() {
     let found = call(&mut out, &mut input, 1, "search", json!({"query": "heron"}));
     assert!(found.to_string().contains("heron"), "{found}");
     drop((out, input));
+    assert!(service.wait().unwrap().success());
+}
+
+/// A service of `agents`, at most `files` files open at once in it, at
+/// `root`'s `memory.sock`.
+fn limited(root: &Path, agents: &[(&str, PathBuf)], files: u64) -> (Child, PathBuf) {
+    use std::os::unix::process::CommandExt;
+    let me = env!("CARGO_BIN_EXE_lnk-memory-tool");
+    let served = agents.iter().map(|(id, folder)| {
+        let argv = vec![
+            me.to_string(),
+            "serve".into(),
+            folder.display().to_string(),
+            "--index".into(),
+            root.join(format!("{id}.sqlite")).display().to_string(),
+        ];
+        let agent = Agent {
+            argv,
+            env: Default::default(),
+        };
+        (id.to_string(), agent)
+    });
+    let file = root.join("agents.json");
+    let agents = Agents(served.collect());
+    std::fs::write(&file, link_files::saved::print_json(&agents).unwrap()).unwrap();
+    let socket = root.join("memory.sock");
+    let mut command = link_test_kit::env::command(me, root);
+    command.arg("serve-many").arg(&socket).arg(&file);
+    // SAFETY: setrlimit alone, which is safe between a fork and an exec.
+    unsafe {
+        command.pre_exec(move || {
+            let limit = libc::rlimit {
+                rlim_cur: files,
+                rlim_max: files,
+            };
+            match libc::setrlimit(libc::RLIMIT_NOFILE, &limit) {
+                0 => Ok(()),
+                _ => Err(std::io::Error::last_os_error()),
+            }
+        });
+    }
+    (command.spawn().unwrap(), socket)
+}
+
+/// One agent's folders nested past the files the service may hold open
+/// take nothing from another's memory: both are answered, and the first
+/// is told what isn't indexed.
+#[test]
+fn an_agents_deep_folders_never_end_anothers_memory() {
+    let root = link_test_kit::TempDir::new("service-deep");
+    let (ada, bea) = (agent(&root, "ada", "heron"), agent(&root, "bea", "otter"));
+    std::fs::create_dir_all(ada.join("memory").join("d/".repeat(300))).unwrap();
+    let agents = [("ada0000000aa", ada), ("bea0000000bb", bea)];
+    let (mut service, socket) = limited(&root, &agents, 128);
+    let (_, mut a_out, mut a_in) = session(&socket, "ada0000000aa");
+    let found = call(
+        &mut a_out,
+        &mut a_in,
+        1,
+        "search",
+        json!({"query": "heron"}),
+    );
+    assert!(found.to_string().contains("heron"), "{found}");
+    assert!(found.to_string().contains("nested deeper"), "{found}");
+    let (_, mut b_out, mut b_in) = session(&socket, "bea0000000bb");
+    let found = call(
+        &mut b_out,
+        &mut b_in,
+        1,
+        "search",
+        json!({"query": "otter"}),
+    );
+    assert!(found.to_string().contains("otter"), "{found}");
+    assert!(!found.to_string().contains("nested deeper"), "{found}");
+    drop((a_out, a_in, b_out, b_in));
+    assert!(service.wait().unwrap().success());
+}
+
+/// More sessions at once than the service has files for wait for one to
+/// end, and never end the service.
+#[test]
+fn a_service_out_of_files_goes_on_once_some_are_free() {
+    let root = link_test_kit::TempDir::new("service-files");
+    let agents = [("ada0000000aa", agent(&root, "ada", "heron"))];
+    let (mut service, socket) = limited(&root, &agents, 64);
+    let (_, mut out, mut input) = session(&socket, "ada0000000aa");
+    let found = call(&mut out, &mut input, 1, "search", json!({"query": "heron"}));
+    assert!(found.to_string().contains("heron"), "{found}");
+    // Taken as they come, each a file or more, until none is left.
+    let waiting: Vec<UnixStream> = (0..80)
+        .map(|_| UnixStream::connect(&socket).unwrap())
+        .collect();
+    let read = call_once(&mut out, &mut input, 2, "list", json!({}));
+    assert!(read.to_string().contains("ada.md"), "{read}");
+    drop(waiting);
+    let (welcome, last_out, last_in) = session(&socket, "ada0000000aa");
+    assert_eq!(welcome, json!({"ok": true}));
+    drop((out, input, last_out, last_in));
+    assert!(service.wait().unwrap().success());
+}
+
+/// A service whose starter is gone ends, a session open or not: its
+/// input, a pipe from the one that started it, closes however that ends.
+#[test]
+fn a_service_ends_with_the_program_that_started_it() {
+    let root = link_test_kit::TempDir::new("service-input");
+    let me = env!("CARGO_BIN_EXE_lnk-memory-tool");
+    let file = root.join("agents.json");
+    let argv = |folder: &Path| vec![me.into(), "serve".into(), folder.display().to_string()];
+    let served = Agent {
+        argv: argv(&agent(&root, "ada", "heron")),
+        env: Default::default(),
+    };
+    let agents = Agents([("ada0000000aa".to_string(), served)].into());
+    std::fs::write(&file, link_files::saved::print_json(&agents).unwrap()).unwrap();
+    let socket = root.join("memory.sock");
+    let mut command = link_test_kit::env::command(me, &root);
+    command.arg("serve-many").arg(&socket).arg(&file);
+    command.arg("--until-input-ends");
+    command.stdin(std::process::Stdio::piped());
+    let mut service = link_test_kit::ChildGroup::spawn(&mut command).unwrap();
+    let mut held = service.take_stdin().unwrap();
+    let (welcome, _out, _in) = session(&socket, "ada0000000aa");
+    assert_eq!(welcome, json!({"ok": true}));
+    // Something written there isn't its end.
+    held.write_all(b"here\n").unwrap();
+    let (welcome, ..) = session(&socket, "ada0000000aa");
+    assert_eq!(welcome, json!({"ok": true}));
+    drop(held);
+    let ended = link_test_kit::eventually("the service's end", Duration::from_secs(10), || {
+        service.try_status().unwrap()
+    });
+    assert!(ended.success(), "{ended}");
+    assert!(!socket.exists());
+}
+
+/// One agent's sessions, however many, leave places for another's: past
+/// its share it's refused while the rest are kept, saying so, and it's
+/// served again once one of its own ends.
+#[test]
+fn one_agents_sessions_leave_room_for_anothers() {
+    let root = link_test_kit::TempDir::new("service-share");
+    let (ada, bea) = (agent(&root, "ada", "heron"), agent(&root, "bea", "otter"));
+    let agents = [("ada0000000aa", ada), ("bea0000000bb", bea)];
+    let (mut service, socket) = limited(&root, &agents, 4096);
+    let mut open = Vec::new();
+    let refused = loop {
+        let (welcome, out, input) = session(&socket, "ada0000000aa");
+        if welcome["ok"] != true {
+            break welcome;
+        }
+        open.push((out, input));
+        assert!(open.len() < 256, "one agent took every place");
+    };
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("kept for other agents"),
+        "{refused}"
+    );
+    assert_eq!(open.len(), 192);
+    let theirs: Vec<_> = (0..60).map(|_| session(&socket, "bea0000000bb")).collect();
+    assert!(theirs.iter().all(|(welcome, ..)| welcome["ok"] == true));
+    drop(theirs);
+    open.truncate(100);
+    link_test_kit::eventually("a place given back", Duration::from_secs(10), || {
+        session(&socket, "ada0000000aa").0["ok"] == true
+    });
+    drop(open);
     assert!(service.wait().unwrap().success());
 }

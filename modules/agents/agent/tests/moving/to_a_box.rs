@@ -3,6 +3,60 @@
 
 use super::*;
 
+/// A departure tried again keeps what the first try recorded, when all of
+/// the agent was still here; and once it's back, nothing is kept of it.
+#[test]
+fn a_departure_tried_again_keeps_what_the_first_recorded() {
+    let world = World::new("left-again");
+    an_agent_here(&world);
+    let moved = world.here.join(".lnk/safe/agents/transfers/moved");
+    let known = moved.join(format!("{ID}.known"));
+    write(&known, "schema = 1\nchats = [\"telegram:first\"]\n");
+    ok(&world.lnk_agent(&["move", "b1", "--yes", "--no-start"]));
+    let kept = std::fs::read_to_string(&known).unwrap();
+    assert!(kept.contains("telegram:first"), "{kept}");
+    ok(&world.lnk_agent(&["move", "--here", "--agent", "main", "--no-start"]));
+    assert!(!known.exists());
+    // One no note names goes with its agent's return too.
+    ok(&world.lnk_agent(&["move", "b1", "--yes", "--no-start"]));
+    std::fs::remove_file(moved.join(format!("{ID}.toml"))).unwrap();
+    ok(&world.lnk_agent(&["move", "--here", "--agent", "main@b1", "--no-start"]));
+    assert!(!known.exists());
+}
+
+/// An agent this computer notes is away, and has no record of, is taken
+/// for one it knows nothing of: a connection the box names never lets
+/// whoever the box chose message it here, and what connects it is said.
+#[test]
+fn an_agent_back_without_its_record_brings_no_connection() {
+    let world = World::new("no-record");
+    let here = &world.here;
+    crate::common::write_agent(
+        here,
+        "main",
+        &format!(
+            "id = \"agent:{ID}\"\nharness = \"fake\"\nfiles = \"{}\"\n\n[model]\nprovider = \"anthropic\"\napi_key = \"sk-ant-test\"\n\n{}",
+            world.files(here).display(),
+            crate::common::connection(
+                "telegram",
+                &["bot_token"],
+                "bot_token = \"123:bot\"\nallowed_users = [42]",
+                "id = \"123\""
+            ),
+        ),
+    );
+    ok(&world.lnk_agent(&["move", "b1", "--yes", "--no-start"]));
+    let moved = here.join(".lnk/safe/agents/transfers/moved");
+    std::fs::remove_file(moved.join(format!("{ID}.known"))).unwrap();
+    let said = ok(&world.lnk_agent(&["move", "--here", "--agent", "main", "--no-start"]));
+    let settings = std::fs::read_to_string(here.join("Link/Safe/Agents/main/agent.toml")).unwrap();
+    assert!(!settings.contains("telegram"), "{settings}");
+    assert!(
+        said.contains("lnk agent connect telegram --agent main"),
+        "{said}"
+    );
+}
+
 #[test]
 fn an_agent_moves_to_a_box_and_back_with_its_state_not_its_install() {
     let world = World::new("back");
@@ -195,8 +249,9 @@ fn an_agent_moves_to_a_box_and_back_with_its_state_not_its_install() {
     assert_eq!(
         std::fs::read_to_string(world.root.join("tools-removed")).unwrap(),
         format!(
-            "sandbox tool remove memory-{ID}\nsandbox tool remove scheduler-{ID}\n\
-             sandbox tool remove run-{ID}\nsandbox tool remove file-{ID}\n\
+            "sandbox tool remove memory-{ID}\nsandbox tool remove notepad-{ID}\n\
+             sandbox tool remove scheduler-{ID}\nsandbox tool remove run-{ID}\nsandbox tool remove file-{ID}\n\
+             sandbox tool remove code-{ID}\nsandbox tool remove browser-{ID}\nsandbox tool remove desktop-{ID}\n\
              sandbox tool remove context-{ID}\nsandbox tool remove mcp-{ID}\n\
              sandbox tool remove namespace-task-{ID}\nsandbox tool remove namespace-cron-{ID}\n\
              sandbox tool remove namespace-tool-{ID}\nsandbox tool remove namespace-file-{ID}\n\
@@ -230,11 +285,11 @@ fn an_agent_moves_to_a_box_and_back_with_its_state_not_its_install() {
     assert_eq!(buckets, format!("storage leave --owner agent:{ID}\n"));
     // A start here runs where it is, on the box, as typed.
     world.lnk_agent(&["start"]);
-    let ran = std::fs::read_to_string(world.root.join("ran-there")).unwrap();
-    let last = ran.lines().last().unwrap_or_default();
+    let ran = asked_there(&world);
+    let last = ran.last().map(String::as_str).unwrap_or_default();
     assert!(
         last.starts_with("box run b1 -- agent") && last.ends_with(" start"),
-        "{ran}"
+        "{ran:?}"
     );
     let status = world.lnk_agent(&["show", "--json"]);
     assert!(String::from_utf8_lossy(&status.stdout).contains("\"location\":\"b1\""));
@@ -360,19 +415,14 @@ fn a_move_notes_where_its_keys_go_before_it_sends_them() {
     );
 }
 
-/// An agent running in a terminal moves as one in the background does:
-/// the move's pause stops it there, as `lnk agent stop` would, and it
-/// goes to the box, never refused for where it runs.
-#[test]
-fn an_agent_running_in_a_terminal_moves_and_stops_there() {
+/// `main` running here in a terminal: its process, holding its foreground
+/// lock as a start does, its number in it; the default SIGTERM ends it.
+/// None where this machine can't stand in for one.
+pub(super) fn in_a_terminal(world: &World) -> Option<link_test_kit::ChildGroup> {
     use std::io::BufRead;
-    let world = World::new("terminal");
-    an_agent_with_files(&world);
     if !link_test_kit::gate::program("python3", &["--version"]) {
-        return;
+        return None;
     }
-    // Its terminal's process, holding its foreground lock as a start
-    // does, its number in it; the default SIGTERM ends it.
     let lock = world.lock_here(&world.here.join(".lnk/safe/agents/main/foreground"));
     let mut holder = link_test_kit::env::command("python3", &world.root);
     holder
@@ -390,7 +440,19 @@ fn an_agent_running_in_a_terminal_moves_and_stops_there() {
         .read_line(&mut held)
         .unwrap();
     assert_eq!(held, "held\n");
+    Some(holder)
+}
 
+/// An agent running in a terminal moves as one in the background does:
+/// the move's pause stops it there, as `lnk agent stop` would, and it
+/// goes to the box, never refused for where it runs.
+#[test]
+fn an_agent_running_in_a_terminal_moves_and_stops_there() {
+    let world = World::new("terminal");
+    an_agent_with_files(&world);
+    let Some(holder) = in_a_terminal(&world) else {
+        return;
+    };
     ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
     assert_eq!(
         std::fs::read_to_string(world.files(&world.there).join("notes.txt")).unwrap(),
@@ -402,39 +464,44 @@ fn an_agent_running_in_a_terminal_moves_and_stops_there() {
 
 /// A machine whose secrets won't give its keys back hasn't left: `lnk
 /// agent left` fails, so the move that called it keeps its journal and
-/// the note of where the keys went, and its settings and its owner
-/// delivery's reader of the interaction store stay for the next try;
-/// never a success that drops the note while the keys stay. Once it
-/// leaves, its reader goes with it.
+/// the note of where the keys went, and its settings and the word here of
+/// where the agent went stay for the next try; never a success that drops
+/// the note while the keys stay.
 #[test]
 fn left_is_refused_while_its_keys_stay() {
     let world = World::new("keys-stay");
     an_agent_with_files(&world);
-    crate::common::owner_reader(&world.here, "main");
     let store = world.here.join(".lnk/safe/secrets/secrets.toml");
     // A store no `forget` can change, its lock a folder: the agent's
     // keys stay in it, still readable.
     let lock = world.lock_here(&store);
     let _ = std::fs::remove_file(&lock);
     std::fs::create_dir(&lock).unwrap();
-    let refused = world.lnk_agent(&["left", "--on", "b1"]);
+    let move_id = "0123456789abcdef0123456789abcdef";
+    let leave = ["left", "--on", "b1", "--move", move_id, "--agent-id", ID];
+    let refused = world.lnk_agent(&leave);
     let said = text(&refused);
     assert!(!refused.status.success(), "{said}");
     assert!(said.contains("keys stay in your secrets"), "{said}");
-    assert!(world.here.join("Link/Safe/Agents/main/agent.toml").exists());
-    assert!(crate::common::owner_reads(&world.here, "main"));
+    // It has begun to leave, so it's whole here no longer.
+    let shown = world.lnk_agent(&["show", "--agent", "main", "--json"]);
     assert!(
-        !world
+        text(&shown).contains("\"partial\":true"),
+        "{}",
+        text(&shown)
+    );
+    assert!(world.here.join("Link/Safe/Agents/main/agent.toml").exists());
+    assert!(
+        world
             .here
             .join(format!(".lnk/safe/agents/transfers/moved/{ID}.toml"))
             .exists(),
         "{said}"
     );
-    // Its secrets changeable again, it leaves, and its keys and reader go.
+    // Its secrets changeable again, it leaves, and its keys go.
     std::fs::remove_dir(&lock).unwrap();
-    let left = world.lnk_agent(&["left", "--on", "b1"]);
+    let left = world.lnk_agent(&leave);
     assert!(left.status.success(), "{}", text(&left));
-    assert!(!crate::common::owner_reads(&world.here, "main"));
     let store = std::fs::read_to_string(&store).unwrap();
     assert!(!store.contains("sk-ant-test"), "{store}");
 }
@@ -445,6 +512,7 @@ fn left_is_refused_while_its_keys_stay() {
 #[test]
 fn a_move_keeps_its_journal_while_its_copy_stays() {
     let world = World::new("copy-stays");
+    world.mark("starts-there");
     an_agent_with_files(&world);
     let store = world.here.join(".lnk/safe/secrets/secrets.toml");
     let lock = world.lock_here(&store);
@@ -496,7 +564,10 @@ fn a_cloud_accounts_copy_is_noted_until_the_agent_leaves_it() {
         "owner",
         serde_json::json!({"kind": "account", "id": "github-1"}),
     );
-    write(&world.here.join("account.json"), r#"{"owner": "github-1"}"#);
+    write(
+        &world.here.join("account.json"),
+        r#"{"kind": "logged-in", "owner": "github-1", "service": "https://accounts.example"}"#,
+    );
     ok(&world.lnk_agent(&["move", "--cloud", "host", "--yes"]));
     let store = std::fs::read_to_string(world.here.join(".lnk/safe/secrets/secrets.toml")).unwrap();
     let left = crate::common::own_secrets(
@@ -624,6 +695,9 @@ fn a_move_asks_what_its_harness_needs_before_it_starts_there() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_move_answered_yes_starts_the_agent_where_it_goes_with_the_grant() {
+    if !crate::common::host_network() {
+        return;
+    }
     let world = World::new("needs-yes");
     if !link_test_kit::gate::sandbox_with_landlock() {
         return;
@@ -722,66 +796,6 @@ fn move_here_answering(world: &World, answer: &[u8]) -> Output {
     moving.wait_with_output().unwrap()
 }
 
-/// Coming back from a box, a harness that runs only with no sandbox is
-/// refused before anything is asked, even with a yes in a terminal (a
-/// pseudo-terminal of `script`'s): an agent lands in its sandbox, since
-/// no sandbox was consent for the machine it left, so its copy here goes
-/// again and it stays on the box.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_move_of_a_harness_that_needs_no_sandbox_lands_refused() {
-    let world = World::new("needs-unsandboxed");
-    executable(&world.bin.join("lnk-needy"), NEEDY);
-    crate::common::write_agent(
-        &world.here,
-        "main",
-        &format!(
-            "id = \"agent:{ID}\"\nharness = \"needy\"\nfiles = \"{}\"\n\n[model]\nprovider = \"anthropic\"\napi_key = \"sk-ant-test\"\n",
-            world.files(&world.here).display()
-        ),
-    );
-    ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
-    write(
-        &world.bin.join("needs.json"),
-        r#"{"needs": [{"spec": {"network": {"mode": "host"}}, "why": "its sockets ignore the proxy"}],
-            "unsandboxed": {"why": "it runs ps"}}"#,
-    );
-    let moved = move_here_answering(&world, b"y\n");
-    assert!(!moved.status.success());
-    // The terminal's lines wrap at the output width, so the words are
-    // compared with each run of spaces and line breaks as one space.
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&moved.stdout),
-        String::from_utf8_lossy(&moved.stderr)
-    )
-    .split_whitespace()
-    .collect::<Vec<_>>()
-    .join(" ");
-    assert!(
-        said.contains("needy runs only with no sandbox.")
-            && said.contains("It says: it runs ps")
-            && said.contains("--no-sandbox")
-            && !said.contains("asks to do more"),
-        "{said}"
-    );
-    // Nothing granted here, one copy, on the box.
-    let grants = std::fs::read_to_string(
-        world
-            .here
-            .join(".lnk/safe/agents/harness-grants/needy.toml"),
-    )
-    .unwrap_or_default();
-    assert!(!grants.contains("mode = \"host\""), "{grants}");
-    assert!(!world.here.join("Link/Safe/Agents/main/agent.toml").exists());
-    assert!(
-        world
-            .there
-            .join("Link/Safe/Agents/main/agent.toml")
-            .exists()
-    );
-}
-
 /// Moved back here from a box, an agent leaves nothing of it there: the
 /// box keeps no note of it, and its own list holds no row of an agent
 /// that's with the computer it answers to.
@@ -823,7 +837,7 @@ fn chat_show_reads_the_chat_on_the_box() {
     an_agent_with_files(&world);
     ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
     let _ = std::fs::remove_file(world.root.join("ran-there"));
-    let shown = world.lnk_agent(&["chat", "show", "--agent", "main"]);
+    let shown = world.lnk_agent(&["chat", "show", "--agent", "main", "test"]);
     let ran = std::fs::read_to_string(world.root.join("ran-there")).unwrap_or_default();
     assert!(
         ran.contains("box run b1 -- agent -a main chat show"),
@@ -848,4 +862,126 @@ fn cron_list_lists_the_schedules_on_the_box() {
         "cron list didn't run on the box: {}",
         text(&listed)
     );
+}
+
+/// Answers a connection couldn't send don't go with the agent, and the move
+/// says how many.
+#[test]
+fn a_move_says_how_many_unsent_answers_it_leaves() {
+    let world = World::new("unsent");
+    let slack = crate::common::connection(
+        "slack",
+        &["bot_token", "app_token"],
+        "bot_token = \"xoxb-slack-bot\"\napp_token = \"xapp-slack-app\"\n\
+         allowed_users = [\"U0DANA\"]",
+        "id = \"U0BOT\"\nname = \"link-main\"\nteam = \"Acme\"",
+    );
+    crate::common::write_agent(
+        &world.here,
+        "main",
+        &format!(
+            "id = \"agent:{ID}\"\nharness = \"fake\"\nfiles = \"{}\"\n\n[model]\n\
+             provider = \"anthropic\"\napi_key = \"sk-ant-test\"\n\n{slack}",
+            world.files(&world.here).display(),
+        ),
+    );
+    let message =
+        |id: &str, more: &str| format!(r#"{{"id": "{id}", "at": 1, "event": {{}}{more}}}"#);
+    let answered = r#", "begun": "nobody_keeps", "answer": "Done.""#;
+    write(
+        &world
+            .here
+            .join(".lnk/safe/agents/main/connections/slack/waiting.json"),
+        &format!(
+            r#"{{"schema": 1, "taken": [], "messages": [{}, {}, {}]}}"#,
+            message("a", answered),
+            message("b", answered),
+            message("c", "")
+        ),
+    );
+    let moved = world.lnk_agent(&["move", "--on", "b1", "--no-start"]);
+    let said = String::from_utf8_lossy(&moved.stderr);
+    assert!(moved.status.success(), "{said}");
+    assert!(
+        said.contains("main couldn't send 2 answers on slack, which didn't move with it"),
+        "{said}"
+    );
+}
+
+/// What the scheduler keeps of the specification's schedules goes along,
+/// so one that fired once or was cancelled here is over there too.
+#[test]
+fn a_move_carries_which_schedules_are_over() {
+    let world = World::new("schedules-over");
+    an_agent_here(&world);
+    let over = r#"{"schema": 1, "definition": {"id": "spec:invoice", "name": "invoice",
+        "when": {"kind": "at", "at": 1700000000}, "message": "Send the invoice.",
+        "to": {"kind": "owner"}, "enabled": true, "revision": 1}, "ready": true}"#;
+    let id = &link_digest::sha256(b"spec:invoice")[..12];
+    let kept = |home: &Path| {
+        home.join(format!(
+            ".lnk/data/agents/main/schedule/definitions/{id}.json"
+        ))
+    };
+    write(&kept(&world.here), over);
+    ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
+    let there = std::fs::read(kept(&world.there)).expect("it went along");
+    let read = |bytes: &[u8]| serde_json::from_slice::<serde_json::Value>(bytes).unwrap();
+    assert_eq!(read(&there), read(over.as_bytes()));
+}
+
+/// A copy the box wouldn't let go of may run there: the move says so, and
+/// why.
+#[test]
+fn a_move_says_when_its_agent_may_still_run_where_it_was() {
+    let world = World::new("still-there");
+    an_agent_here(&world);
+    ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
+    write(
+        &world.root.join("never-leaves-b1"),
+        "main runs here again.\n",
+    );
+    let moved = world.lnk_agent(&["move", "--here", "--agent", "main", "--no-start"]);
+    let said = text(&moved);
+    assert!(moved.status.success(), "{said}");
+    assert!(said.contains("may still answer there"), "{said}");
+    assert!(said.contains("main runs here again."), "{said}");
+}
+
+/// The key of the box an agent left that couldn't be revoked is tried again
+/// at the next start or move of it here, until it is, and never once a new
+/// key took its place.
+#[test]
+fn a_key_that_would_not_go_is_revoked_later() {
+    let world = World::new("revoked-later");
+    an_agent_here(&world);
+    ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
+    let revokes = || {
+        std::fs::read_to_string(world.root.join("buckets"))
+            .unwrap()
+            .matches("storage revoke")
+            .count()
+    };
+    let refusing = world.root.join("no-revoke");
+    std::fs::write(&refusing, "").unwrap();
+    let back = world.lnk_agent(&["move", "--here", "--agent", "main", "--no-start"]);
+    ok(&back);
+    let said = String::from_utf8_lossy(&back.stderr).replace('\n', " ");
+    assert!(said.contains("tries again"), "{said}");
+    assert_eq!(revokes(), 1);
+
+    // Still refused as it goes to a box again, whose new key replaced it.
+    ok(&world.lnk_agent(&["move", "--on", "b1", "--no-start"]));
+    assert_eq!(revokes(), 2);
+    ok(&world.lnk_agent(&["move", "--here", "--agent", "main", "--no-start"]));
+    assert_eq!(revokes(), 3);
+
+    // Its harness here can't run, which a start finds after this.
+    world.lnk_agent(&["start", "--all"]);
+    assert_eq!(revokes(), 4, "a start of every agent is a start of it");
+    std::fs::remove_file(&refusing).unwrap();
+    world.lnk_agent(&["start", "--agent", "main"]);
+    assert_eq!(revokes(), 5);
+    world.lnk_agent(&["start", "--agent", "main"]);
+    assert_eq!(revokes(), 5, "a key gone is revoked once");
 }

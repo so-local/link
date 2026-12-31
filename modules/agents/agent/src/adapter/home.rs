@@ -81,22 +81,10 @@ pub(super) fn runtime_asked(
 /// shim is written as a new file then renamed over whatever is at its
 /// name, a link included, never through it.
 pub(super) fn write_shims(dir: &Path) -> anyhow::Result<PathBuf> {
-    use link_files::nofollow::Dir;
     link_files::create_private_dir(dir)?;
     let shims = link_files::layout::Hidden::Shims.at(dir);
-    let refused = |err: std::io::Error| {
-        anyhow::Error::from(err).context(format!(
-            "making {} (a link on the way? not following it: remove it to go on)",
-            shims.display()
-        ))
-    };
-    let home = Dir::open(dir).within(format!("opening {}", dir.display()))?;
-    let mut folder = home;
-    for part in std::path::Path::new(link_files::layout::Hidden::Shims.relative()).components() {
-        folder = folder
-            .create_folder(part.as_os_str(), 0o755)
-            .map_err(refused)?;
-    }
+    let relative = Path::new(link_files::layout::Hidden::Shims.relative());
+    let folder = crate::layout::step_down(dir, relative, Some(0o755))?;
     let name = std::path::Path::new(link_files::layout::Hidden::Mktemp.relative())
         .file_name()
         .expect("the shim has a name");
@@ -124,45 +112,97 @@ pub(super) fn write_shims(dir: &Path) -> anyhow::Result<PathBuf> {
         folder.rename(&temp, name)
     })();
     if written.is_err() {
-        let _ = folder.remove_file(&temp);
+        link_format::aside_unless_missing(&shims.join(&temp), folder.remove_file(&temp));
     }
-    written.map_err(refused)?;
+    written.within(format!("writing {}", shims.join(name).display()))?;
     Ok(shims)
 }
 
 /// The system's PATH, the one its `[commands]` names are found on
 /// ([`crate::sandbox_file::PATH`]), so a name runs the program its grant
-/// names; with (macOS, `developer_tools`) the real developer
-/// tools first: `/usr/bin/git` is a launcher that runs git through xcrun,
-/// which tries to write a cache in the user's temp folder the sandbox
-/// keeps closed (a harness could otherwise point the user's own `git`
-/// anywhere), and complains.
+/// names; with (macOS, `developer_tools`) the real developer tools first
+/// ([`crate::programs::developer_tools`]).
 pub(super) fn path(developer_tools: bool) -> String {
-    let system = crate::sandbox_file::PATH;
-    if !cfg!(target_os = "macos") || !developer_tools {
-        return system.into();
+    let mut folders = match developer_tools {
+        true => crate::programs::developer_tools(),
+        false => Vec::new(),
+    };
+    folders.push(crate::sandbox_file::PATH.into());
+    folders.join(":")
+}
+
+/// What the connections of agent `settings` that harness `adapter` speaks
+/// itself keep in its home ([`connection_state`]). An error where one's
+/// module doesn't say: what it keeps would be taken for something else.
+pub fn logins_of(adapter: &Adapter, settings: &settings::Settings) -> anyhow::Result<Vec<String>> {
+    let speaks = adapter.connections();
+    let mut kept = Vec::new();
+    for (name, connection) in &settings.connections {
+        if connection.about.cli && speaks.contains(name) {
+            let said = connection_state(name);
+            kept.extend(said.ok_or_else(|| unsaid(name, link_core::module_present(name)))?);
+        }
     }
-    // Asked once per process.
-    static DEVELOPER: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
-    let developer = DEVELOPER.get_or_init(|| {
-        link_secretive::process::command("/usr/bin/xcode-select")
-            .arg("-p")
-            .stderr(Stdio::null())
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-            .map(|o| PathBuf::from(String::from_utf8_lossy(&o.stdout).trim()).join("usr/bin"))
-            .filter(|bin| bin.join("git").is_file())
-    });
-    match developer {
-        Some(bin) => format!("{}:{system}", bin.display()),
-        None => system.into(),
+    Ok(kept)
+}
+
+/// Connection `name` didn't say what it keeps of its sign-in: its module isn't
+/// here, or it's `here` and failed, which is said as it does.
+fn unsaid(name: &str, here: bool) -> anyhow::Error {
+    match here {
+        false => link_format::refused(anyhow!(
+            "{name}'s module isn't here to say what it keeps of its sign-in: lnk module add {name} \
+             adds it, then run this again"
+        )),
+        true => link_format::refused(anyhow!(
+            "{name}'s module is here and didn't say what it keeps of its sign-in, for the reason \
+             above: lnk module show {name} shows which it is, and once it answers, run this again"
+        )),
     }
+}
+
+/// What connection `connection`'s module keeps in a harness's home (`lnk-<connection>
+/// cli state --json`): `~/`-relative paths, none that leaves the home.
+fn connection_state(connection: &str) -> Option<Vec<String>> {
+    #[derive(serde::Deserialize)]
+    struct Said {
+        state: Vec<String>,
+    }
+    let program = link_core::find_module(connection)?;
+    crate::answered::json_of::<Said>(
+        link_secretive::process::ours(program)
+            .args(["cli", "state", "--json"])
+            .stdin(std::process::Stdio::null()),
+        &format!("{connection} cli state"),
+    )
+    .map(|said| {
+        said.state
+            .into_iter()
+            .filter(|path| {
+                path.strip_prefix("~/").is_some_and(|rest| {
+                    !rest.is_empty()
+                        && rest
+                            .split('/')
+                            .all(|part| !part.is_empty() && part != "." && part != "..")
+                })
+            })
+            .collect()
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A module that's here and failed isn't one to add.
+    #[test]
+    fn a_connection_that_doesnt_answer_is_told_from_one_that_isnt_here() {
+        let gone = unsaid("signal", false).to_string();
+        assert!(gone.contains("lnk module add signal"), "{gone}");
+        let failed = unsaid("signal", true).to_string();
+        assert!(!failed.contains("module add"), "{failed}");
+        assert!(failed.contains("lnk module show signal"), "{failed}");
+    }
 
     /// A harness runs on the PATH its `[commands]` names are found on, so
     /// a name it runs is the program the grant of it names.
@@ -264,7 +304,9 @@ mod tests {
             let home = fresh(name);
             std::fs::create_dir_all(home.join(link).parent().unwrap()).unwrap();
             symlink(&yours, home.join(link)).unwrap();
-            assert!(write_shims(&home).is_err(), "{link}");
+            let refused = format!("{:#}", write_shims(&home).unwrap_err());
+            let named = format!("{} is a link:", home.join(link).display());
+            assert!(refused.starts_with(&named), "{refused}");
             untouched(&home);
         }
     }

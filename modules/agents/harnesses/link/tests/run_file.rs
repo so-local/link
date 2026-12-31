@@ -6,9 +6,9 @@
 //! harness in a proxied sandbox reaching them at `$LNK_RUN` and
 //! `$LNK_FILE`.
 //!
-//! A fake model on this machine calls `run__command` to write a file in
-//! `work/`, `file__write` to rewrite a conversation (refused), and
-//! `file__read` on the file the run wrote, then answers with what it
+//! The model stand-in on this machine calls `run__command` to write a
+//! file in `work/`, `file__write` to rewrite a conversation (refused),
+//! and `file__read` on the file the run wrote, then answers with what it
 //! read.
 //!
 //! It runs `lnk-sandbox`, `lnk-run-tool` and `lnk-file-tool`, built in
@@ -39,27 +39,24 @@ fn calls() -> [(&'static str, Value); 3] {
     ]
 }
 
-/// An OpenAI-compatible model: each round makes the next of [`calls`],
-/// and once they're made answers with every tool's answer. It keeps
-/// what it was asked.
-async fn fake_model() -> (u16, common::Asked) {
-    common::fake_model(|body, _| {
-        let messages = body["messages"].as_array().unwrap();
-        // Each tool's answer, read through its fence as third-party text.
-        let answers: Vec<String> = messages
-            .iter()
-            .filter(|m| m["role"] == "tool")
-            .map(|m| link_untrusted::unfenced(m["content"].as_str().unwrap_or("")))
-            .collect();
-        let delta = match calls().get(answers.len()) {
-            Some((name, arguments)) => json!({"tool_calls": [{"index": 0,
-                "id": format!("call_{}", answers.len()), "type": "function",
-                "function": {"name": name, "arguments": arguments.to_string()}}]}),
-            None => json!({"content": answers.join("\n---\n")}),
-        };
-        vec![common::delta(delta)]
-    })
-    .await
+/// The model: each round makes the next of [`calls`], and once they're
+/// made answers with the last tool's answer. It keeps what it was asked.
+fn fake_model() -> common::Model {
+    let answers: Vec<Value> = (calls().into_iter())
+        .map(|(name, arguments)| json!({"calls": [{"name": name, "arguments": arguments}]}))
+        .chain([json!({"say": "{result}"})])
+        .collect();
+    common::model(serde_json::from_value(json!({"answers": answers})).unwrap())
+}
+
+/// Each tool's answer in `request`, read through its fence as
+/// third-party text.
+fn tools_said(request: &Value) -> Vec<String> {
+    (request["messages"].as_array().unwrap().iter())
+        .filter(|m| m["role"] == "tool")
+        .map(|m| link_untrusted::unfenced(m["content"].as_str().unwrap_or("")))
+        .map(|said| said.trim_end().to_string())
+        .collect()
 }
 
 /// In the sandbox: Link Harness as `lnk agent start` runs it, and one
@@ -91,7 +88,8 @@ async fn link_harness_runs_and_edits_each_call_in_a_sandbox_of_its_own() {
     ] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    let (port, asked) = fake_model().await;
+    let model = fake_model();
+    let port = model.port();
     std::fs::write(
         harness_home.join("config.json"),
         json!({"schema": 1, "endpoint_key": "test-key", "model": {"provider": "local", "name": "fake",
@@ -190,8 +188,16 @@ async fn link_harness_runs_and_edits_each_call_in_a_sandbox_of_its_own() {
         .split_once("ANSWER ")
         .map(|(_, answer)| answer.trim_end())
         .unwrap_or_else(|| panic!("{text}\n{log}"));
-    let answers: Vec<&str> = said.split("\n---\n").collect();
+    let asked = model.asked();
+    assert_eq!(asked.len(), 4, "{said}\n{log}");
+    let answers = tools_said(&asked[3]);
     assert_eq!(answers.len(), 3, "{said}\n{log}");
+    // The last, what it read, said back.
+    assert_eq!(
+        link_untrusted::unfenced(said).trim_end(),
+        answers[2],
+        "{said}"
+    );
     // The run wrote work/, in its own sandbox.
     assert!(answers[0].starts_with("exit 0"), "{said}");
     assert_eq!(
@@ -207,7 +213,6 @@ async fn link_harness_runs_and_edits_each_call_in_a_sandbox_of_its_own() {
     assert!(!copy.contains("forged"), "{copy}");
 
     // The model was offered run's and file's tools, by their own names.
-    let asked = asked.lock().unwrap().clone();
     let mut offered: Vec<&str> = asked[0]["tools"]
         .as_array()
         .unwrap()
@@ -230,25 +235,20 @@ async fn link_harness_runs_and_edits_each_call_in_a_sandbox_of_its_own() {
 
 /// A model that starts a background command, says so, and once told it
 /// ended (a message from it, not the owner), says what it heard.
-async fn background_model() -> (u16, common::Asked) {
-    common::fake_model(|body, _| {
-        let messages = body["messages"].as_array().unwrap();
-        let last = messages.last().unwrap();
-        let text = last["content"].to_string();
-        let delta = if last["role"] == "user" && text.contains("background command") {
-            json!({"content": format!("heard: {text}")})
-        } else if last["role"] == "tool" {
-            json!({"content": format!("started: {}", last["content"])})
-        } else {
-            json!({"tool_calls": [{"index": 0, "id": "call_0", "type": "function",
-                "function": {"name": "run__command", "arguments": json!({
-                    "command": "sleep 2; echo built > work/built.txt; echo all built",
-                    "run_in_background": true})
-                    .to_string()}}]})
-        };
-        vec![common::delta(delta)]
-    })
-    .await
+fn background_model() -> common::Model {
+    let arguments = json!({"command": "sleep 2; echo built > work/built.txt; echo all built",
+        "run_in_background": true});
+    common::model(
+        serde_json::from_value(json!({
+            "otherwise": "heard:",
+            "echo": "from your background command [^ ]+, not your owner",
+            "answers": [
+                {"calls": [{"name": "run__command", "arguments": arguments}]},
+                {"say": "started: {result}"},
+            ],
+        }))
+        .unwrap(),
+    )
 }
 
 /// In the sandbox: one message that starts a background command, the
@@ -292,7 +292,8 @@ async fn a_background_command_outlives_its_turn_and_its_end_is_heard() {
     ] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    let (port, asked) = background_model().await;
+    let model = background_model();
+    let port = model.port();
     std::fs::write(
         harness_home.join("config.json"),
         json!({"schema": 1, "endpoint_key": "test-key", "model": {"provider": "local", "name": "fake",
@@ -427,7 +428,7 @@ async fn a_background_command_outlives_its_turn_and_its_end_is_heard() {
         )),
         "{second}\n{log}"
     );
-    let asked = asked.lock().unwrap().clone();
+    let asked = model.asked();
     let offered: Vec<&str> = asked[0]["tools"]
         .as_array()
         .unwrap()

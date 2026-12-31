@@ -7,6 +7,11 @@ x-link-spec = { kind = "bundle" }
 additionalProperties = false
 properties.build = "build"
 
+[bundle.properties.releases]
+type = "string"
+examples = ["github://example/builds"]
+description = "The release download source this bundle's installed programs follow for their modules and updates. Supports the same locations as `LNK_RELEASES_URL`. Its installer installs this build's own version, and so does any lookup of the latest release there. Local release copies and an explicit `LNK_RELEASES_URL` take precedence. When unset, programs follow Local Link's public releases."
+
 [bundle.properties.source]
 type = "array"
 items = { type = "string", x-link-path = true }
@@ -22,7 +27,7 @@ examples = [["lnk", "lnk-box"]]
 description = """
 A program to build, by its file name, such as `lnk-measure` or a program
 of your own, repeated for more. It's `lnk` and every module of the first
-source when none is given."""
+source and the named components when none is given."""
 
 [bundle.properties.components]
 type = "array"
@@ -102,8 +107,9 @@ type = "string"
 x-link-path = true
 examples = ["dist"]
 description = """
-Where the bundle goes, `~/.lnk/data/bundles/<name>/<version>` when none is
-given."""
+Where the bundle goes, `~/.lnk/data/bundles/<name>/<version>-g<commit>`
+when none is given, a dev or staging build's version, which names its
+commit, alone."""
 
 [build]
 enum = ["dev", "staging", "prod"]

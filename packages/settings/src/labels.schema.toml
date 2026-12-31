@@ -1,0 +1,7 @@
+schema = 1
+# The copy of the labels beside Link's programs (`exec/labels.toml`), made
+# from your settings' `[labels]`, which every run may read.
+kind = "labels copy"
+current = 1
+# Written whole at each change, and read only by Link's programs.
+holds = "inside"

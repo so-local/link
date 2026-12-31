@@ -29,7 +29,7 @@ its [`types.toml`](../../../../../types.toml). Each connection lists the
 ones it answers under `[implements]` in its own `actions.toml`, and its
 command line is generated from that, so every connection reads its
 command the same way. Unknown commands, flags, and extra operands are
-refused before stdin is read. [`lnk agent connect`](../../../../../../../agent/docs/agents/connections/connect/README.md#choose-an-app) builds `connect`'s
+refused before stdin is read. [`lnk agent connect`](../../../../../../docs/agents/connections/README.md#connect-an-app) builds `connect`'s
 command line from the same declaration
 (`link_connection_contract::declared::ConnectionConnectArgs`).
 
@@ -44,11 +44,10 @@ nothing.
 
 The connection protocol has a version, declared in the contract crate's
 [`protocol.toml`](../../../../../src/connection/protocol.toml) as
-`link_connection_contract::PROTOCOL`. Each line a module reads on stdin
-that holds a `Bridge` (`bridge`, `link`, `owner`, `send`, `take` and
-`receive`) and each answer of `connect`, `describe` and `rule` states it
-as `protocol` beside its own keys (`link_connection_contract::stated`).
-Its reader (`link_connection_contract::read`) takes `protocol` out first
+`link_connection_contract::PROTOCOL`. Every line a module reads on
+stdin but `share`'s, and each answer of `connect`, `describe`, and
+`rule`, states it as `protocol` beside its own keys
+(`link_connection_contract::stated`). Its reader (`link_connection_contract::read`) takes `protocol` out first
 and refuses a line that states none, or a version older than the oldest
 it accepts or newer than its own, naming [`lnk upgrade`](../../../../../../../../../docs/more/modules/guide.md#upgrade).
 
@@ -87,7 +86,7 @@ Slack or Discord bot's user id, the agent's Signal number.
 
 Prints `link_connection_contract::Describe`: `{"title",
 "secret_fields"?, "linked", "bridged", "cli"?, "pushed"?, "held"?,
-"hosts"?, "disconnect_hint"?, "share"?}`. Read by `lnk agent connect`,
+"hosts"?, "disconnect_hint"?, "share"?, "identity"?, "app"?}`. Read by `lnk agent connect`,
 which keeps it with the connection.
 
 #### What each field says
@@ -106,6 +105,55 @@ it.
 holds. `hosts` names the hosts a harness speaking it reaches,
 `disconnect_hint` what [`lnk agent disconnect`](../../../../../../../agent/docs/agents/connections/connect/security.md#you-and-your-shared-chats) says stays the user's,
 and `share` whether a chat of it can be shared.
+
+#### Which Bot a Token Names
+
+`identity` says how a cloud that holds a bot's token for an agent it
+hosts, and never shows the token, learns which bot the token names: one
+HTTPS call (`url`, `method`), the token in its path where `url` holds
+`{secret}` or in a `header`, and the JSON pointers in the answer to the
+bot's ID (`id`), its name (`name`) and its workspace (`team`, where the
+connection has them). Each connection keeps it as data in its own folder,
+`src/identity.toml`, checked as it's read (`Identity::parse`): over HTTPS,
+with the token in exactly one place.
+
+#### An App the Owner Makes
+
+`app` says how a cloud has the owner make the connection's own app, its
+messages pushed to the cloud: the platform's `page` that makes an app
+from a manifest in its `query`, and the `manifest`, `{name}` where the
+agent's name goes and `{url}` where the address its messages are pushed
+to goes, in its strings. Each connection keeps it as data in its own
+folder, `src/app.toml`, checked as it's read (`App::parse`). Slack
+declares one.
+
+#### The App's Secrets
+
+The owner enters the app's secret `fields`, in
+order, which the cloud keeps together in one secret as a JSON object of
+them, the first the bot's token. `signs` names the one the platform signs
+each push with, which checks a push in place of a secret the cloud makes,
+and `unconnected` is what `sift` is handed, with no secret, for a push
+at the app's address before its owner connects it: it answers the
+platform's check of the address alone.
+
+#### Its Resources on a Cloud
+
+Where a cloud hosts the agent, a connection that declares them owns two
+kinds of resource, each with a minted ID beside the platform's own: its
+place, the bot or workspace a token names, and the chat or channel in it
+the agent talks in. Its own `<connection>.<place>.connect` takes the agent
+and the secret holding the token, and `disconnect` takes the place, both
+offered on the REST API alone. Telegram, Slack and Discord declare them
+in their `types.toml` and `actions.toml`.
+
+#### What an Agent May Do in a Chat
+
+A connection's `message.list`, `mention.list` and `message.create` are
+what an agent's assignment on a chat lets it do there: read every
+message, read only those that mention it, and post. The roles
+`listener`, `responder` and `speaker` hold them, which a cloud checks on
+each message and no person types.
 
 ### `lnk-<connection> rule --json`
 
@@ -236,27 +284,31 @@ asked for, such as a schedule's answer.
 
 A connection whose `describe` says `bridged` only. Reads
 `link_connection_contract::Bridge` as one JSON line on stdin, then
-carries messages until stdin closes: each direct message from an
-allowed user goes to the harness's `endpoint`, and the answer comes
-back. Read by `lnk-agent` (`lnk agent bridge`, and `lnk agent start
---foreground`), for a harness with an `endpoint`.
+carries messages until stdin closes, after the line `{"pausing": true}`
+at a pause. Each direct message from an allowed user goes to the
+harness's `endpoint`, and the answer comes back. Read by `lnk-agent`
+(`lnk agent bridge`, and `lnk agent start --foreground`), for a harness
+with an `endpoint`.
 
 #### The line it reads
 
 `Bridge` is `{"agent", "agent_id"?, "identity"?, "endpoint", "key",
-"proof"?, "parts"?, "model", "settings", "state", "spec"?,
-"shared"?}`. `identity` is the agent's (`{"agent", "owner",
-"teams"?}`), its ID sent as `Link-Agent-Id`, and `agent_id` too, for a
-module from before `identity`. `settings` is the connection's section,
-and `state` a folder for this connection alone, mode 700, which no
-harness reaches.
+"proof"?, "parts"?, "recover"?, "model", "settings", "state", "spec"?,
+"shared"?, "chains"?, "unanswered"?}`. `identity` is the agent's
+(`{"agent", "owner", "teams"?}`), sent as `Link-Agent-Id`, and
+`agent_id` too, for an older module. `settings` is the connection's
+section, and `state` its own folder, mode 700, which no harness reaches.
+`recover` says the harness keeps the answer of a turn nobody waits for.
+`chains` is where its
+[chains](../../../../../../../agent/contract/team/docs/agents/more/interface/contract/team.md#a-chain-of-agents-messages)
+are kept: the machine's when left out, or none for `"nowhere"`.
 
 #### The chats it's shared with
 
 `shared` holds the ids of the connection's chats the agent is shared
-with (its specification's `[access] message`, `chat:<connection>:<id>`), sent only
-to a harness whose contract says `from`, and none when left out. Telegram, Slack, and Discord also use it to admit messages from members
-of those shared chats, retaining their sender identity.
+with (its specification's `[access] message`, `chat:<connection>:<id>`),
+sent only to a harness whose contract says `from`. Telegram, Slack, and
+Discord also admit those chats' members by it, each by who they are.
 
 #### The agent's opinions for it
 
@@ -303,26 +355,68 @@ folder's owner and listened on by that user, else it's refused.
 
 #### Photos and documents
 
-With `parts` (its harness's contract says `parts`; left out, no), a
-message's photos and documents go with its text
-(`link_connection_contract::holding` and `ask_holding`). Each whose
-type is taken (`link_connection_contract::MEDIA`: PNG, JPEG, GIF or
-WebP, PDF or text, and a voice note's Ogg, MP3, MP4 audio, AAC, WAV or
-WebM, for a harness on ACP alone) and within `PART_MAX` (10 MiB) is
-downloaded from its platform, at most `PARTS_MAX` (8).
+A bridge hands each file of a message to `link_connection_contract::holding`,
+which has the connection write it, as it downloads, into `work/received` of
+the agent's files folder (`Bridge::files`), at most `file_max`. Its name keeps
+letters, digits, `.`, `-` and `_` after a random start, no link is followed,
+and a new file is all it ever makes. A line of the text gives the agent the
+path and size, marked as data. `relay_acp` saves the images, audio
+and blob resources of an app's prompt the same way.
+
+#### A file half saved
+
+It's written under a `.part-` name, locked, and takes its own once whole. A
+download that fails or is cut off removes it, and a bridge starting removes
+what one that was killed left. Nothing is written that would leave the disk
+less than `DISK_RESERVE` (1 GB) free: the sender is told. A download or
+upload is given up once nothing moves for `FILE_STALL`. Signal's daemon says
+nothing until a file is up, so its bridge waits longer the larger the file.
 
 #### How the parts are sent
 
-Each part is checked to be what its type says, and sent as OpenAI's
-`image_url` and `file` content parts, or on ACP as image, audio and
-embedded resource blocks. Each one left out is named in a line of its
-text, and why, and a message left with nothing is answered by the
-bridge.
+With `parts` (its harness's contract says `parts`; left out, no), a file the
+model takes also goes with the text (`ask_holding`): an image or PDF by its
+first bytes, audio, or UTF-8 text, within `PART_MAX` (10 MiB), `PARTS_MAX`
+(8) and `TEXT_MAX`. Parts are sent as OpenAI's `image_url` and `file`
+content parts, or on ACP as image, audio and embedded resource blocks. A file
+neither saved nor sent is named in a line of the text, and why, and a message
+left with nothing is answered by the bridge.
 
-#### Without parts
+### How a Connection to the Harness Ends
 
-Without `parts`, none is downloaded, and a message holding only them is
-answered "I can read text only, for now."
+Each message and each recovery opens a WebSocket of its own to the
+harness's ACP. Once its answer is read, the bridge sends its close
+frame, then reads the harness's before it lets the socket go, waiting at
+most `CLOSE_WAIT` (2 seconds). A harness that leaves more than `ACP_UNREAD`
+(1024) answers unread, or answers to more than 64 MB of what it asked,
+is let go of.
+
+### When the Agent Couldn't Answer
+
+The chat shows what failed and whose fault it is, never why in detail,
+since everyone in a group may read it. Why goes to the bridge's log
+(`link_connection_contract::couldnt_answer`). An endpoint that won't
+open the harness's ACP answers a status and a JSON refusal
+(`link_connection_contract::Refusal`):
+
+<!-- json: link_connection_contract::Refusal -->
+```json
+{"error": {"message": "the harness is starting", "told": "Try again in a minute."}}
+```
+
+The bridge logs `message`. A `told`, at most 500 characters, is what the
+chat shows, so an endpoint that relays to a harness on another machine
+says itself whose fault a failure there is. Without a `told`, the chat
+shows what `unanswered` says. Left out, it's `{"kind": "log"}`, and the
+chat names the bridge's log, `~/.lnk/data/agents/<agent>/logs/bridge.log`.
+Where the owner can't read the log it's `{"kind": "told", "text": "..."}`, shown instead.
+[Who hears that a model refused](../../../../../../../harnesses/portability/hub/docs/agents/harnesses/more/protocol/hub.md#who-is-told-why) depends on who asked.
+
+### What Waits, and Who Is Answered
+
+Every bridge puts its messages in one shared queue, which says who goes
+first, how much waits, and what a restart goes on with.
+[Waiting messages](waiting.md) has its rules.
 
 ### `lnk-<connection> send`
 
@@ -355,18 +449,42 @@ of its `state`, naming its schema
 (`link_connection_contract::remember_group`), while the agent's specification
 answers in groups: never with `groups = "never"`.
 
+#### A damaged list of groups
+
+The bridge moves a damaged `groups.json` beside itself, as
+`groups.damaged-1.json` or the next free number, says so in its log, and
+starts a new list. A group is back on it once the owner talks to the
+agent there. Until the bridge has done that, `send` to a group fails and
+says what mends it. A list a newer release wrote stays where it is, and
+the error says to run `lnk upgrade`.
+
+#### A file
+
+With `file`, a path, and `text` empty, it uploads that file under the path's
+name, only to a chat it would send `text` to. The way in passes a copy that
+only Link reaches, and removes it after.
+
 #### When it can't
 
 It exits nonzero when it can't send, and 11 when the connection refused
 the bot's token (`link_connection_contract::TOKEN_REFUSED`), which it
-will until the token changes.
+will until the token changes. It exits 12 when the connection refused the
+message for good (`REPLY_REFUSED`), as it does for a chat that's gone.
+
+#### Text of several messages
+
+A text too long for one message is sent as several. While more are to go,
+`{"parts": 2}` on stdout says how many are there. A send that failed is
+tried again with that number as the input's `sent`, and goes on from
+there.
 
 #### Through a linked connection's bridge
 
 A linked connection holds one connection, its running bridge's, so
 `lnk-signal send` hands the message to it at `send.sock` in `state`
-(600): a bridge's call whose action is `{"chat", "text"}`, proved with
-the `Bridge`'s identity and `key`, answered `{}` or `{"error"}`
+(600): a bridge's call whose action is `{"chat", "text", "file", "sent"}`, proved
+with the `Bridge`'s identity and `key`, answered `{}`, `{"error"}`, or
+`{"failed", "refused", "sent"}` where it couldn't be sent
 (`link_connection_contract::send_through`, `take_sends`). The bridge
 takes only its own agent's, and `send` fails when it isn't running.
 
@@ -376,7 +494,8 @@ takes only its own agent's, and `send` fails when it isn't running.
 
 - [Pushed Messages](pushed.md): A machine that packs agents has a connection's messages pushed to it over HTTPS, or held for it, instead of a bridge polling them
 - [Agent Way In](way-in.md): For a harness whose contract says `from`, `lnk agent bridge` listens at `<runtime>/lnk/agent/running/<agent>/way-in.sock` (600, `link_connection_contract::way_in`) for messages from others
-- [Owner Questions on a Connection](owner-questions.md): A connection tells Link which of its chats are the owner's own, so the agent's bridge can ask the owner there what only they can answer
+- [Owner Questions](owner-questions.md): A connection tells Link which of its chats are the owner's own, so the agent's bridge can ask the owner there what only they can answer
 - [Formatted Answers](formatting.md): An agent writes its answers in Markdown, and each connection shows them in its chat's own formatting: bold, code, links, lists, and tables as the chat draws them
+- [Waiting Messages](waiting.md): A bridge answers messages in turn, and one that waits outlasts the bridge
 
 <!-- docs-tree:end -->

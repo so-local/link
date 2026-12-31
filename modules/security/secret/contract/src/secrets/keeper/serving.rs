@@ -15,6 +15,10 @@ struct Management {
     counts: std::sync::Mutex<Counts>,
     /// Signalled whenever a call ends, for the calls waiting.
     ended: std::sync::Condvar,
+    /// Held for reading by a call answered from a user's folder, from the
+    /// check of whose it is to its answer, and for writing while a folder
+    /// is removed: no call is answered from a folder removed meanwhile.
+    folders: std::sync::RwLock<()>,
 }
 
 /// Each user's calls being answered, and waiting to be.
@@ -22,6 +26,8 @@ struct Management {
 struct Counts {
     answering: std::collections::BTreeMap<u32, usize>,
     waiting: std::collections::BTreeMap<u32, usize>,
+    /// How often each user's folder was removed.
+    removed: std::collections::BTreeMap<u32, u64>,
 }
 
 impl Counts {
@@ -112,6 +118,109 @@ impl Management {
             uid,
         }
     }
+
+    /// How often the folder of the user whose ID is `uid` was removed: a
+    /// call notes it as it comes, so one that came before a removal is
+    /// told from one after ([`Management::answered`]).
+    fn removals(&self, uid: u32) -> u64 {
+        let counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        counts.removed.get(&uid).copied().unwrap_or(0)
+    }
+
+    /// `request` of the user whose ID is `uid`, answered from their folder
+    /// under `root`: refused when the folder was removed since the call
+    /// came, `came` removals in. A call that waited out its user's removal
+    /// would else write their secrets back, for whoever is given the ID.
+    fn answered(
+        &self,
+        request: Request,
+        root: &Path,
+        uid: u32,
+        came: u64,
+    ) -> anyhow::Result<Reply> {
+        let _folders = self.folders.read().unwrap_or_else(|e| e.into_inner());
+        self.none_removed_since(uid, came)?;
+        // One that only looks makes no folder: a user who keeps nothing here
+        // never holds up the keeper's removal.
+        let store = match request.looks() {
+            true => user_store(root, uid)?,
+            false => noted_store(root, uid)?,
+        };
+        store.answer(request, &Holder::Keeper(PathBuf::new()).kept_by())
+    }
+
+    /// The folder of the user whose ID is `uid` cleared, as they ask in a
+    /// call that came `came` removals in: theirs alone, as any call is.
+    /// The whole folder goes, the note of whose it was with it, so nothing
+    /// of theirs stays in the keeper.
+    fn cleared(&self, root: &Path, uid: u32, came: u64) -> anyhow::Result<Reply> {
+        let _folders = self.folders.write().unwrap_or_else(|e| e.into_inner());
+        self.none_removed_since(uid, came)?;
+        user_store(root, uid)?;
+        self.remove(root, uid)
+    }
+
+    /// The folder of the user `whose`, removed as `asker` asks: root's
+    /// alone.
+    fn remove_asked(&self, asker: u32, root: &Path, whose: u32) -> anyhow::Result<Reply> {
+        anyhow::ensure!(asker == 0, "only root removes another user's secrets");
+        let _folders = self.folders.write().unwrap_or_else(|e| e.into_inner());
+        self.remove(root, whose)
+    }
+
+    /// Every user's folder, removed as `asker` asks (root's alone) where
+    /// none of them keeps a secret. One whose secrets can't be read may
+    /// keep some, and is logged. While any does, the keeper stays, and so
+    /// does every folder: one with no secret left holds the IDs of those
+    /// gone, never given again.
+    fn remove_unused(&self, asker: u32, root: &Path) -> anyhow::Result<Reply> {
+        anyhow::ensure!(asker == 0, "only root removes another user's secrets");
+        let _folders = self.folders.write().unwrap_or_else(|e| e.into_inner());
+        let looking = || format!("looking in {}", root.display());
+        let mut unused = Vec::new();
+        let mut kept_any = false;
+        for entry in std::fs::read_dir(root).with_context(looking)? {
+            let entry = entry.with_context(looking)?;
+            let Some(uid) = entry.file_name().to_str().and_then(|n| n.parse().ok()) else {
+                continue; // no user's
+            };
+            match Store::at(entry.path().join("secrets.toml")).load() {
+                Ok(kept) if kept.entry.is_empty() && kept.left.is_empty() => {
+                    unused.push(uid);
+                }
+                Ok(_) => kept_any = true,
+                Err(err) => {
+                    kept_any = true;
+                    link_format::daemon::warn!("the secrets of user ID {uid} stay: {err:#}");
+                }
+            }
+        }
+        if !kept_any {
+            for uid in unused {
+                self.remove(root, uid)?;
+            }
+        }
+        Ok(Reply::Done)
+    }
+
+    /// Removes the folder of the user whose ID is `uid`, counted first, so
+    /// every call that came earlier is refused. Its caller holds `folders`.
+    fn remove(&self, root: &Path, uid: u32) -> anyhow::Result<Reply> {
+        {
+            let mut counts = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+            *counts.removed.entry(uid).or_default() += 1;
+        }
+        remove_user_store(root, uid)?;
+        Ok(Reply::Done)
+    }
+
+    fn none_removed_since(&self, uid: u32, came: u64) -> anyhow::Result<()> {
+        anyhow::ensure!(
+            self.removals(uid) == came,
+            "your secrets in the keeper were removed after this call came: run it again"
+        );
+        Ok(())
+    }
 }
 
 impl Drop for Admission {
@@ -146,6 +255,9 @@ pub fn serve_with_routes(
         let Ok(uid) = peer_uid(&stream) else {
             continue;
         };
+        // Before the next connection is taken, so a removal it asks comes
+        // after this call.
+        let came = management.removals(uid);
         let arrival = management.arrive(uid);
         if let Arrival::Busy = arrival {
             continue;
@@ -159,7 +271,7 @@ pub fn serve_with_routes(
                 Arrival::Busy => None,
             };
             let result = match admission {
-                Some(_admission) => answer(call, &root, &routes),
+                Some(_admission) => answer(call, &root, &routes, &management, came),
                 None => refuse(call, BUSY),
             };
             if let Err(err) = result {
@@ -178,55 +290,79 @@ const BUSY: &str = "your secrets' keeper was busy with your other calls for the 
 const USER: &str = "user";
 
 /// The store the keeper keeps under `root` for the user whose ID is
-/// `uid`, and whose it is: the user's name, noted at its first call, is
-/// the user's still. A user removed leaves their store, and a user made
-/// later can be given their ID: that user is refused the store, whose
-/// secrets were another's, until root removes `<root>/<uid>`.
+/// `uid`, once it's theirs: the user's name, noted at its first call
+/// ([`noted_store`]), is the user's still. A user removed leaves their
+/// store, and a user made later can be given their ID: that user is
+/// refused the store, whose secrets were another's, until root removes
+/// `<root>/<uid>`. Nothing is written: a user with no store has an empty
+/// one.
 pub fn user_store(root: &Path, uid: u32) -> anyhow::Result<Store> {
+    whose(root, uid).map(|(store, _)| store)
+}
+
+/// [`user_store`], the user's name noted first where none is: for a call
+/// that may keep a secret there, its caller holding the folders' lock.
+fn noted_store(root: &Path, uid: u32) -> anyhow::Result<Store> {
+    let (store, unnoted) = whose(root, uid)?;
+    if let Some(name) = unnoted {
+        let noted = root.join(uid.to_string()).join(USER);
+        link_files::write_private(&noted, format!("{name}\n").as_bytes())
+            .with_context(|| format!("writing whose secrets these are to {}", noted.display()))?;
+    }
+    Ok(store)
+}
+
+/// The store under `root` for the user whose ID is `uid`, checked as
+/// theirs, and their name while none is noted.
+fn whose(root: &Path, uid: u32) -> anyhow::Result<(Store, Option<String>)> {
     let dir = root.join(uid.to_string());
     let name = link_machine::machine::user_name_of(uid)
         .with_context(|| format!("user ID {uid} names no user here"))?;
+    let store = Store::at(dir.join("secrets.toml"));
     let noted = dir.join(USER);
     match std::fs::read_to_string(&noted) {
-        Ok(was) if was.trim_end() == name => {}
+        Ok(was) if was.trim_end() == name => Ok((store, None)),
         Ok(_) => anyhow::bail!(
             "the secrets kept under user ID {uid} were another user's, removed since {name} was \
              given the ID: root removes {} before {name}'s are kept",
             dir.display()
         ),
+        // Secrets with no name beside them are what a removal cut short
+        // left, and may be anyone's.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-            link_files::write_private(&noted, format!("{name}\n").as_bytes())
-                .with_context(|| format!("noting whose {} is", dir.display()))?;
+            anyhow::ensure!(
+                !store
+                    .file()
+                    .try_exists()
+                    .with_context(|| format!("looking for {}", store.file().display()))?,
+                "the secrets kept under user ID {uid} name no owner: root removes {} before \
+                 {name}'s are kept",
+                dir.display()
+            );
+            Ok((store, Some(name)))
         }
-        Err(err) => return Err(err).with_context(|| format!("reading {}", noted.display())),
+        Err(err) => Err(err).with_context(|| format!("reading {}", noted.display())),
     }
-    Ok(Store::at(dir.join("secrets.toml")))
 }
 
 /// Removes the store the keeper keeps under `root` for the user whose ID
 /// is `uid`, and the note of whose it is: what `lnk box user remove`
 /// asks, as root, before the user goes, so a user given the name or the
-/// ID later never finds their secrets. None there is no error.
+/// ID later never finds their secrets. The secrets go first, so one cut
+/// short leaves the note, never secrets with no one's name on them. None
+/// there is no error. The keeper holds its folders' lock meanwhile, so no
+/// call writes there.
 pub fn remove_user_store(root: &Path, uid: u32) -> anyhow::Result<()> {
     let dir = root.join(uid.to_string());
-    let store = Store::at(dir.join("secrets.toml"));
-    let _locked = match dir.is_dir() {
-        true => Some(store.lock()?),
-        false => None,
-    };
-    match std::fs::remove_dir_all(&dir) {
+    let gone = |path: &Path, removed: std::io::Result<()>| match removed {
         Err(err) if err.kind() != std::io::ErrorKind::NotFound => {
-            Err(err).with_context(|| format!("removing {}", dir.display()))
+            Err(err).with_context(|| format!("removing {}", path.display()))
         }
         _ => Ok(()),
-    }
-}
-
-/// The store of the user `whose`, removed as `asker` asks: root's alone.
-fn remove_asked(asker: u32, root: &Path, whose: u32) -> anyhow::Result<Reply> {
-    anyhow::ensure!(asker == 0, "only root removes another user's secrets");
-    remove_user_store(root, whose)?;
-    Ok(Reply::Done)
+    };
+    let secrets = dir.join("secrets.toml");
+    gone(&secrets, std::fs::remove_file(&secrets))?;
+    gone(&dir, std::fs::remove_dir_all(&dir))
 }
 
 /// One connection's call, under its one deadline, [`WAIT`] from its
@@ -303,12 +439,19 @@ fn reply(stream: &mut impl Write, reply: Reply) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// One connection's call, answered.
-pub(super) fn answer(mut call: Call, root: &Path, routes: &Routes) -> anyhow::Result<()> {
+/// One connection's call, which came `came` removals of its user's folder
+/// in ([`Management::removals`]), answered.
+fn answer(
+    mut call: Call,
+    root: &Path,
+    routes: &Routes,
+    management: &Management,
+    came: u64,
+) -> anyhow::Result<()> {
     let uid = peer_uid(&call.stream)?;
     let line = read_line(&mut call, REQUEST_MAX)?;
     let asked = serde_json::from_slice::<Asked<Request>>(line.expose())
-        .map_err(|_| anyhow::anyhow!("not a call your secrets' keeper takes"))
+        .map_err(|_| anyhow::anyhow!(NOT_A_CALL))
         .and_then(|asked| {
             PROTOCOL.accept("the caller", asked.protocol)?;
             Ok(asked.request)
@@ -323,12 +466,10 @@ pub(super) fn answer(mut call: Call, root: &Path, routes: &Routes) -> anyhow::Re
             routes.unbind(uid, &workload, key.as_ref());
             Ok(Reply::Done)
         }
-        Ok(Request::RemoveUser { uid: whose }) => remove_asked(uid, root, whose),
-        // Your own secrets cleared: your whole store goes, the note of
-        // whose it was with it, so nothing of yours stays in the keeper.
-        Ok(Request::Clear) => remove_user_store(root, uid).map(|()| Reply::Done),
-        Ok(request) => user_store(root, uid)
-            .and_then(|store| store.answer(request, &Holder::Keeper(PathBuf::new()).kept_by())),
+        Ok(Request::RemoveUser { uid: whose }) => management.remove_asked(uid, root, whose),
+        Ok(Request::RemoveUnused) => management.remove_unused(uid, root),
+        Ok(Request::Clear) => management.cleared(root, uid, came),
+        Ok(request) => management.answered(request, root, uid, came),
         Err(err) => Err(err),
     }
     .unwrap_or_else(|err| Reply::Refused {
@@ -341,8 +482,9 @@ pub(super) fn answer(mut call: Call, root: &Path, routes: &Routes) -> anyhow::Re
 mod tests {
     use super::*;
 
-    /// A store is its user's: noted at the first call, and refused to a
-    /// user given the ID of one removed, who never reads their secrets.
+    /// A store is its user's: noted at the first call that may write, and
+    /// refused to a user given the ID of one removed, who never reads their
+    /// secrets. One that names no owner is refused too.
     #[test]
     fn a_user_given_a_removed_users_id_is_refused_their_secrets() {
         let root = link_test_kit::TempDir::short("keeper-owner");
@@ -352,13 +494,15 @@ mod tests {
             link_test_kit::gate::lacks("a named user", "this user has no entry here", None);
             return;
         };
-        let store = user_store(&root, uid).unwrap();
+        // Looking writes nothing.
+        user_store(&root, uid).unwrap();
         let noted = root.join(uid.to_string()).join(USER);
+        assert!(!noted.parent().unwrap().exists());
+        noted_store(&root, uid).unwrap();
         assert_eq!(
             std::fs::read_to_string(&noted).unwrap(),
             format!("{name}\n")
         );
-        drop(store);
         // Noted once, its again at every call.
         user_store(&root, uid).unwrap();
         // The secrets of a user removed, under the ID this user has now.
@@ -366,6 +510,58 @@ mod tests {
         let refused = format!("{:#}", user_store(&root, uid).unwrap_err());
         assert!(refused.contains("another user's"), "{refused}");
         assert!(refused.contains("root removes"), "{refused}");
+        // What a removal cut short left: secrets, and no name.
+        std::fs::remove_file(&noted).unwrap();
+        link_files::write_private(&noted.with_file_name("secrets.toml"), b"").unwrap();
+        for refused in [user_store(&root, uid), noted_store(&root, uid)] {
+            let refused = format!("{:#}", refused.unwrap_err());
+            assert!(refused.contains("name no owner"), "{refused}");
+        }
+        assert!(!noted.exists());
+    }
+
+    /// A user who deleted every secret still has a folder, which holds the
+    /// IDs of those gone: it goes as root asks, but stays while another's
+    /// keeps a secret or can't be read, as the keeper does.
+    #[test]
+    fn a_store_that_keeps_nothing_is_unused() {
+        let root = link_test_kit::TempDir::short("keeper-unused");
+        let store = |uid: u32| Store::at(root.join(uid.to_string()).join("secrets.toml"));
+        let add = |uid: u32| {
+            let request = Request::Add {
+                name: "A".into(),
+                value: Secret::from("one".to_string()),
+                sealed: None,
+                to: Vec::new(),
+            };
+            store(uid)
+                .answer(request, "here")
+                .unwrap()
+                .replaced()
+                .unwrap()
+                .id
+        };
+        let id = add(4001);
+        let what = super::super::Removal::Secret(Called::Id(id));
+        store(4001)
+            .answer(Request::Remove { what }, "here")
+            .unwrap();
+        assert!(store(4001).file().exists());
+        add(4002);
+        link_files::write_private(store(4003).file(), b"[").unwrap();
+
+        let management = Management::default();
+        assert!(management.remove_unused(4002, &root).is_err());
+        assert!(root.join("4001").exists());
+        let left = || {
+            management.remove_unused(0, &root).unwrap();
+            [4001, 4002, 4003].map(|uid: u32| root.join(uid.to_string()).exists())
+        };
+        assert_eq!(left(), [true, true, true]);
+        std::fs::remove_dir_all(root.join("4002")).unwrap();
+        assert_eq!(left(), [true, false, true], "one can't be read");
+        std::fs::remove_dir_all(root.join("4003")).unwrap();
+        assert_eq!(left(), [false, false, false]);
     }
 
     /// A caller writing a byte at a time, never its line's end, is cut
@@ -449,16 +645,35 @@ mod tests {
         remove_user_store(&root, 4242).unwrap();
     }
 
+    /// A removal cut short keeps the note of whose store it was until the
+    /// secrets are gone, so no one given the ID later finds them.
+    #[test]
+    fn a_removal_cut_short_keeps_whose_it_was() {
+        let root = link_test_kit::TempDir::short("keeper-remove-short");
+        let dir = root.join("4242");
+        // Secrets that can't go: a folder where their file should be.
+        std::fs::create_dir_all(dir.join("secrets.toml/kept")).unwrap();
+        link_files::write_private(&dir.join(USER), b"ada\n").unwrap();
+        let refused = remove_user_store(&root, 4242).unwrap_err();
+        assert!(
+            format!("{refused:#}").contains("secrets.toml"),
+            "{refused:#}"
+        );
+        assert_eq!(std::fs::read(dir.join(USER)).unwrap(), b"ada\n");
+    }
+
     /// Only root asks the keeper to remove another user's store.
     #[test]
     fn only_root_removes_another_users_store() {
         let root = link_test_kit::TempDir::short("keeper-remove-asked");
         let other = root.join("4242");
         std::fs::create_dir_all(&other).unwrap();
-        let refused = remove_asked(1000, &root, 4242).unwrap_err();
+        let management = Management::default();
+        let refused = management.remove_asked(1000, &root, 4242).unwrap_err();
         assert!(format!("{refused:#}").contains("only root"), "{refused:#}");
         assert!(other.exists());
-        assert!(matches!(remove_asked(0, &root, 4242).unwrap(), Reply::Done));
+        let asked = management.remove_asked(0, &root, 4242).unwrap();
+        assert!(matches!(asked, Reply::Done));
         assert!(!other.exists());
     }
 

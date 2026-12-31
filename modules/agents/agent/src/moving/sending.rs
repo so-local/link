@@ -10,18 +10,22 @@ use link_agent::bridge;
 use link_agent::hosted;
 use link_agent::moved;
 use link_agent::service;
-use link_agent::settings::{self, Settings};
+use link_agent::settings::Settings;
 use link_agent::transfer::{self, Have, Phase};
+use link_agent_place::Ended;
 use link_format::WithinExt;
 use link_format::{Done, Foreign, Name, Note, Out, Report, Sentence, cmd, phrase, sentence};
 use link_harness_contract::harness::State;
 use link_secretive::Duplicate;
 
-use super::away::{There, there};
 use super::backups::start_again_during;
 use super::buckets::bucket_run;
 use super::receiving::Target;
+use super::there::{Leave, There, Whole, there};
 use super::{Header, hosted_place, lnk_at, place, state_of};
+
+mod leaving;
+pub(crate) use leaving::left;
 
 /// The most of what a box's `receive` says after its key that's shown.
 const SAID: u64 = 1 << 20;
@@ -37,8 +41,8 @@ fn output_within(
         out.take(most + 1).read_to_end(&mut stdout)?;
     }
     if stdout.len() as u64 > most {
-        let _ = child.kill();
-        let _ = child.wait();
+        link_format::Reported::reported(child.kill(), "stop a child program");
+        link_format::Reported::reported(child.wait(), "wait for a child program");
         anyhow::bail!("the other end said more than {} MB: refused", most >> 20);
     }
     let status = child.wait()?;
@@ -47,6 +51,15 @@ fn output_within(
         stdout,
         stderr: Vec::new(),
     })
+}
+
+/// An account that took an agent's switch, which answers there.
+pub(crate) struct Answers {
+    pub(crate) whole: Whole,
+    /// The machine it answers on, where the account says.
+    pub(crate) machine: Option<String>,
+    /// How many images and documents in its chats it didn't keep.
+    pub(crate) attachments_left: u64,
 }
 
 /// Where a move takes the agent from.
@@ -130,7 +143,7 @@ impl Source {
     /// machine it's on or the account that hosts it.
     fn sender(
         &self,
-        (agent, id): (&str, &str),
+        (_, id): (&str, &str),
         phase: Phase,
         have: &Have,
         seal_to: Option<&link_secretive::SealTo>,
@@ -151,7 +164,8 @@ impl Source {
                 if let Some(seal_to) = &seal_to {
                     args.extend(["--seal-to", seal_to]);
                 }
-                let mut sender = lnk_at(from, agent, &args)
+                // By its ID: its name may mean another agent where it goes.
+                let mut sender = lnk_at(from, &link_agent::settings::ids::written(id), &args)
                     .stdin(Stdio::piped())
                     .stdout(Stdio::piped())
                     .spawn()
@@ -189,9 +203,7 @@ impl Source {
             Name::new("agent", agent),
             Foreign::new(&place(from))
         ));
-        let paused = lnk_at(from, agent, &["pause", "--move", move_id, "--agent-id", id])
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
+        let paused = pausing(from, id, move_id)
             .status()
             .within("pausing your agent")?;
         // Its own words are above (a full disk says so there): a refusal
@@ -207,7 +219,7 @@ impl Source {
 
     /// The switch: what differs from what `to` holds (`have`), and
     /// everything else of agent `agent` (`id`), put in place there, not
-    /// started.
+    /// started: but an account starts it, and says it answers.
     pub(crate) fn switch(
         &self,
         out: &mut Out,
@@ -216,10 +228,11 @@ impl Source {
         to: &Target,
         header: &Header,
         have: &Have,
-    ) -> anyhow::Result<Option<String>> {
+    ) -> anyhow::Result<Option<Answers>> {
         let mut receiver = to.receiver(id, Phase::Switch)?;
         if to.is_hosted() {
             let Target::Hosted {
+                account,
                 seal_to,
                 managed_models,
                 ..
@@ -245,14 +258,17 @@ impl Source {
             );
             carried?;
             let reply: link_agent_place::Reply = serde_json::from_slice(&output.stdout)?;
-            ensure!(
-                reply.answers == Some(true),
+            let whole = Whole::answers(account, id, &reply).within(format!(
                 "{} took {agent} but does not say it answers",
                 to.place()
-            );
-            return Ok(reply
-                .machine
-                .filter(|m| link_machine::machine::check_name(m).is_ok()));
+            ))?;
+            return Ok(Some(Answers {
+                whole,
+                machine: reply
+                    .machine
+                    .filter(|m| link_machine::machine::check_name(m).is_ok()),
+                attachments_left: reply.attachments_left.unwrap_or(0),
+            }));
         }
         // What its secrets are sealed to: the key that `receive` made for
         // this switch alone, and said first. This computer, in the middle,
@@ -264,18 +280,24 @@ impl Source {
         let (seal_to, mut rest) = match link_core::announced(output) {
             Ok(announced) => announced,
             Err(err) => {
-                let _ = receiver.kill();
-                let _ = receiver.wait();
+                link_format::Reported::reported(receiver.kill(), "stop a child program");
+                link_format::Reported::reported(receiver.wait(), "wait for a child program");
                 return Err(err).within(format!("receiving your agent on {}", to.place()));
             }
         };
         // What it says after, shown as it says it.
         let shown = std::thread::spawn(move || {
             let mut said = Vec::new();
-            let _ = std::io::copy(&mut (&mut rest).take(SAID), &mut said);
+            link_format::Reported::reported(
+                std::io::copy(&mut (&mut rest).take(SAID), &mut said),
+                "keep what the receiving side said",
+            );
             // Past what's shown, read and dropped, so the other end
             // never stops on a full pipe.
-            let _ = std::io::copy(&mut rest, &mut std::io::sink());
+            link_format::Reported::reported(
+                std::io::copy(&mut rest, &mut std::io::sink()),
+                "drain what the receiving side said",
+            );
             said
         });
         let mut sender = self.sender(
@@ -286,12 +308,16 @@ impl Source {
             false,
             false,
         )?;
-        let first = header.sealed_to(&seal_to)?;
+        let on = match to {
+            Target::Machine(on) => on.as_deref(),
+            Target::Hosted { .. } => None,
+        };
+        let first = header.sealed_to(&seal_to, on)?;
         let carried = pipe(&mut sender, &mut receiver, Some(&first), false);
         let sent = sender.wait()?;
         let received = receiver.wait()?;
         if let Ok(said) = shown.join() {
-            out.data(&said);
+            out.text(&said);
         }
         if !sent.success() {
             return Err(link_format::child_failed(
@@ -330,8 +356,23 @@ impl Source {
     /// agent answers there again. Whether it does, said when it can't be.
     pub(crate) fn abort(&self, out: &mut Out) -> bool {
         match self {
-            Source::Hosted { account, move_id } => said(out, abort(account, move_id)),
+            Source::Hosted { account, move_id } => {
+                matches!(said(out, abort(account, move_id)), Some(Ended::Undone(_)))
+            }
             Source::Machine(..) => true,
+        }
+    }
+
+    /// What of agent `agent` (`id`) is where it was, asked now: an account
+    /// that hosts it says so as its move ends there, and none when it
+    /// doesn't.
+    pub(crate) fn there(&self, out: &mut Out, agent: &str, id: &str) -> Option<There> {
+        match self {
+            Source::Machine(from, _) => Some(there(from, agent, id)),
+            Source::Hosted { account, move_id } => {
+                let ended = said(out, abort(account, move_id))?;
+                Whole::stayed(account, id, &ended).map(There::Running)
+            }
         }
     }
 
@@ -347,29 +388,55 @@ impl Source {
     }
 
     /// Whether agent `agent` (`id`) is gone from where it was: that
-    /// machine answers, listing no agent of that ID. An account that
-    /// hosts it says so only as it's told the move is over.
-    pub(crate) fn gone(&self, agent: &str, id: &str) -> bool {
+    /// machine answers, listing no agent of that ID, or is a box that's
+    /// gone. An account that hosts it says so only as it's told the move is
+    /// over.
+    ///
+    /// So is one on a box that's the machine `whole` is on, under another
+    /// name: it's that copy.
+    fn gone(&self, agent: &str, id: &str, whole: &Whole) -> bool {
         match self {
-            Source::Machine(from, _) => matches!(there(from, agent, id), There::Absent),
+            Source::Machine(from, _) => match there(from, agent, id) {
+                There::Absent => true,
+                There::Running(at) | There::Stopped(at) if at.same_machine(whole) => true,
+                _ => !super::journal::listed(from),
+            },
             Source::Hosted { .. } => false,
         }
     }
 
-    /// The agent answers on `machine` (`to`) now: where it was deletes its
-    /// copy. An account that hosts it hands over what came for it while it
-    /// was paused there (`agent-left`), and it's given them where it went
-    /// (`lnk agent deliver`). Whether it says it did. What `lnk agent
+    /// [`Source::gone`], for a move finished later: a copy started where it
+    /// was meanwhile is stopped, as only a stopped agent can have left.
+    pub(crate) fn gone_or_stopped(&self, agent: &str, id: &str, whole: &Whole) -> bool {
+        let gone = self.gone(agent, id, whole);
+        if let (false, Source::Machine(from, _)) = (gone, self) {
+            stop_by_id(from, agent, id);
+        }
+        gone
+    }
+
+    /// The agent answers on `whole`'s machine (`to`) now, as that says:
+    /// where it was deletes its copy, and nothing else has it do so. An
+    /// account that hosts it hands over what came for it while it was paused
+    /// there (`agent-left`), and it's given them where it went (`lnk agent
+    /// deliver`). Whether it says it did. What `lnk agent
     /// left` says is kept: its notes, what of the agent stays there, are
-    /// said again only when `say` (a team's move says that once).
+    /// said again only when `say` (a team's move says that once), and its
+    /// warnings always.
     pub(crate) fn left(
         &self,
         out: &mut Out,
         (agent, id): (&str, &str),
         to: &Option<String>,
-        machine: &moved::Place,
+        whole: &Whole,
         say: bool,
     ) -> bool {
+        let machine = whole.place();
+        if let Source::Machine(from, _) = self
+            && !whole.frees(id, from)
+        {
+            return false;
+        }
         match self {
             Source::Machine(from, move_id) => {
                 // Here, this computer: the box it left answers to it, so
@@ -382,25 +449,33 @@ impl Source {
                 };
                 let mut left = lnk_at(from, agent, &["left"]);
                 left.args(slot).args(["--move", move_id, "--agent-id", id]);
-                if let (false, Some(machine_id)) = (here, &machine.id) {
+                if let Some(machine_id) = &machine.id {
                     left.args(["--machine-id", machine_id]);
                 }
                 let left = super::said::Kept::of(&mut left);
-                let done = left.as_ref().is_ok_and(|kept| kept.status.success());
-                if let (true, Ok(kept)) = (done && say, &left) {
-                    for note in kept.notes() {
+                // A copy gone all the same has left: a cut move's own
+                // `left`, still running when this one looked, removed it.
+                let removed = left.as_ref().is_ok_and(|kept| kept.status.success());
+                let done = removed || self.gone(agent, id, whole);
+                if let (true, Ok(kept)) = (removed, &left) {
+                    for note in kept.notes().filter(|_| say) {
                         out.block(note);
                     }
+                    super::said::warn_once(out, &super::said::warnings(kept));
                 }
                 if !done {
-                    out.block(Report::warning(sentence!(
-                        "Its copy on {} is stopped but couldn't be removed: don't start it there, \
-                         where it would answer beside this one. The next {} or {} of it here \
-                         removes it.",
+                    let warning = Report::warning(sentence!(
+                        "Its copy on {} couldn't be removed, so it may still answer there beside \
+                         this one. The next {} or {} of it here removes it.",
                         Foreign::new(&place(from)),
                         cmd!("lnk agent move"),
                         cmd!("lnk agent start")
-                    )));
+                    ));
+                    let why = match left {
+                        Ok(kept) => kept.under("lnk agent left failed".into()),
+                        Err(err) => anyhow::Error::from(err).context("running lnk agent left"),
+                    };
+                    out.block(warning.why(Sentence::adopt(&format!("{why:#}"))));
                 }
                 done
             }
@@ -433,34 +508,53 @@ impl Source {
     }
 }
 
-/// `agent-abort` of move `move_id` in `account`: its copy removed, or its
-/// agent answering there again. What to say when it fails.
-pub(crate) fn abort(account: &link_agent_place::Account, move_id: &str) -> Option<Report> {
-    let aborted = hosted::call(account, "agent-abort", |r| {
-        r.r#move = Some(move_id.to_string());
-    });
-    let Err(err) = aborted else {
-        return None;
-    };
-    Some(
+/// `lnk agent pause` of agent `id` on `at`, for move `move_id` alone.
+fn pausing(at: &Option<String>, id: &str, move_id: &str) -> std::process::Command {
+    let mut pause = lnk_at(
+        at,
+        &link_agent::settings::ids::written(id),
+        &["pause", "--move", move_id, "--agent-id", id],
+    );
+    pause.stdin(Stdio::null()).stdout(Stdio::null());
+    pause
+}
+
+/// Agent `id` paused on `at` for move `move_id`, which nothing but a start
+/// asked for after it ends: whether it is.
+pub(crate) fn pause_by_id(at: &Option<String>, id: &str, move_id: &str) -> bool {
+    let paused = pausing(at, id, move_id).output();
+    let is = paused.as_ref().is_ok_and(|o| o.status.success());
+    if !is {
+        link_format::answered("pause the agent there", paused);
+    }
+    is
+}
+
+/// Agent `agent` stopped on machine `at` if it's the one whose ID is `id`:
+/// what keeps it from stopping is said.
+pub(crate) fn stop_by_id(at: &Option<String>, agent: &str, id: &str) {
+    crate::answered::run_noted(
+        lnk_at(at, agent, &["stop", "--agent-id", id]).stdin(Stdio::null()),
+        "stop the agent there first",
+    );
+}
+
+/// `agent-abort` of move `move_id` in `account`: how it ended, or what to
+/// say when that can't be told.
+pub(crate) fn abort(account: &link_agent_place::Account, move_id: &str) -> Result<Ended, Report> {
+    hosted::abort(account, move_id).map_err(|err| {
         Report::warning(sentence!(
             "{} didn't end the move.",
             Foreign::new(&hosted_place(&account.name))
         ))
         .why(Sentence::adopt(&format!("{err:#}")))
-        .next(cmd!("lnk agent list"), "see where the agent is"),
-    )
+        .next(cmd!("lnk agent list"), "see where the agent is")
+    })
 }
 
-/// Whether an [`abort`] went: said, when it didn't.
-pub(crate) fn said(out: &mut Out, aborted: Option<Report>) -> bool {
-    match aborted {
-        None => true,
-        Some(report) => {
-            out.block(report);
-            false
-        }
-    }
+/// How an [`abort`]ed move ended: said when that can't be told, and none.
+pub(crate) fn said(out: &mut Out, aborted: Result<Ended, Report>) -> Option<Ended> {
+    aborted.map_err(|report| out.block(report)).ok()
 }
 
 /// `lnk agent receive --phase <phase>` of agent `id` on `to`, its output
@@ -476,7 +570,7 @@ pub(crate) fn receiver(
     if let Some(name) = to {
         receiver.args(["box", "run", name, "--"]);
     }
-    // Started after, by `settle_and_start`, once what it needs is asked.
+    // Started after, by `settle_and_start_during`, once what it needs is asked.
     receiver.args(["agent", "receive", "--no-start", "--phase", phase.name()]);
     receiver.args(["--agent-id", id]);
     receiver
@@ -760,57 +854,58 @@ pub fn read_have(from: Option<&std::path::Path>) -> anyhow::Result<Have> {
 /// switch. Whatever carries its connections stops reading them, so their
 /// platforms keep what comes, and its way in takes nothing; the turn in
 /// flight finishes, up to [`TURN_WAIT`]; then it stops. Nothing for an
-/// agent that isn't running.
+/// agent that isn't running, but that its own install outside Link, where it
+/// moved out, is turned off ([`crate::migrate::leaves`]).
 #[expect(
     clippy::disallowed_methods,
     reason = "polls for quiet and the turn's end, which nothing announces"
 )]
-pub fn pause(settings: &Settings) -> anyhow::Result<()> {
+pub fn pause(out: &mut Out, settings: &Settings) -> anyhow::Result<()> {
     let name = &settings.name;
-    if !service::running_anywhere(name) {
-        return Ok(());
+    crate::lossy(crate::migrate::leaves(out, name))?;
+    // One that crashed or sleeps starts again by itself: it's marked and
+    // stopped too.
+    if !link_agent::losses::serves(name) && !service::foreground_running(name) {
+        // Stopped, though maybe only now.
+        return stores_settled(settings);
     }
-    link_files::create_private_dir(&settings::config_of(name))?;
-    let _ = std::fs::remove_file(bridge::quiet_mark(name));
-    link_files::write_private(&bridge::pause_mark(name), b"")?;
-    // What carries its connections says it took the pause, when something
-    // does: its connections' bridges, or its way in.
-    let carried =
-        bridge::Plan::load(name).is_ok_and(|plan| plan.from || !plan.connections.is_empty());
     let asked = std::time::Instant::now();
-    while carried
-        && !bridge::quiet_mark(name).exists()
-        && asked.elapsed() < std::time::Duration::from_secs(10)
-    {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
+    bridge::quieted(name)?;
     // The turn in flight, finished.
     while transfer::turn_running(settings)? && asked.elapsed() < TURN_WAIT {
         std::thread::sleep(std::time::Duration::from_millis(200));
     }
-    if service::running(name) {
-        service::stop(name)?;
-    }
+    service::stop(name)?;
+    link_agent::idle::forget(&link_agent::settings::key_of(name));
     service::stop_foreground(name)?;
     // As a stop: its key proves nothing from now on, and its background
     // commands end with it.
     link_sandbox_binding::Keyring::here()
         .unbind(&settings.key(), &link_secret_contract::keeper::RouteRevoker);
     link_agent::background::stop_background(settings, false);
-    Ok(())
+    stores_settled(settings)
+}
+
+/// Waits until what keeps agent `settings`' collections has finished the
+/// call it had when the agent stopped, so nothing here writes to them once
+/// the agent answers elsewhere.
+fn stores_settled(settings: &Settings) -> anyhow::Result<()> {
+    use link_store_contract::store::{CALL_TIMEOUT, settled};
+    let dir = settings
+        .folder()
+        .state(link_store_contract::storage::Collection::Conversations);
+    settled(&dir, CALL_TIMEOUT + std::time::Duration::from_secs(5)).within(format!(
+        "waiting for what keeps {}'s conversations to finish",
+        settings.name
+    ))
 }
 
 /// How long `pause` waits for the turn in flight.
 pub const TURN_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// `lnk agent resume`: the agent here takes messages again, after a move
-/// whose switch failed: no longer paused, and started.
-pub fn resume(out: &mut Out, settings: &Settings) {
-    resume_during(out, settings, None);
-}
-
-/// [`resume`] for move `move_id`, the start it makes that move's own
-/// (`lnk agent start --during-move`).
+/// whose switch failed: no longer paused, and started. For move `move_id`,
+/// the start it makes is that move's own (`lnk agent start --during-move`).
 pub fn resume_during(out: &mut Out, settings: &Settings, move_id: Option<&str>) {
     bridge::unpause(&settings.name);
     start_again_during(out, settings, move_id);
@@ -821,61 +916,6 @@ pub fn resume_during(out: &mut Out, settings: &Settings, move_id: Option<&str>) 
 pub fn print_have(out: &mut Out, id: &str) -> anyhow::Result<()> {
     out.data(format!("{}\n", serde_json::to_string(&transfer::have(id)?)?).as_bytes());
     Ok(())
-}
-
-/// `lnk agent left`: agent `settings` answers on machine `to` now, so
-/// this machine deletes its copy and keeps a note of where it went; with
-/// no `to`, it's back with the computer this machine answers to, and
-/// nothing of it stays here, a note among it. What every agent here
-/// shared ends with the last ([`crate::stopping::helpers_ended`]).
-pub fn left(out: &mut Out, settings: &Settings, to: Option<moved::Place>) -> anyhow::Result<Done> {
-    ensure!(
-        !service::running_anywhere(&settings.name),
-        "{} runs here: it can't have left",
-        settings.name
-    );
-    let mut cleared = moved::leave(settings, to)?;
-    crate::services::on_stop(&settings.name, false);
-    // A copy of it that came here for a move that never switched.
-    if let Some(id) = settings.agent_id() {
-        transfer::drop_staging(id);
-    }
-    // Its buckets' password is its own: it went with it, or it's said
-    // with what left it.
-    if let Some(id) = settings.agent_id()
-        && link_core::find_module("storage").is_some()
-        && let Ok(owner) = link_agent::owners::agent_flag(id)
-    {
-        let gone = link_core::lnk()
-            .args(["storage", "leave"])
-            .args(&owner)
-            .stdin(Stdio::null())
-            .status()
-            .is_ok_and(|s| s.success());
-        if !gone {
-            cleared.left.push(format!(
-                "its buckets' password, still kept here: lnk storage leave {} removes it",
-                owner.join(" ")
-            ));
-        }
-    }
-    for note in cleared.notes {
-        out.block(Note(Sentence::adopt(&note)));
-    }
-    crate::removing::left_behind(out, &Name::new("agent", &settings.name), &cleared.left);
-    moved::prune();
-    crate::stopping::helpers_ended();
-    Ok(left_done(&settings.name))
-}
-
-/// What `left` says once agent `name`'s copy is gone. The machine it left
-/// is said in plain words: `left` may run there through a relay, and that
-/// machine's own installation name is one the person may never have seen.
-fn left_done(name: &str) -> Done {
-    Done::success(sentence!(
-        "Deleted {}'s settings, state and keys from the machine it left.",
-        Name::new("agent", name)
-    ))
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 # Security
 
-What Memory, Web, Browser, Run, File, and Desktop can reach, and how their work stays within the agent's grants.
+What Memory, Notepad, Web, Browser, Run, File, and Desktop can reach, and how their work stays within the agent's grants.
 
 ## Read Identity
 
@@ -34,9 +34,8 @@ Where an agent's memory runs, and what it reads and writes.
   it names (Link Document Converter's), and those of the store drivers
   that keep the agent's conversations, each where installed.
 - It writes only its
-  folder in the agent's data (`~/.lnk/data/agents/<name>/memory/<engine>`) and its
-  `agent/memory/`, for the agent's notes, unless the agent's sandbox
-  file locks its instructions (`instructions` under `[files] read`).
+  folder in the agent's data (`~/.lnk/data/agents/<name>/memory/<engine>`),
+  never the agent's notes, which are Notepad's to write.
 - Never `chats/` or anything else of either folder: a test
   tries. With the agent's sandbox off (`--no-sandbox`), it runs
   unconfined, a process each session. A session ends with its input
@@ -47,13 +46,16 @@ Where an agent's memory runs, and what it reads and writes.
   from one process, in one sandbox holding what each agent's would hold:
   every one of their Homes and own folders' conversations and skills
   read, every state and notes folder written. So that process can read
-  each of those agents' files.
+  each of those agents' files. It ends with the program that started it,
+  killed too, on Linux and a Mac.
 - It answers each session from the one agent Link named as the session
   opened, in a line the agent never writes: the tool Link defined for it
   says which. Every session after is that agent's alone, its search,
   reads, list and notes. A test shows one agent never finds, reads or
   notes another's, and a session naming an agent it doesn't serve is
   refused. Two owners' agents never share one.
+- The service takes 256 sessions at once, and keeps the last 64 places
+  from an agent with 64 of its own.
 - The service's socket and what it serves are in
   `~/.lnk/data/agents/memory/<owner>`, which every sandbox hides, so only
   the service and what runs outside any sandbox reach it, and it takes a
@@ -76,12 +78,18 @@ Where an agent's memory runs, and what it reads and writes.
 - Its embedding model is served for it outside its sandbox (`lnk model
   serve`, once for the service, stopped with it), and its sandbox is
   given the address in `$LNK_MEMORY_MODEL`, a port of this machine's
-  loopback chosen before it starts.
+  loopback that Link itself listens on before the engine starts and
+  until it has ended.
+- Link passes what comes at that address only to the server it
+  started, and only while that runs, so no other program can take the
+  address and read what memory embeds.
 - Every model of the service is started at once and never waited for:
   its engine starts at once with each model's address, and searches by
   words until the model answers there.
 - A model that's slow or fails keeps its address and is started again
-  every 30 s while the service runs; one no runtime here has isn't.
+  every 30 s while the service runs. One no runtime here has, at first or
+  later, isn't: its address says so, and Link Memory stops asking and
+  says how to install it.
   Link Memory follows no redirect from it, and reads at most 64 MiB of
   an answer.
 - To reach it on Linux, Link Memory's sandbox is given that port alone,
@@ -90,9 +98,16 @@ Where an agent's memory runs, and what it reads and writes.
   no internet, so memory searches by meaning on a cloud's machine too.
 - On macOS its sandbox has `[network] mode = "host"`
   (`[network.macos]`), the way a sandbox there keeps a model's address.
-  Nothing it indexes leaves this machine: the model runs here.
-- The model's server takes no key: while it runs, any program of this
-  machine can call it on its port.
+- What it indexes goes only to a model runtime of this machine, whose own
+  settings say whether it runs the model here. On Linux that runtime is
+  yours, root's, Ollama's own service, or at an address you added. A Mac
+  doesn't tell `lnk` whose program it is, so another account's program
+  on a model runtime's usual port could read what memory embeds.
+- The model's server and that address take no key: while they run, any
+  program of this machine can ask them for a text's vector, which says
+  nothing of what memory indexed. The address passes on at most 128
+  connections at once, each for an hour at most, and ends one that takes
+  none of its answer for a minute.
 - Link Memory indexes only Home's `memory/` and the agent's
   conversations: the rest of Home it never reads, and of the agent's
   own folder it reads only its conversations and skills.
@@ -108,7 +123,7 @@ Where an agent's memory runs, and what it reads and writes.
 - At most 32 MiB a file and the first 2 MiB of its text. A parser that
   fails, crashes or runs past its limits fails that file alone, found
   by its name.
-- The converter runs inside memory's own sandbox, [`lnk sandbox run`](../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide),
+- The converter runs inside memory's own sandbox, [`lnk sandbox run`](../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox),
   which grants its program to run, for one agent's memory and for
   memory's service, so a crafted PDF that takes over the parser
   reaches what memory reaches: the folders of the agents it serves,
@@ -141,8 +156,8 @@ Where an agent's memory runs, and what it reads and writes.
 - On a computer it reaches the storage bridge at a socket of its own, in
   a folder of its owner's memory service that its sandbox reads and
   every agent's sandbox hides; through it, it changes besides what the
-  agent's sandbox writes only its `memory` collection and, where its
-  notes are written, `memory/notes.md`.
+  agent's sandbox writes only its `memory` collection, never
+  `memory/notes.md`.
 - Its cache of each agent's index is plain SQLite on the machine's disk,
   mode 0600 under its own user, never in a sandbox; the copy of it, kept
   with the agent's memory or beside its files folder, is encrypted where
@@ -151,7 +166,9 @@ Where an agent's memory runs, and what it reads and writes.
   overwrites another's unseen.
 - A cached copy of an index is the owner's to change, and this process holds every bound
   agent's key, so a copy fetched is checked whole and for memory's own
-  schema alone before it's used, and made again otherwise; every index
+  schema alone before it's used, and made again otherwise, as one is
+  that names an ID past the largest Link Memory takes or unpacks to more
+  than `[tool.memory] kept_off`; every index
   is opened in SQLite's defensive mode, its schema untrusted.
 - The bridges a binding names must be the machine's own (the ones its
   service is told of, or the agent's own storage bridge socket): any
@@ -161,20 +178,18 @@ Where an agent's memory runs, and what it reads and writes.
 - Link Memory reads only its folder: it never follows a symbolic link or
   goes into a hidden folder, and `read` serves only what it indexed. It
   opens every name from its folder's handle without following a link, so
-  a link swapped in while it reads is refused too, and reads only
-  regular files, at most 1 MiB each, however they change meanwhile.
-  Tests show nothing outside is reached.
+  a link swapped in while it reads is refused too. Tests show nothing
+  outside is reached.
+- It reads only regular files, each at most `[tool.memory] file` (16 MB
+  by Link's), or 1 MiB for a skill's file, however they change
+  meanwhile.
+- A search's query is at most 4,096 characters, refused before its words are
+  read.
 - Its reading holds by path: a hard link in the folder is a regular file, read
   like any other, so a hard link a harness makes there to a file it can
   already read is indexed.
-- Its four calls that read never ask you first, nor does `remember`,
-  which writes only the notes file Link names, `memory/notes.md`, at
-  most `[tool.memory] notes` (4 KB), never through a link. What the
-  agent notes is in its prompt at every message after, as its standing
-  instructions are, so a note it was talked into stays until it, or you,
-  change it:
-- `lnk agent show --instructions` shows it, and the file is yours to edit.
-  Another engine's calls that write ask, as any tool's do.
+- Its four calls only read and never ask you first. Another engine's
+  calls that write ask, as any tool's do.
 - The agent reaches it only through its proxy, which logs each call, which [`lnk sandbox log show`](../../../../../../security/sandbox/docs/tooling/sandbox/security/log/README.md#see-every-call-on-the-wire) shows. Each agent has its own, over its own files; one
   agent's proxy names no other's.
 - Its index holds a copy of what it indexed, and each chunk's vector,
@@ -183,6 +198,30 @@ Where an agent's memory runs, and what it reads and writes.
   folder, the latest 10,000, for `list {since}`; your agent can list
   them, as it could the documents before. [`lnk agent memory stop`](../../../../../tools/memory-tool/docs/agents/tools/memory/README.md#stop-the-engine) leaves
   it; delete it by hand.
+
+## Notepad
+
+Where Link Notepad runs, what it writes, and how a note steers later
+answers.
+
+- Link Notepad runs outside the agent's sandbox, as the agent's own tool
+  (`notepad-<agent id>`), in a sandbox of its own that runs only its
+  program, reads only it, writes only the notes' folder, `agent/memory/`,
+  and has no network. Its one call, `remember`, asks you first only once
+  others have talked to the agent, on a harness with a shell of its own.
+- `remember` writes only the notes file Link names, `memory/notes.md`,
+  at most `[tool.notepad] notes` (4 KB), whole in one step and never
+  through a link. It's served only where the agent may write its own
+  `instructions/`.
+- What the agent notes is in its prompt at every message after, as its
+  standing instructions are, so a note it was talked into stays until it,
+  or you, change it. [`lnk agent notepad show`](../../../../../tools/notepad-tool/docs/agents/tools/notepad/README.md#check-the-notes) and `lnk agent show
+  --instructions` show the notes, and the file is yours to edit.
+- Once others may message the agent, `remember` saves only in your own
+  conversation, for a message of yours. A command in a harness's own
+  shell isn't told apart from the agent's calls, so there [each note asks
+  you](../../chat/security.md#messages-from-others) from then on.
+- Only your own conversations and the chats you share see the notes.
 
 ## Web
 
@@ -232,9 +271,10 @@ Where Link Web runs, and what it reaches.
   from the tool's environment (`--env`), which no harness sees. An
   error from the API never carries the key.
 - A redirect from the search API is never followed, so the key never
-  reaches another host or plain `http://`. A release build sends it
-  only to the provider, since only a debug build reads
-  `LNK_WEB_SEARCH_URL`, the tests' address.
+  reaches another host. It goes to the provider, or to a
+  [search service of your own](../../../../../tools/web-tool/docs/agents/tools/web/more/developing.md#search-a-service-of-your-own),
+  which only the tool's environment names: no specification, call or
+  agent can.
 - A page is the web's, not yours. What it says reaches the model as a
   tool's answer, so a page can try to steer the agent, and a fetch can
   send what the agent puts in a URL to any site it may fetch.
@@ -257,7 +297,7 @@ do to the agent.
   outside the agent's sandbox, as a tool defined for that agent alone, `browser-<agent id>`, which [`lnk agent tool add browser`](../../../../../tools/browser-tool/docs/agents/tools/browser/README.md) adds.
   Every session of the agent shares it (`--shared`), its twelve calls
   allowed, so they ask nothing.
-- It starts Chromium in a sandbox of its own, [`lnk sandbox run`](../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide), which
+- It starts Chromium in a sandbox of its own, [`lnk sandbox run`](../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox), which
   reads the folder of Chromium's own program, links resolved, where it
   isn't one of the system's, writes only the profile, and reaches the
   agent's internet hosts (`--internet.hosts`, from its `[internet]
@@ -272,7 +312,7 @@ do to the agent.
   `--localhost.ports` for `localhost:<port>`).
 - A page that makes the proxy pause the browser's way out keeps it
   paused: the browser says so, and starts no other browser in its place
-  until [`lnk sandbox start`](../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#stop-a-sandbox).
+  until [`lnk sandbox start`](../../../../../../security/sandbox/docs/tooling/sandbox/README.md#stop-a-sandbox).
 - On Linux Chromium always runs with `--no-sandbox`, since its own
   sandbox needs a user namespace that Link's sandbox refuses inside; on
   a Mac it does so only as root. One page that takes over a renderer
@@ -282,7 +322,8 @@ do to the agent.
 - Its profile, `~/.lnk/data/agents/<name>/browser`, keeps the agent's
   cookies and sign-ins, outside every harness's reach, in the profile
   rather than a system keychain (`--use-mock-keychain`,
-  `--password-store=basic`).
+  `--password-store=basic`). Session cookies are kept in the browser
+  tool's memory alone while an unused browser is closed.
 - A sign-in is typed through `type`, so the model, its provider, and its
   logs see the password. Direct registration refuses the known personal
   profiles of the supported browsers, and refuses to start with no
@@ -316,17 +357,17 @@ Where `run` and `file` serve, and the sandbox each call runs in.
 
 - Link Harness's `run` and `file` serve outside its sandbox, as its
   tools (`run-<agent id>`, `file-<agent id>`), and run their calls in
-  sandboxes made from the agent's sandbox file by [`lnk sandbox run`](../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide):
+  sandboxes made from the agent's sandbox file by [`lnk sandbox run`](../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox):
   `run` one a call, ended with everything the call started; `file`,
   which runs only Link file, one a session. The servers only start
   those sandboxes, and read or run nothing of the agent's.
-- Each call reads Home and the agent's instructions, skills and
-  conversations in its own folder, and writes only the folders its
-  `[files] write` names, so neither rewrites `chats/`, and by
-  default neither changes its instructions or skills, which are
-  yours. Every
-  other agent's folder stays hidden, `--files.read '~'` or not, and Link's
-  settings stay closed, as in every sandbox.
+- Each call reads Home and the agent's instructions and skills in its
+  own folder, and of its conversations only the folder of the one the
+  call is from. Every other agent's folder stays hidden, `--files.read
+  '~'` or not, and Link's settings stay closed, as in every sandbox.
+- Each call writes only the folders its `[files] write` names, so neither
+  rewrites `chats/`, and by default neither changes its instructions or
+  skills, which are yours.
 - Of `chats/`, `file` gives a call only its own conversation's folder,
   and a stranger's call none. Its server checks the conversation and
   standing the harness names (`_meta`). Its sandbox still reads every
@@ -378,6 +419,10 @@ Where `run` and `file` serve, and the sandbox each call runs in.
   sweep kills what's left only when it's surely the command's, on the
   same boot, its group's leader the one recorded or gone. Stopping,
   restarting, moving or deleting the agent ends every one.
+- A background command ends too when its agent's run in a terminal ends,
+  when its harness is deleted, and when a grant or a tool is taken from
+  an agent in the background or already stopped. An agent running in a
+  terminal keeps its own until you stop it, and the command says so.
 - Its output, `background/<id>.out` in the files folder, is written
   outside the sandbox through descriptors, never following a link, and
   kept to `[tool.run] background_output`. The agent's sandboxes read it,
@@ -418,7 +463,8 @@ runs in.
   own (`lnk sandbox run`), made from the agent's sandbox file as `run`'s
   is but with no network.
 - Each language server's sandbox reads Home and the agent's own folder's
-  instructions, skills and conversations, your home only with `[files]
+  instructions and skills, never its conversations, which are hidden
+  since a server outlives its call. It reads your home only with `[files]
   read = ["~"]`, writes only the folders `[files] write` names, and
   starts only the programs of its `[commands]`, the server among them.
 - A server runs the project's code (build scripts, macros), so `code`
@@ -481,7 +527,8 @@ display's own.
   replace another of your displays' sockets there.
 - The display takes no client without its cookie, so no other user's
   program reaches it. The cookie is new each time the display's server
-  starts, and the tool sends it only to a server your user or root runs.
+  starts, and the tool sends it only to the server it started, or to one
+  your own user runs, never to root's unless you are root.
 - The tool runs `Xvfb` only from the system's folders, owned and
   written only by root, never from the `PATH`.
 

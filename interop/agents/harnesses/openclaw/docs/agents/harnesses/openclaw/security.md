@@ -46,7 +46,8 @@ What it may do while it runs, and where its secrets are.
 
 OpenClaw asks, and runs them only once you allow it, for its install
 folder and the shell, git, Node, and Python toolchains, which name the
-native programs it invokes. Its installed Node and program payload are
+native programs it invokes. On Linux it also asks for `prlimit`, which it
+starts every command through so that none leaves a core dump. Its installed Node and program payload are
 read-only at runtime, and a program none of those names stays refused.
 
 ### Its file helper on its own fallbacks
@@ -61,6 +62,39 @@ that call's mode, and it then fails rather than falling back.
 The sandbox stays what keeps OpenClaw to its home; the file helper's
 own guard against paths that leave a folder is its fallbacks', which it
 calls best-effort.
+
+### OpenAI on a Mac Runs in the Sandbox
+
+OpenClaw runs an OpenAI model through its own embedded runtime, which
+never runs `ps`. Codex's runtime comes with OpenClaw's Codex plugin
+(`openclaw/codex`), and Codex's runtime runs the Mac's `ps`. That `ps`
+is setuid, and macOS never runs a setuid program in a sandbox. Link's
+stand-in for `ps` answers the one question Codex's runtime asks, so
+OpenAI on a Mac runs in the sandbox with the plugin or without it.
+
+### Its Boot Question on a Mac
+
+OpenClaw asks macOS for its boot session ID by running
+`/usr/sbin/sysctl -n kern.bootsessionuuid`, which the sandbox withholds
+because it tells which boot this is. On a Mac the adapter's Node preload,
+loaded into OpenClaw's processes through `NODE_OPTIONS`, answers only
+that call, with a value the adapter derives from `kern.boottime`, which
+the sandbox already lets every program read, and passes every other call
+to Node unchanged. The sandbox stays as it is for every harness, and
+[Its Boot Identity on a Mac](decisions.md#its-boot-identity-on-a-mac)
+says why the adapter answers it this way.
+
+### Its Temporary Folder on a Mac
+
+OpenClaw's spawn broker needs a socket path shorter than its home's
+temporary folder allows. On a Mac the adapter gives OpenClaw
+`/tmp/openclaw-<uid>-<digest>` instead, which only its user can read and
+the sandbox already allows, and removes it when the gateway stops or
+OpenClaw is uninstalled. Your other agents that run OpenClaw can read
+and write it too, as macOS's sandbox gives them
+[every `/tmp` name of its harness's](../../../../../../../../modules/agents/agent/docs/agents/more/security.md).
+[Its Spawn Broker's Socket on a Mac](decisions.md#its-spawn-brokers-socket-on-a-mac)
+says why.
 
 ### Its state at a switch
 
@@ -96,7 +130,8 @@ Behind its proxy, a hosted model's key is Link's to add. At each start,
 an API key or token OpenClaw saved for that model's provider is logged
 out of its agents' stores, and once its doctor has taken an older
 install's `auth-profiles.json` in, that file and the backups beside it
-go. A sign-in (OAuth) stays: it can't be given another way.
+go. A sign-in (OAuth) stays: it can't be given another way, and under
+the data rule `zero_retention` a start [warns of its provider](../../../../../../../../modules/agents/model/docs/agents/models/recommendations/README.md#requests-the-rule-does-not-reach).
 
 #### A migrated copy keeps no key Link took
 
@@ -119,13 +154,34 @@ store, one JSON value holding its profiles by name, and
   takes each key Link moved into its secrets out of every store in the
   copy's SQLite databases, backups among them: a profile holding one
   goes. A profile holding another key, or a sign-in, stays.
+- **The secret store and settings too.** `secrets` also reads the
+  secret store's entries, the channel tokens and model providers' keys
+  in `openclaw.json` and the secrets file or token file they refer to,
+  its `env` keys, headers and any other field named as a secret. A setting left referring to an emptied entry is
+  taken out, but a channel's.
 - **Migrate takes it out of every other file.** Its service's
   `gateway.systemd.env` and its logs lose the key too, as
-  [No File of the Copy Keeps a Key Local Link Took](../../../../../../../../modules/agents/agent/docs/agents/migrate/README.md#no-file-of-the-copy-keeps-a-key-local-link-took)
+  [No File of the Copy Keeps a Key Local Link Took](../../../../../../../../modules/agents/agent/docs/agents/migrate/how-it-works.md#no-file-of-the-copy-keeps-a-key-local-link-took)
   says.
 - **No freed page keeps it.** Each database is then rebuilt with its log
   folded in, so a backup OpenClaw's own startup makes copies only what's
   left.
+
+### No Telemetry
+
+On its own OpenClaw checks for updates every day at
+`telemetry.openclaw.ai`, sending its version, operating system, Node, and
+architecture, then counts the install and reports the outcome of each
+update there, and with your consent adds anonymous feature statistics.
+Link turns all of it off: its settings file sets `update.checkOnStart: false`
+and `telemetry.enabled: false`, and its environment sets
+`OPENCLAW_NO_AUTO_UPDATE=1` and `DO_NOT_TRACK=1`. In Link's sandbox its
+proxy refuses that host anyway, since the adapter doesn't grant it.
+
+#### What OpenClaw Says of You
+
+OpenClaw's prompt names your machine, folder, operating system, and the
+owner's numbers in chat apps.
 
 ### It doesn't announce itself
 
@@ -146,8 +202,7 @@ doesn't start.
 It asks for no credential, and is on the machine's loopback while the
 browser runs. On a Mac the sandbox gives OpenClaw no browser to run (it
 looks for Chrome in `/Applications`, which the sandbox closes), so it
-opens only without the sandbox: with OpenAI on a Mac, or when you turn
-the sandbox off.
+opens only when you turn the sandbox off.
 
 ### Its browser is off unless you allow it
 
@@ -172,10 +227,15 @@ Link's bridge carries Telegram, Slack, Discord and Signal over the Agent Client 
 its endpoint, the port after its gateway's, with Link's key for the
 start, its gateway token too.
 
-### With OpenAI on a Mac it asks for no sandbox at all
+## Set Aside Without a Sandbox
 
-Codex's runtime runs `ps`, which no sandbox on macOS runs. Allowed, it
-reads your whole home folder, and every start warns.
+OpenClaw has no sandbox that replaces Link's here. So the first start without
+Link's [sets aside](../../../../../../../../modules/agents/agent/docs/agents/more/security.md#set-aside-at-the-switch) all of
+`~/.openclaw` but its chats, the agent's own database, its skills, and its
+workspace's instructions, memory, and skills. `openclaw.json` goes whole,
+and Link writes its own settings again. So does the database OpenClaw's
+agents share, with its approvals, its scheduled jobs, and its plugins. In
+the agent's files, `.env` goes, which OpenClaw reads as it starts there.
 
 ## Its ports
 
@@ -184,18 +244,23 @@ its endpoint on the port after it, and the ports OpenClaw derives from
 the gateway's: +2 to +4 (browser control on
 +2, when it has a port of its own), the managed browsers' debugging
 ports (+11 to +110). These, and a local model's, are the localhost
-ports the sandbox lets it connect to.
+ports the sandbox lets it connect to. Link serves its endpoint on the
+machine's loopback. On a Mac Link serves the gateway's port too, behind
+its token, because the sandbox there lets a program listen only on the
+ports it serves. No browser port is served.
 
 ## Outside its home
 
 Unsandboxed, OpenClaw writes `~/.openclaw`, `~/openclaw`,
 `~/.local/bin/openclaw`, its own service (the LaunchAgent
 `ai.openclaw.gateway`, or the systemd unit `openclaw-gateway.service`),
-`/tmp/openclaw` and `/tmp/openclaw-state-locks-<uid>`.
+`/tmp/openclaw`, `/tmp/openclaw-state-locks-<uid>` and, on a Mac while
+it runs, `/tmp/openclaw-<uid>-<digest>`.
 
 ### Finding and removing them
 
 [`lnk agent harness show --harness openclaw`](../../../../../../../../modules/agents/agent/docs/agents/harnesses/use/harness/README.md#inspect-the-installation) looks for these; `lnk agent
-harness delete --harness openclaw` deletes them with its home. Its own service
+harness delete --harness openclaw` asks about them by themselves, and leaves
+them with `--yes`. Its own service
 would run outside the sandbox, so [`lnk agent start`](../../../../../../../../modules/agents/agent/docs/agents/README.md#start-your-agent) stops it and keeps
 its file in `~/.lnk/safe/agents/stopped-services`: Link runs OpenClaw.

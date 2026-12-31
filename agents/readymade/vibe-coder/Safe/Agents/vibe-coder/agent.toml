@@ -3,13 +3,10 @@
 # is set here, each with its reason.
 schema = 1
 
+# Recommend medium intelligence; the owner chooses the model service.
 [behavior.model]
-default = "anthropic/claude-sonnet-5-5"   # a model that holds a whole change in mind; Link's default is a small one
+level = "medium"
 thinking = "medium"   # planning a change and reading a diff reward some reasoning
-
-[behavior.turns]
-rounds = 40   # a change is many rounds of read, edit and run; Link's 8 stops mid-task
-calls = 80    # and a round may read or edit several files at once
 
 [behavior.instructions]
 owner = "none"   # vibe-coder needs nothing of you beyond the task and the repository

@@ -15,8 +15,7 @@ Web Researcher couldn't confirm is said rather than filled in.
 ## What Web Researcher Comes With
 
 Web Researcher runs on Link Harness, stays awake, and reads no repository's
-instructions. Its model is Link's default, `claude-haiku-5-5` on
-Anthropic, the current Haiku.
+instructions. It recommends a low intelligence model. You choose the model service at its first start.
 
 - **Tools:** file for your documents and its reports, scheduler, and web, which fetches pages and searches with a Brave Search or Tavily key.
 - **Skills:** `plan-investigation`, which plans the question and when the report is done, and `check-claims`, which checks each claim against its source.

@@ -140,12 +140,14 @@ fn paths_and_haves_are_checked() {
 /// A path deeper than [`DEEPEST`] folders below its phase's folder is
 /// refused, as the sender never adds one.
 #[test]
-fn a_stream_is_32_folders_deep_at_most() {
+fn a_stream_goes_only_so_many_folders_deep() {
     let at = |depth: usize| {
         let mut path = vec!["files"];
         path.extend(std::iter::repeat_n("d", depth));
         path.join("/")
     };
+    // A project with its dependencies installed runs well past 32.
+    check_path(&at(64), &["files"]).unwrap();
     check_path(&at(DEEPEST), &["files"]).unwrap();
     let refused = check_path(&at(DEEPEST + 1), &["files"]).unwrap_err();
     assert!(
@@ -204,6 +206,50 @@ fn a_streams_extension_entries_are_bounded() {
     );
 }
 
+/// A stream whose headers could be read two ways is refused before what
+/// follows is read whole: a PAX size said twice, one no reader agrees on,
+/// and an entry of a kind no move sends.
+#[test]
+fn a_stream_read_two_ways_is_refused() {
+    let dir = TempDir::new("moving-twice");
+    let taken = |end: &dyn Fn(&mut tar::Builder<Vec<u8>>)| {
+        let mut tar = tar::Builder::new(Vec::new());
+        append_manifest(&mut tar, &manifest(Phase::Copy, &[])).unwrap();
+        end(&mut tar);
+        let to = dir.join("to");
+        let err = unpack(tar.into_inner().unwrap().as_slice(), |_, _| Ok(to.clone()));
+        format!("{:#}", err.unwrap_err())
+    };
+    // An entry of `kind` and `data`, its path long.
+    let append = |tar: &mut tar::Builder<Vec<u8>>, kind: u8, data: &[u8]| {
+        let mut header = tar::Header::new_gnu();
+        header.set_path("files/note").unwrap();
+        header.set_entry_type(tar::EntryType::new(kind));
+        header.set_size(data.len() as u64);
+        header.set_mode(0o644);
+        header.set_cksum();
+        tar.append(&header, data).unwrap();
+    };
+    let long = vec![b'n'; 1 << 20];
+    let twice = taken(&|tar| {
+        let size = (2u64 << 20).to_string();
+        tar.append_pax_extensions([("size", b"0".as_slice()), ("size", size.as_bytes())])
+            .unwrap();
+        append(tar, b'0', b"");
+        append(tar, b'L', &long);
+    });
+    assert!(twice.contains("size twice"), "{twice}");
+    let unread = taken(&|tar| {
+        append(tar, b'x', b"11 size=42");
+        append(tar, b'0', b"");
+    });
+    assert!(unread.contains("a header record"), "{unread}");
+    for kind in *b"SgV" {
+        let other = taken(&|tar| append(tar, kind, b"0123"));
+        assert!(other.contains("kind"), "{other}");
+    }
+}
+
 /// Tar's size fields, octal and base-256, and a PAX size record.
 #[test]
 fn header_sizes_are_read_both_ways() {
@@ -212,8 +258,71 @@ fn header_sizes_are_read_both_ways() {
     binary[0] = 0x80;
     binary[11] = 0x10;
     assert_eq!(header_size(&binary), Some(16));
-    assert_eq!(pax_size(b"11 size=42\n"), Some(42));
-    assert_eq!(pax_size(b"9 a=bcd\n"), None);
+    assert_eq!(pax_size(b"11 size=42\n").unwrap(), Some(42));
+    assert_eq!(pax_size(b"8 a=bcd\n").unwrap(), None);
+    assert!(pax_size(b"9 a=bcd\n").is_err());
+}
+
+/// What a stream is written to, which swaps the folder at `at` for a link
+/// to `outside` once `after` has been written.
+struct SwapsAt {
+    written: Vec<u8>,
+    after: &'static [u8],
+    swap: Option<(PathBuf, PathBuf)>,
+}
+
+impl Write for SwapsAt {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        self.written.extend(bytes);
+        if self
+            .written
+            .windows(self.after.len())
+            .any(|w| w == self.after)
+            && let Some((at, outside)) = self.swap.take()
+        {
+            std::fs::rename(&at, at.with_extension("was"))?;
+            std::os::unix::fs::symlink(outside, at)?;
+        }
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// A folder swapped for a link as the stream reaches it, and one above it:
+/// nothing outside is named in the stream, nor where a link there leads.
+#[test]
+fn a_folder_swapped_for_a_link_is_never_streamed() {
+    for (at, after) in [
+        ("work", b"files/work".as_slice()),
+        ("work/in", b"files/work/in"),
+    ] {
+        let dir = TempDir::new("moving-swapped");
+        let (root, outside) = (dir.join("root"), dir.join("outside"));
+        std::fs::create_dir_all(root.join("work/in/deep")).unwrap();
+        std::fs::create_dir_all(outside.join("in/PRIVATE")).unwrap();
+        std::fs::create_dir_all(outside.join("PRIVATE")).unwrap();
+        std::os::unix::fs::symlink("/PRIVATE/place", outside.join("a")).unwrap();
+        let mut tar = tar::Builder::new(SwapsAt {
+            written: Vec::new(),
+            after,
+            swap: Some((root.join(at), outside.clone())),
+        });
+        // Refused, or streamed as it was: either is right.
+        let done = append_folder(
+            &mut tar,
+            &root,
+            "files",
+            &Have::new(),
+            None,
+            &dir.join("spool"),
+        );
+        let sent = String::from_utf8_lossy(&tar.get_ref().written).into_owned();
+        assert!(tar.get_ref().swap.is_none(), "never swapped");
+        assert!(!sent.contains("PRIVATE"), "{at}: {done:?}");
+    }
 }
 
 #[test]
@@ -228,4 +337,25 @@ fn a_link_on_the_way_is_never_opened_through() {
     assert!(open_under(&dir.join("root"), Path::new("s")).is_err());
     assert!(have_of(&dir.join("root"), "files").unwrap().is_empty());
     remove_under(&dir.join("root"), "files/x").unwrap();
+}
+
+/// A receiver that opens the tar itself, reading through [`bounded`], is
+/// held to the same: a big extension is refused before the archive holds
+/// it whole.
+#[test]
+fn a_bounded_stream_is_refused_whoever_unpacks_it() {
+    let read = |padding: usize| {
+        let mut tar = tar::Builder::new(Vec::new());
+        tar.append_pax_extensions([("LNK.padding", "x".repeat(padding).as_bytes())])
+            .unwrap();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(2);
+        tar.append_data(&mut header, "note", &b"hi"[..]).unwrap();
+        let stream = tar.into_inner().unwrap();
+        let mut archive = tar::Archive::new(bounded(stream.as_slice()));
+        archive.entries().unwrap().next().unwrap().map(|_| ())
+    };
+    read(100).unwrap();
+    let refused = read(MAX_EXTENSION as usize).unwrap_err().to_string();
+    assert!(refused.contains("extension entry"), "{refused}");
 }

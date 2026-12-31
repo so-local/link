@@ -86,7 +86,7 @@ mod tests {
 description = "Start a conversation"
 role = "secondary"
 surfaces = []
-route = { bridge = "harness", callers = ["owner"], path = "chat create", command = true, names = ["/clear", "/new"] }
+route = { bridge = "harness", callers = ["owner"], path = "chat reset", command = true, names = ["/clear", "/new"] }
 
 [actions."agent.agent.list"]
 description = "CLI only"
@@ -99,7 +99,7 @@ role = "secondary"
     #[test]
     fn plumbing_actions_and_aliases_stay_out_of_command_inventories() {
         let mut actions = fixture();
-        actions.get_mut("chat create").unwrap().role = link_component::actions::Role::Plumbing;
+        actions.get_mut("chat reset").unwrap().role = link_component::actions::Role::Plumbing;
         let mut commands = Items::new();
         let mut aliases = Items::new();
         collect(
@@ -123,15 +123,15 @@ role = "secondary"
         validate(&commands, &aliases).unwrap();
         assert_eq!(
             commands.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["/chat:create"]
+            ["/chat:reset"]
         );
         assert_eq!(aliases.len(), 2);
         let page = Path::new("/repo/docs/aliases.md");
         let primary = render("namespace-commands", page, &commands);
         let first = render("command-aliases", page, &aliases);
-        assert!(first.contains("[`/clear` → `/chat:create`](../actions.toml)"));
+        assert!(first.contains("[`/clear` → `/chat:reset`](../actions.toml)"));
         assert!(!first.contains("/old") && !first.contains("/ls"));
-        let action = actions.remove("chat create").unwrap();
+        let action = actions.remove("chat reset").unwrap();
         actions.insert("chat resume".into(), action);
         commands.clear();
         aliases.clear();
@@ -156,7 +156,7 @@ role = "secondary"
         let mut commands = Items::new();
         let mut aliases = Items::new();
         actions
-            .get_mut("chat create")
+            .get_mut("chat reset")
             .unwrap()
             .aliases
             .push("/clear".into());
@@ -164,13 +164,13 @@ role = "secondary"
         // A duplicate canonical name across registries is also ambiguous.
         assert!(collect(&mut commands, &mut Items::new(), &fixture(), source).is_err());
         aliases.clear();
-        entry(&mut aliases, "/chat:create → /chat:create".into(), source);
+        entry(&mut aliases, "/chat:reset → /chat:reset".into(), source);
         assert!(validate(&commands, &aliases).is_err());
         aliases.clear();
         entry(&mut aliases, "/clear → /missing".into(), source);
         assert!(validate(&commands, &aliases).is_err());
         aliases.clear();
-        entry(&mut aliases, "/help → /chat:create".into(), source);
+        entry(&mut aliases, "/help → /chat:reset".into(), source);
         assert!(validate(&commands, &aliases).is_err());
     }
 }

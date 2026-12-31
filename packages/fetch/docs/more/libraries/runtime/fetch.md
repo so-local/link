@@ -17,7 +17,9 @@ following defaults apply unless the caller explicitly selects an exception.
 Link's user agent, `lnk/<version>` (`USER_AGENT`), and timeouts:
 `TIMEOUT`, 30 seconds for a whole call, connecting to the last byte of
 its answer, unless the caller says another, and `CONNECT_TIMEOUT`, 10
-seconds to connect.
+seconds to connect. A connection with nothing on it is let go after 8
+seconds (`IDLE`), before the server at its other end closes it under the
+next call.
 
 ### No redirects
 
@@ -85,6 +87,14 @@ found (`Loopback`).
 For a local service with a Unix socket, `Builder::unix_socket` selects that
 transport while retaining the URL, typed protocol and request limits. It
 uses no network proxy and keeps the same URL policy.
+
+### One Name at Many Addresses
+
+Many machines can share one certificate, each at an address of its own.
+`Builder::reaching(name, at)` sends calls to `name` to the address `at`,
+looks the name up nowhere, and still checks the certificate against
+`name`. It uses no network proxy, since a proxy would look the name up
+itself and connect elsewhere.
 
 ## `blocking`
 

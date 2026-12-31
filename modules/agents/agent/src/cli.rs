@@ -5,6 +5,8 @@
 
 use std::path::PathBuf;
 
+use crate::adapter::set_aside::Answer;
+
 include!(concat!(env!("OUT_DIR"), "/declared.rs"));
 
 /// Reads this process's command line: its command and the field flags of
@@ -38,6 +40,8 @@ pub struct Starting {
     /// The machine it runs on, as the computer that made it there says
     /// it (`lnk agent create --on`): its summary's; none, this computer.
     pub machine: Option<String>,
+    /// Yes to what it would ask (`--yes`).
+    pub yes: bool,
 }
 
 /// What `--sandbox` alone means: its own sandbox again, no file.
@@ -64,21 +68,26 @@ impl Starting {
             let_sleep,
             fields: fields.clone(),
             machine: None,
+            yes: false,
         }
     }
 
     pub fn start(a: &AgentStartArgs, fields: &link_spec::FieldFlags) -> Self {
-        Self::of(
-            &a.spec,
-            &a.sandbox,
-            [a.no_sandbox, a.foreground, a.let_sleep],
-            fields,
-        )
+        Self {
+            yes: a.yes,
+            ..Self::of(
+                &a.spec,
+                &a.sandbox,
+                [a.no_sandbox, a.foreground, a.let_sleep],
+                fields,
+            )
+        }
     }
 
     pub fn create(a: &AgentCreateArgs, fields: &link_spec::FieldFlags) -> Self {
         Self {
             machine: a.machine.clone(),
+            yes: a.yes,
             ..Self::of(
                 &a.spec,
                 &a.sandbox,
@@ -118,6 +127,25 @@ impl Starting {
     }
 }
 
+/// What `--found` said of a files folder its person chose, for a command
+/// that takes it: none inside, when it wasn't given.
+pub fn found(command: &Command) -> Option<Option<Answer>> {
+    macro_rules! answer {
+        ($given:expr, $kind:ident) => {
+            Some($given.as_ref().map(|found| match found {
+                $kind::SetAside => Answer::SetAside,
+                $kind::Keep => Answer::Keep,
+            }))
+        };
+    }
+    match command {
+        Command::AgentStart(a) => answer!(a.found, AgentStartArgsFound),
+        Command::HarnessSet(a) => answer!(a.found, HarnessSetArgsFound),
+        Command::AgentMigrate(a) => answer!(a.found, AgentMigrateArgsFound),
+        _ => None,
+    }
+}
+
 /// Where work goes: a command's `--on`, `--cloud`, `--zone`, `--here` and
 /// its place.
 pub fn slots(
@@ -142,25 +170,48 @@ pub fn slots(
 #[derive(Clone, Debug, Default)]
 pub struct Chat {
     pub live: bool,
+    /// The chat it's in, by its ID or its title: none, a new one.
     pub chat: Option<String>,
+    /// The new chat's title, when it names none.
+    pub title: Option<String>,
     pub message: Option<String>,
     pub action: Option<String>,
     pub json: bool,
     pub stream_json: bool,
-    /// Whether `chat` must name a conversation the agent already has: a
-    /// live chat continuing one, or a chat command asking about one. A
-    /// message sent in a new name starts that conversation.
-    pub existing: bool,
+    /// Whether it's a message the owner sent, rather than another command
+    /// a harness answers (`chat show --status`), which `chat send` isn't
+    /// the way to ask again.
+    pub sent: bool,
+    /// A default resolved by the owning route, never an owner selector or
+    /// a command-line argument. Following a team keeps this identity.
+    resolved: Option<String>,
 }
 
 impl Chat {
-    /// The conversation this message is in: the named one, a new one for a
-    /// live chat, else the agent's main conversation.
-    pub fn thread(&self) -> anyhow::Result<String> {
-        match self.chat.as_deref() {
-            Some(name) => crate::chat::thread(name),
-            None if self.live => crate::chat::thread(&link_files::random_token()?),
-            None => crate::chat::thread(crate::chat::MAIN),
+    /// Selects an internally resolved chat without treating its ID as a
+    /// title to look up. An explicit owner selector always keeps its lookup.
+    pub fn with_resolved_chat(mut self, chat: String) -> anyhow::Result<Self> {
+        anyhow::ensure!(self.chat.is_none(), "an explicit chat keeps its lookup");
+        link_connection_contract::check_chat(&chat)?;
+        self.resolved = Some(chat);
+        Ok(self)
+    }
+
+    /// The owning route's default, when it has resolved one.
+    pub fn resolved_chat(&self) -> Option<&str> {
+        self.resolved.as_deref()
+    }
+
+    /// The chat it names by its ID, or a new chat's ID when it names none:
+    /// for a conversation kept where no title is looked up (a hosted
+    /// team's).
+    pub fn named_or_new(&self) -> anyhow::Result<String> {
+        match self.resolved_chat().or(self.chat.as_deref()) {
+            Some(chat) => {
+                link_connection_contract::check_chat(chat)?;
+                Ok(chat.to_string())
+            }
+            None => link_connection_contract::new_chat(),
         }
     }
 
@@ -180,6 +231,9 @@ impl Chat {
         ];
         if let Some(chat) = &self.chat {
             args.extend(["--chat".into(), chat.clone()]);
+        }
+        if let Some(title) = &self.title {
+            args.extend(["--title".into(), title.clone()]);
         }
         if self.json {
             args.push("--json".into());
@@ -211,7 +265,7 @@ impl Chat {
             action: args.action.clone(),
             json: args.json,
             stream_json: args.stream_json,
-            existing: false,
+            ..Self::default()
         }
     }
 
@@ -238,34 +292,39 @@ impl Chat {
         Some(match command {
             // A send as the agent, or to a team, is no message to the agent.
             Command::ChatSend(a) if a.to.is_some() || a.team.is_some() => return None,
-            Command::ChatSend(a) if let Some(path) = a.way() => {
-                C::request(&a.chat, a.json, path, a.message.clone())
-            }
+            Command::ChatSend(a) if let Some(path) = a.way() => C {
+                sent: true,
+                ..C::request(&a.chat, a.json, path, a.message.clone())
+            },
             Command::ChatSend(a) => C {
                 live: false,
+                sent: true,
                 chat: a.chat.clone(),
                 message: a.message.clone(),
                 action: a.action.clone(),
                 json: a.json,
                 stream_json: a.stream_json,
-                existing: false,
+                ..C::default()
             },
             Command::ChatStart(a) => C {
                 live: true,
+                sent: true,
                 chat: a.chat.clone(),
+                title: a.title.clone(),
                 message: a.message.clone(),
                 json: a.json,
-                existing: a.chat.is_some(),
                 ..C::default()
             },
-            Command::ChatCompact(a) => C::request(&a.chat, a.json, "chat compact", None),
+            Command::ChatCompact(a) => {
+                C::request(&Some(a.chat.clone()), a.json, "chat compact", None)
+            }
             // With a format, every conversation is rewritten here instead.
             Command::ChatExport(a) if a.format.is_some() => return None,
             Command::ChatExport(a) => C::request(&a.chat, a.json, "chat export", None),
-            Command::ChatStop(a) => C::request(&a.chat, a.json, "chat stop", None),
-            Command::ChatGet(a) => C::request(&a.chat, a.json, a.field.path(), None),
+            Command::ChatStop(a) => C::request(&Some(a.chat.clone()), a.json, "chat stop", None),
+            Command::ChatGet(a) => C::request(&Some(a.chat.clone()), a.json, a.field.path(), None),
             Command::ChatSet(a) => C::request(
-                &a.chat,
+                &Some(a.chat.clone()),
                 a.json,
                 a.field.path(),
                 match a.clear {
@@ -273,10 +332,9 @@ impl Chat {
                     false => a.value.clone(),
                 },
             ),
-            Command::ChatShow(a) if a.status => C {
-                existing: true,
-                ..C::request(&a.chat, a.json, "chat status", None)
-            },
+            Command::ChatShow(a) if a.status => {
+                C::request(&Some(a.chat.clone()), a.json, "chat status", None)
+            }
             Command::ModelSet(a) if a.chat.is_some() => C::request(
                 &a.chat,
                 a.json,
@@ -302,14 +360,17 @@ pub fn send_to(args: &ChatSendArgs) -> anyhow::Result<String> {
 }
 
 /// The conversation `lnk agent chat send --to` sends in: to the owner,
-/// the `link` thread `--chat` names, as every other `--chat` takes it,
-/// else `link:main`.
+/// the chat `--chat` names by its ID, or, sent to a connection, a new
+/// chat for the owner's reply.
 pub fn send_thread(args: &ChatSendArgs) -> anyhow::Result<String> {
     let owner = args.to.as_deref() == Some("owner");
     match (&args.chat, &args.connection) {
-        (Some(chat), None) if owner => crate::chat::thread(chat),
+        (Some(chat), None) if owner => {
+            link_connection_contract::check_chat(chat)?;
+            Ok(chat.clone())
+        }
         (Some(chat), None) => Ok(chat.clone()),
-        (None, Some(_)) if owner => crate::chat::thread(crate::chat::MAIN),
+        (None, Some(_)) if owner => link_connection_contract::new_chat(),
         (None, Some(_)) => {
             anyhow::bail!("--connection chooses where to message the owner: give --to owner")
         }

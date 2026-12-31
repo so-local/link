@@ -46,7 +46,7 @@ and what it needs, never its companions.
 ### What Does Starting an Agent Install?
 
 [`lnk agent start`](../../../../../../modules/agents/agent/docs/agents/README.md#start-your-agent) installs
-the harness and the tools the agent's specification turns on. [`lnk agent connect slack`](../../../../../../modules/agents/agent/docs/agents/connections/connect/README.md#choose-an-app) installs
+the harness and the tools the agent's specification turns on. [`lnk agent connect slack`](../../../../../../modules/agents/connections/docs/agents/connections/README.md#connect-an-app) installs
 Slack, and [`lnk agent move gcp`](../../../../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) installs the cloud modules.
 [`lnk agent tool add memory`](../../../../../../modules/agents/agent/docs/agents/README.md#tools) installs Link Memory, and `lnk agent tool add
 web` installs Link Web. So the agent module has no companions. A person

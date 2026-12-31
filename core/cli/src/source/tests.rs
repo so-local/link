@@ -138,6 +138,7 @@ fn source_install_excludes_core_fixtures_dependencies_and_libraries() {
         library,
     ];
     let metadata = Metadata {
+        toolchain: None,
         workspace_members: packages
             .iter()
             .filter(|p| p.name != "external")
@@ -155,6 +156,7 @@ fn source_install_excludes_core_fixtures_dependencies_and_libraries() {
         .collect();
     assert_eq!(names, ["agent"]);
     let unrelated = Metadata {
+        toolchain: None,
         packages: vec![],
         ..metadata
     };
@@ -557,10 +559,12 @@ impl SourceFixture {
         link_test_kit::write_program(
             &bin.join("cargo"),
             r#"#!/bin/sh
+case "$1" in +*) toolchain="$1 "; shift ;; esac
 verb=$1
 shift
+if [ "$verb" = --version ]; then exit; fi
 if [ "$verb" = metadata ]; then cat metadata.json; exit; fi
-printf '%s %s\n' "$verb" "$*" >> "$SOURCE_LOG"
+printf '%s%s %s\n' "${toolchain:-}" "$verb" "$*" >> "$SOURCE_LOG"
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --bin) binary=$2; shift ;;
@@ -657,6 +661,47 @@ fn selection_installs_only_named_module_binaries_and_rejects_unknown_names_first
             .success()
     );
     assert!(std::fs::read_to_string(&fixture.log).unwrap().is_empty());
+}
+
+/// Each program built says how many there are and which it is, the first
+/// line that they're all of them, and Cargo is asked for the checkout's
+/// own toolchain by name, so it doesn't warn of it at each one.
+#[cfg(unix)]
+#[test]
+fn a_source_install_says_which_of_how_many_it_builds() {
+    let fixture = SourceFixture::new();
+    link_test_kit::write_program(
+        &fixture.bin.join("rustup"),
+        "#!/bin/sh\necho \"9.9.9-here (overridden by 'rust-toolchain.toml')\"\n",
+    )
+    .unwrap();
+    let output = fixture.command(&[]).output().unwrap();
+    let said = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.status.success(), "{said}");
+    assert!(
+        said.contains("Building 3 programs, one after another"),
+        "{said}"
+    );
+    for line in [
+        "Installing lnk-source-alpha, 1 of 3, from",
+        "Installing lnk-source-beta, 2 of 3, from",
+        "Installing lnk-source-missing, 3 of 3, from",
+    ] {
+        assert!(said.contains(line), "{line}: {said}");
+    }
+    // The question the other way in asks.
+    assert!(said.contains("lnk up asks which parts you want"), "{said}");
+    let calls = std::fs::read_to_string(&fixture.log).unwrap();
+    assert!(
+        calls
+            .lines()
+            .all(|call| call.starts_with("+9.9.9-here install ")),
+        "{calls}"
+    );
 }
 
 #[cfg(unix)]
@@ -810,4 +855,105 @@ id = "sandbox"
         declared(sandbox).is_empty(),
         "the modules the sandbox runs for aren't what it needs"
     );
+}
+
+/// A workspace at `root`, as Cargo describes one holding no package.
+fn workspace(root: &Path) -> Metadata {
+    Metadata {
+        toolchain: None,
+        workspace_root: root.to_path_buf(),
+        workspace_members: Vec::new(),
+        target_directory: root.join("target"),
+        packages: Vec::new(),
+    }
+}
+
+/// `lnk` rebuilt from several workspaces lists every component their own
+/// Cargo configurations name, each once: the nearest configuration naming
+/// any, in the workspace's folder or one above it, a plain value as
+/// written and a `relative` one from the folder holding it.
+#[test]
+fn a_rebuilt_lnk_lists_every_component_its_sources_configurations_name() {
+    let config = Config::read().unwrap();
+    let home = link_test_kit::TempDir::new("source-components");
+    let write = |folder: &Path, text: &str| {
+        let file = folder.join(&config.cargo_configuration);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    // One configuration above its workspace, which names two.
+    let above = home.join("above");
+    let first = above.join("workspace");
+    std::fs::create_dir_all(&first).unwrap();
+    write(
+        &above,
+        &format!(
+            "[env]\n{} = \"../shared/one:../shared/two\"\n",
+            config.components
+        ),
+    );
+    // Its own, nearer than one above it, from its own folder, naming one
+    // the first names too.
+    let second = home.join("second");
+    write(
+        &home,
+        &format!("[env]\n{} = \"never\"\n", config.components),
+    );
+    write(
+        &second,
+        &format!(
+            "[env]\nOTHER = \"1\"\n{} = {{ value = \"near:../second/../shared/one\", relative = true }}\n",
+            config.components
+        ),
+    );
+    // None nearer than one naming nothing of it.
+    let third = home.join("third");
+    write(&third, "[env]\nOTHER = \"1\"\n");
+    let all = components(
+        &config,
+        &[workspace(&first), workspace(&second), workspace(&first)],
+    )
+    .unwrap();
+    assert_eq!(
+        all,
+        [
+            PathBuf::from("../shared/one"),
+            PathBuf::from("../shared/two"),
+            second.join("near"),
+            second.join("../second/../shared/one"),
+        ]
+    );
+    assert_eq!(
+        named_components(&config, &third).unwrap(),
+        [PathBuf::from("never")],
+        "the nearest that names any"
+    );
+    write(&third, &format!("[env]\n{} = 1\n", config.components));
+    let said = named_components(&config, &third).unwrap_err().to_string();
+    assert!(said.contains("neither text nor a table"), "{said}");
+}
+
+/// Rebuilding `lnk`, each module beside it built from source must match
+/// it: one the given sources build for this machine is rebuilt, and one
+/// they don't is named, so nothing changes.
+#[test]
+fn a_rebuilt_lnk_rebuilds_or_names_every_module_that_must_match_it() {
+    let binaries: std::collections::BTreeMap<&str, bool> =
+        [("alpha", true), ("beta", true), ("elsewhere", false)].into();
+    let beside: Vec<String> = ["alpha", "elsewhere", "other"]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    let (rebuilt, unmatched) = must_match(&beside, &binaries);
+    assert_eq!(rebuilt, ["alpha"]);
+    assert_eq!(unmatched, ["elsewhere", "other"]);
+    // What isn't a program built from source beside it is none of them:
+    // a script, what Cargo leaves beside a program, a folder and lnk.
+    let config = Config::read().unwrap();
+    let bin = link_test_kit::TempDir::new("source-beside");
+    link_test_kit::write_program(&bin.join("lnk-script"), "#!/bin/sh\nexit 0\n").unwrap();
+    std::fs::write(bin.join("lnk-alpha.d"), "").unwrap();
+    std::fs::create_dir_all(bin.join("lnk-folder")).unwrap();
+    link_test_kit::write_program(&bin.join(&config.binary), "#!/bin/sh\nexit 0\n").unwrap();
+    assert!(beside_from_source(&config, &bin).unwrap().is_empty());
 }

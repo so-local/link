@@ -48,6 +48,13 @@ duration's length. `link-machine`, the
 sandbox's box users and an environment's timeouts name these types
 where they named their own before.
 
+## Addresses Never Reached
+
+`reserved` says whether an address is off the public internet, or a
+cloud's own service, by its range. A sandbox's proxy and `link-fetch`'s
+public-only client both refuse by it, so neither reaches what the other
+doesn't.
+
 ## Reading Checked
 
 Hand-written specifications hold these types too, so each is checked as it's read,

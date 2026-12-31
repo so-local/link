@@ -1,7 +1,6 @@
 # Access Tokens
 
-An access token identifies a principal and the authority it may exercise at one
-audience until an expiry time. The [API Client](../../../../../packages/api/docs/more/libraries/runtime/api-client.md#access-tokens-jwt)
+**An access token proves who is calling, which service the caller may reach, and until when.** The [API Client](../../../../../packages/api/docs/more/libraries/runtime/api-client.md#access-tokens-jwt)
 provides Link's token types, signing helpers, and verifier.
 
 ## Its form

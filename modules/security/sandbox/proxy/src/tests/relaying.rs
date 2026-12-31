@@ -16,6 +16,7 @@ async fn connect_goes_through_the_upstream_and_local_is_refused() {
         wire: None,
         routes: &crate::routes::NO_ROUTES,
         calling: None,
+        quiet: None,
         url_secret: None,
         proxy_secret: None,
         lan: &[],
@@ -32,6 +33,7 @@ async fn connect_goes_through_the_upstream_and_local_is_refused() {
         wire: None,
         routes: &crate::routes::NO_ROUTES,
         calling: None,
+        quiet: None,
         url_secret: None,
         proxy_secret: None,
         lan: &[],
@@ -155,7 +157,7 @@ async fn a_tunnel_ends_when_idle() {
     let (mut client, near) = tokio::io::duplex(1024);
     let (far, mut server) = tokio::io::duplex(1024);
     let idle = std::time::Duration::from_millis(300);
-    let joined = tokio::spawn(joined_until_idle(near, far, idle));
+    let joined = tokio::spawn(crate::quietest::joined(near, far, idle));
     client.write_all(b"ping").await.unwrap();
     let mut got = [0u8; 4];
     server.read_exact(&mut got).await.unwrap();
@@ -192,6 +194,7 @@ async fn a_missing_exit_fails_closed() {
         wire: None,
         routes: &crate::routes::NO_ROUTES,
         calling: None,
+        quiet: None,
         url_secret: None,
         proxy_secret: None,
         lan: &[],
@@ -405,6 +408,8 @@ async fn a_route_is_matched_checked_and_handed_to_its_bridge() {
             route("kept-echo", "/_link/kept/", true),
         ],
     };
+    std::fs::create_dir_all(dir.join("wire")).unwrap();
+    let wire = || crate::wire::Wire::new("run-1", dir.join("wire"));
     let rules = Filter::new(Upstream::Direct)
         .with_routes(routes, Some(SECRET.to_string().into()))
         .calling(crate::bridged::Calling {
@@ -412,7 +417,8 @@ async fn a_route_is_matched_checked_and_handed_to_its_bridge() {
             sandbox: "run-1".into(),
             upstream: "direct".into(),
             inbound: None,
-        });
+        })
+        .on(wire());
     let get = |target: &str| format!("GET {target} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
 
     let got = through(rules, &get("/_link/echo?q")).await;
@@ -489,11 +495,41 @@ async fn a_route_is_matched_checked_and_handed_to_its_bridge() {
             sandbox: "run-1".into(),
             upstream: "direct".into(),
             inbound: None,
-        });
+        })
+        .on(wire());
     let got = through(gone, &get("/_link/echo")).await;
     assert!(
         got.starts_with("HTTP/1.1 502") && got.contains("nothing starts it"),
         "{got}"
+    );
+    // Each call that didn't go through says why in the wire's log, in
+    // Link's words: its bridge's refusal, a caller its bridge refused, no
+    // bridge to reach. Never the URL secret or a path.
+    let log = crate::wire::read(&dir.join("wire"));
+    let why = |outcome| {
+        log.iter()
+            .filter(|e| e.outcome == outcome)
+            .filter_map(|e| e.why.clone())
+            .collect::<Vec<_>>()
+    };
+    use crate::wire::Outcome::*;
+    assert!(
+        why(Refused).contains(&"by the open-echo route's bridge".to_string()),
+        "{log:?}"
+    );
+    let failed = why(Failed);
+    assert!(
+        failed
+            .iter()
+            .any(|w| w.starts_with("the open-echo route's bridge couldn't be reached")),
+        "{log:?}"
+    );
+    assert!(
+        log.iter().all(|e| {
+            let line = format!("{} {}", e.to, e.why.as_deref().unwrap_or_default());
+            !line.contains(SECRET) && !line.contains("/_link")
+        }),
+        "{log:?}"
     );
 }
 
@@ -532,4 +568,33 @@ async fn a_chunked_body_to_a_plain_host_is_refused_with_its_reason() {
         answer.to_ascii_lowercase().contains("chunk"),
         "the refusal doesn't say why: {answer}"
     );
+}
+
+/// A tunnel is cut only after its sandbox's own quiet time, as its
+/// settings say, not a fixed one.
+#[tokio::test]
+async fn a_quiet_tunnel_ends_after_the_time_set() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let origin = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let _held = listener.accept().await.unwrap();
+        std::future::pending::<()>().await;
+    });
+    let rules = Filter {
+        allowed: |_| true,
+        tcp: Vec::leak(vec![origin.to_string()]),
+        ..Filter::new(Upstream::Direct)
+    }
+    .with_quiet(Some(std::time::Duration::from_millis(200)));
+    let (mut client, server) = tokio::io::duplex(64 * 1024);
+    let proxied = tokio::spawn(proxy(server, rules));
+    client
+        .write_all(format!("CONNECT {origin} HTTP/1.1\r\n\r\n").as_bytes())
+        .await
+        .unwrap();
+    let ended = tokio::time::timeout(std::time::Duration::from_secs(5), proxied)
+        .await
+        .expect("the time set didn't end the tunnel")
+        .unwrap();
+    assert!(format!("{:#}", ended.unwrap_err()).contains("nothing crossed"));
 }

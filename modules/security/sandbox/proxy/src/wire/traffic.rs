@@ -120,7 +120,7 @@ pub(super) static TRAFFIC_FILE: std::sync::Mutex<Option<PathBuf>> = std::sync::M
 pub fn end_traffic() {
     let mut file = TRAFFIC_FILE.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(path) = file.take() {
-        let _ = std::fs::remove_file(path);
+        link_format::aside_unless_missing(&path, std::fs::remove_file(&path));
     }
     drop(file);
     // Its thread, asleep, ends.
@@ -231,7 +231,7 @@ pub fn traffic(dir: &Path) -> Vec<Traffic> {
     let read = link_measure_contract::client::traffic::read(dir);
     // Cleanup remains with the publisher, never the measure reader.
     for path in read.stale {
-        let _ = std::fs::remove_file(path);
+        link_format::aside_unless_missing(&path, std::fs::remove_file(&path));
     }
     read.traffic
 }

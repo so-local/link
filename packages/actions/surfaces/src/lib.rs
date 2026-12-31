@@ -24,6 +24,12 @@ pub fn marker() -> &'static str {
     &config::SETTINGS.generator.marker
 }
 
+/// The parameter holding a bound action's specification, beside its
+/// arguments, on every surface but the command line.
+pub fn spec_parameter() -> &'static str {
+    &config::SETTINGS.tools.spec
+}
+
 /// The actions offered on `surface`, in ID order.
 pub(crate) fn offered(
     catalog: &link_actions::Catalog,

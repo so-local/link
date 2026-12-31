@@ -1,0 +1,4 @@
+schema = 1
+kind = "connection waiting"
+current = 1
+holds = "inside"

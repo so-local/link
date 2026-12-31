@@ -2,13 +2,14 @@
 //! to its limits, each name once.
 
 use super::*;
+use link_harness_contract::harness::ToolMark;
 
 #[tokio::test]
 async fn a_busy_bridge_does_not_hide_the_tool_for_five_minutes() {
     let (url, seen) = fake_tool(false).await;
     seen.lock().unwrap().busy = 2;
     let world = world("busy-listing", false, memory(&url)).await;
-    let answer = ask(&world.endpoint, "link:fresh", "Look it up.").await;
+    let answer = ask(&world.endpoint, "chat:freshfreshfr", "Look it up.").await;
     assert!(!answer.contains("unavailable"), "{answer}");
     {
         let seen = seen.lock().unwrap();
@@ -17,7 +18,7 @@ async fn a_busy_bridge_does_not_hide_the_tool_for_five_minutes() {
         assert_eq!(seen.calls.len(), 1);
     }
     assert!(
-        world.asked.lock().unwrap()[0]["tools"]
+        world.asked.asked()[0]["tools"]
             .to_string()
             .contains("memory__search")
     );
@@ -27,7 +28,7 @@ async fn a_busy_bridge_does_not_hide_the_tool_for_five_minutes() {
         .end_idle_tools_within(std::time::Duration::ZERO, AGE)
         .await;
     seen.lock().unwrap().busy = 2;
-    let answer = ask(&world.endpoint, "link:fresh", "Look again.").await;
+    let answer = ask(&world.endpoint, "chat:freshfreshfr", "Look again.").await;
     assert!(!answer.contains("unavailable"), "{answer}");
     let seen = seen.lock().unwrap();
     assert_eq!(seen.calls.len(), 2);
@@ -52,7 +53,7 @@ async fn a_tool_that_fails_to_start_is_still_offered() {
     seen.lock().unwrap().down = true;
     let answer = ask(&world.endpoint, "telegram:42", "And when?").await;
     assert!(answer.contains("is unavailable"), "{answer}");
-    let asked = world.asked.lock().unwrap().clone();
+    let asked = world.asked.asked();
     assert_eq!(asked.len(), 4);
     assert_eq!(asked[2]["tools"], asked[0]["tools"]);
     assert_eq!(asked[3]["tools"], asked[0]["tools"]);
@@ -121,7 +122,7 @@ async fn a_new_process_offers_the_tools_the_last_one_listed() {
     let after = serve(&world.root, env).await;
     let answer = ask(&after, "telegram:42", "And where?").await;
     assert!(answer.ends_with("on Friday."), "{answer}");
-    let asked = world.asked.lock().unwrap().clone();
+    let asked = world.asked.asked();
     assert_eq!(asked.len(), 6);
     let (misses, uncached) = cache_misses(&asked);
     eprintln!("across two restarts: {misses} cache misses, {uncached} bytes past the cache");
@@ -137,7 +138,7 @@ async fn a_first_listing_waits_for_its_tools_grant() {
     let (url, seen) = fake_tool(false).await;
     seen.lock().unwrap().refused = 2;
     let world = world("granted-late", false, memory(&url)).await;
-    let answer = ask(&world.endpoint, "link:fresh", "Look it up.").await;
+    let answer = ask(&world.endpoint, "chat:freshfreshfr", "Look it up.").await;
     assert!(!answer.contains("unavailable"), "{answer}");
     {
         let seen = seen.lock().unwrap();
@@ -146,7 +147,7 @@ async fn a_first_listing_waits_for_its_tools_grant() {
         assert_eq!(seen.calls.len(), 1);
     }
     assert!(
-        world.asked.lock().unwrap()[0]["tools"]
+        world.asked.asked()[0]["tools"]
             .to_string()
             .contains("memory__search")
     );
@@ -167,7 +168,7 @@ async fn a_saved_list_is_asked_again_at_the_next_turn() {
     let answer = ask(&next, "telegram:42", "And when?").await;
     assert!(answer.contains("is unavailable"), "{answer}");
     let offered = |asked: &Value| asked["tools"].to_string();
-    assert!(!offered(world.asked.lock().unwrap().last().unwrap()).contains("memory__remember"));
+    assert!(!offered(world.asked.asked().last().unwrap()).contains("memory__links"));
     // Up again, with a tool added since: the same process's next turn
     // lists it.
     {
@@ -176,10 +177,110 @@ async fn a_saved_list_is_asked_again_at_the_next_turn() {
         seen.more = true;
     }
     ask(&next, "telegram:42", "And where?").await;
-    assert!(offered(world.asked.lock().unwrap().last().unwrap()).contains("memory__remember"));
+    assert!(offered(world.asked.asked().last().unwrap()).contains("memory__links"));
     assert_eq!(seen.lock().unwrap().lists, 2);
     let kept: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
-    assert!(kept.to_string().contains("remember"), "{kept}");
+    assert!(kept.to_string().contains("links"), "{kept}");
+}
+
+/// Keeps `world`'s settings with `marks` of its tools, each an address, a
+/// digest and whether it's whole.
+fn mark(world: &World, marks: &[(&str, &str, bool)]) {
+    let agent = Agent::new("main").unwrap();
+    let mut config = world.server.harness.config(&agent).unwrap();
+    config.tool_marks = marks
+        .iter()
+        .map(|(endpoint, digest, whole)| ToolMark {
+            endpoint: endpoint.to_string(),
+            digest: digest.to_string(),
+            whole: *whole,
+        })
+        .collect();
+    keep_config(&world.root.join("home"), &world.root.join("files"), config);
+}
+
+/// A new process starts no tool to list it while the host's mark of what
+/// decides its list is the same: it's offered as kept, and starts at its
+/// first call. Under another mark, or one that isn't whole, it's asked.
+#[tokio::test]
+async fn a_tool_that_would_list_the_same_is_not_started_to_list_it() {
+    let agent = Agent::new("main").unwrap();
+    let (url, seen) = fake_tool(false).await;
+    let world = world("marked", false, memory(&url)).await;
+    mark(&world, &[(&url, "one", true)]);
+    ask(&world.endpoint, "telegram:42", "What did I say?").await;
+    let started = || seen.lock().unwrap().sessions.len();
+    assert_eq!((started(), seen.lock().unwrap().lists), (1, 1));
+
+    let (endpoint, server) = serve_with(&world.root, memory(&url), tools::OPEN_TIMEOUT).await;
+    server.harness.list_tools(&agent).await;
+    assert_eq!(started(), 1);
+    let answer = ask(&endpoint, "telegram:42", "And when?").await;
+    assert!(answer.ends_with("on Friday."), "{answer}");
+    assert_eq!(started(), 2);
+    let asked = world.asked.asked();
+    assert!(asked.iter().all(|a| a["tools"] == asked[0]["tools"]));
+
+    for (digest, whole) in [("two", true), ("two", false)] {
+        mark(&world, &[(&url, digest, whole)]);
+        let before = started();
+        let (_, server) = serve_with(&world.root, memory(&url), tools::OPEN_TIMEOUT).await;
+        server.harness.list_tools(&agent).await;
+        assert_eq!(started(), before + 1, "{digest} {whole}");
+    }
+
+    // Taken from the agent, it isn't offered from what was kept.
+    mark(&world, &[]);
+    let without = serve(&world.root, Vec::new()).await;
+    assert_eq!(ask(&without, "telegram:7", "Hi").await, "No tools here.");
+}
+
+/// A restart gives a tool another address, with another secret in it. The
+/// list kept for it is still its own, by its mark.
+#[tokio::test]
+async fn a_kept_list_stands_in_at_the_tools_next_address() {
+    let (url, _) = fake_tool(false).await;
+    let (moved, moved_seen) = fake_tool(false).await;
+    moved_seen.lock().unwrap().down = true;
+    let world = world("readdressed", false, memory(&url)).await;
+    let marks = [(url.as_str(), "one", false), (moved.as_str(), "one", false)];
+    mark(&world, &marks);
+    ask(&world.endpoint, "telegram:42", "What did I say?").await;
+    let next = serve(&world.root, memory(&moved)).await;
+    let answer = ask(&next, "telegram:42", "And when?").await;
+    assert!(answer.contains("is unavailable"), "{answer}");
+}
+
+/// A list its server says is incomplete is offered as it is, and never
+/// kept in place of a whole one, or for the next process.
+#[tokio::test]
+async fn an_incomplete_list_is_not_kept() {
+    let (url, seen) = fake_tool(false).await;
+    seen.lock().unwrap().incomplete = true;
+    let world = world("incomplete", false, memory(&url)).await;
+    mark(&world, &[(&url, "one", true)]);
+    let answer = ask(&world.endpoint, "telegram:42", "What did I say?").await;
+    assert!(answer.ends_with("on Friday."), "{answer}");
+    let (_, server) = serve_with(&world.root, memory(&url), tools::OPEN_TIMEOUT).await;
+    {
+        let mut seen = seen.lock().unwrap();
+        (seen.incomplete, seen.more) = (false, true);
+    }
+    let agent = Agent::new("main").unwrap();
+    server.harness.list_tools(&agent).await;
+    assert_eq!(seen.lock().unwrap().lists, 2);
+    let path = world.root.join("home/tool-lists.json");
+    let whole = std::fs::read(&path).unwrap();
+
+    {
+        let mut seen = seen.lock().unwrap();
+        (seen.incomplete, seen.more) = (true, false);
+    }
+    mark(&world, &[(&url, "one", false)]);
+    let (_, server) = serve_with(&world.root, memory(&url), tools::OPEN_TIMEOUT).await;
+    server.harness.list_tools(&agent).await;
+    assert_eq!(seen.lock().unwrap().lists, 3);
+    assert_eq!(std::fs::read(&path).unwrap(), whole);
 }
 
 /// A start lists its tools and keeps what each says of itself before any
@@ -202,7 +303,7 @@ async fn a_start_keeps_what_its_tools_say_before_a_turn() {
         lists["servers"][0]["instructions"],
         "Search before you say you don't know."
     );
-    assert!(world.asked.lock().unwrap().is_empty());
+    assert!(world.asked.asked().is_empty());
 }
 /// The lists a process keeps are derived: unreadable, they're made again
 /// from what the tools list; kept again only when a list changed; and
@@ -256,16 +357,7 @@ async fn the_kept_lists_are_derived() {
     moved_seen.lock().unwrap().down = true;
     let without = serve(&world.root, vec![("LNK_TOOL_GH".into(), moved)]).await;
     assert_eq!(ask(&without, "telegram:7", "Hi").await, "No tools here.");
-    assert!(
-        world
-            .asked
-            .lock()
-            .unwrap()
-            .last()
-            .unwrap()
-            .get("tools")
-            .is_none()
-    );
+    assert!(world.asked.asked().last().unwrap().get("tools").is_none());
     assert_eq!(kept()["servers"], json!([]));
 }
 
@@ -309,10 +401,15 @@ async fn a_tool_offers_only_so_much() {
             "inputSchema": schema(10_000)}),
         );
     }
+    // One left out for its size takes none of the room of the next.
+    listed.insert(
+        50,
+        json!({"name": "zsmall", "description": "Small.", "inputSchema": schema(10)}),
+    );
     let url = listing_tool(Value::Array(listed)).await;
     let world = world("big", false, vec![("LNK_TOOL_BIG".into(), url)]).await;
     ask(&world.endpoint, "telegram:42", "Hi").await;
-    let asked = world.asked.lock().unwrap().clone();
+    let asked = world.asked.asked();
     let offered = asked[0]["tools"].as_array().unwrap();
     let named = |name: &str| {
         offered
@@ -325,9 +422,10 @@ async fn a_tool_offers_only_so_much() {
     assert!(description.len() < 2100, "{}", description.len());
     assert!(named("big__wide").is_none());
     assert!(named("big__t0").is_some());
+    assert!(named("big__zsmall").is_some(), "the small one was left out");
     let size = serde_json::to_string(offered).unwrap().len();
-    assert!(size < 140 << 10, "{size} bytes offered");
-    assert!(offered.len() < 20, "{} offered", offered.len());
+    assert!(size < 270 << 10, "{size} bytes offered");
+    assert!(offered.len() < 40, "{} offered", offered.len());
 }
 
 /// Two tools whose names come out the same, or a name too long for a
@@ -345,7 +443,7 @@ async fn a_tool_name_is_offered_once_and_whole() {
     .await;
     let world = world("names", false, vec![("LNK_TOOL_BIG".into(), url)]).await;
     ask(&world.endpoint, "telegram:42", "Hi").await;
-    let asked = world.asked.lock().unwrap().clone();
+    let asked = world.asked.asked();
     let offered: Vec<(&str, &str)> = asked[0]["tools"]
         .as_array()
         .unwrap()

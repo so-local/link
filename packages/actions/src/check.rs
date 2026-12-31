@@ -169,6 +169,10 @@ pub(crate) fn action(module: &Module, id: ActionId, written: Written) -> anyhow:
         written.keeps.is_none() || effect == crate::Effect::Find,
         "keeps is a find's: only an answer that changes nothing may be kept"
     );
+    ensure!(
+        written.takes.is_none() || effect != crate::Effect::Find,
+        "takes is said of an action that changes something, never of a find"
+    );
     // A model's call is read as the action's runtime arguments alone, so
     // a spec's fields would be refused at every call.
     ensure!(
@@ -203,10 +207,26 @@ pub(crate) fn action(module: &Module, id: ActionId, written: Written) -> anyhow:
         keeps: written.keeps,
         rest_args: written.rest_args,
         control: written.control,
+        takes: written.takes,
         route: written.route,
         tool: written.tool,
         diagnoses: written.diagnoses,
     })
+}
+
+/// Where one of `module`'s actions says whether it takes something away,
+/// each that may says it: a new one isn't forgotten.
+pub(crate) fn takes(module: &Module) -> anyhow::Result<()> {
+    if module.actions.values().all(|action| action.takes.is_none()) {
+        return Ok(());
+    }
+    for (id, action) in &module.actions {
+        ensure!(
+            action.takes.is_some() || action.effect == crate::Effect::Find,
+            "action {id} says whether it takes something away (takes), as others of its module do"
+        );
+    }
+    Ok(())
 }
 
 fn args(args: &BTreeMap<String, crate::read::actions::Arg>) -> anyhow::Result<()> {
@@ -291,6 +311,7 @@ impl Catalog {
                 }
             }
         }
+        self.access()?;
         Ok(())
     }
 
@@ -381,7 +402,7 @@ impl Catalog {
 
     fn module_check(&self, module: &Module) -> anyhow::Result<()> {
         let own = &module.identity.id;
-        crate::iam::check(module)?;
+        crate::resources::check(module)?;
         for (verb, declared) in &module.verbs {
             let meaning = &declared.description;
             ensure!(is_name(verb), "verb {verb:?} is a lowercase name");
@@ -627,7 +648,7 @@ impl Catalog {
         schema.walk(&mut |schema| {
             if problem.is_none()
                 && let Some(default) = &schema.meta.default
-                && let Err(e) = self.conforms(schema, default)
+                && let Err(e) = self.default_conforms(schema, default)
             {
                 problem = Some(e.context(format!("its default {default}")));
             }
@@ -655,7 +676,7 @@ impl Catalog {
                 ),
                 "argument {name}: only a text, a number or a choice has a default"
             );
-            self.conforms(&arg.schema, default)
+            self.default_conforms(&arg.schema, default)
                 .with_context(|| format!("argument {name}: its default {default}"))?;
         }
         match &schema.node {

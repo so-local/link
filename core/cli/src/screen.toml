@@ -1,0 +1,31 @@
+# What plain `lnk` and `lnk --help` say beside each word, for someone who
+# has never seen Link: what they can do with it, in one line of an
+# 80 column terminal. A group from outside Link has none, and its own
+# help's first sentence stands for it.
+
+about = "Your own AI agents, on your computer and in your cloud"
+
+[groups]
+agent = "Make an agent, talk to it, connect it to chats, and move it"
+archive = "Save what you have in Link to one file, or bring one in"
+box = "Make and manage machines in your own cloud accounts"
+bundle = "Build Link's programs from their source"
+cloud = "Connect your Amazon Web Services or Google Cloud account"
+env = "Set up a machine from an environment file"
+manual = "Read Link's documentation offline"
+mcp = "Let another app run Link's commands"
+measure = "See what your agents and this machine use"
+model = "Find, install and serve models on this machine"
+sandbox = "Run a program inside Link's sandbox"
+secret = "Keep your keys and passwords, and choose who uses them"
+spec = "See every setting a specification file can hold"
+storage = "Keep files in Link Drive, and connect other storage"
+
+[core]
+up = "Set up Link, with only the parts you want"
+module = "See, add and remove the parts of Link"
+upgrade = "Bring Link up to date"
+uninstall = "Remove Link, keeping what you choose"
+issue = "Report a bug, with private details taken out"
+variable = "See the environment variables Link reads"
+location = "See where Link keeps your things, or move them"

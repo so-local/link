@@ -192,6 +192,27 @@ pub fn check_tools(tools: &[String]) -> anyhow::Result<()> {
     crate::connection::tools_header(tools).map(|_| ())
 }
 
+/// The most bytes of a conversation's name.
+pub const THREAD_MAX: usize = 128;
+
+/// An error unless `thread` is a conversation's name: letters, digits,
+/// `-`, `_`, `.` and `~` (a copy's, `chat:k7m2p9q4r8s3~hermes`), with at
+/// most one `:` between the connection and its chat, starting with a
+/// letter or digit, at most [`THREAD_MAX`] long. Never a path.
+pub fn check_thread(thread: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        (1..=THREAD_MAX).contains(&thread.len())
+            && thread.starts_with(|c: char| c.is_ascii_alphanumeric())
+            && thread.matches(':').count() <= 1
+            && thread
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"-_.:~".contains(&b)),
+        "{:?} isn't a thread (such as telegram:123456789)",
+        link_format::clean(thread)
+    );
+    Ok(())
+}
+
 /// An error unless `id` is a job's ID: 1 to [`JOB_ID_MAX`] bytes, no
 /// control character.
 pub fn check_job_id(id: &str) -> anyhow::Result<()> {
@@ -224,12 +245,30 @@ pub struct Agent {
     pub owner: String,
 }
 
+impl Agent {
+    /// Whether what was kept as `kept`'s is `now`'s: one ID, and one owner
+    /// or a kept local one, which a move changes to the new machine's and
+    /// signing in to the account. An account's stays. Neither side naming
+    /// an agent is one too.
+    pub fn now_is(kept: Option<&Self>, now: Option<&Self>) -> bool {
+        match (kept, now) {
+            (Some(kept), Some(now)) => {
+                kept.id == now.id
+                    && (kept.owner == now.owner
+                        || link_agent_identity::owner::is_local(&kept.owner))
+            }
+            (kept, now) => kept.is_none() && now.is_none(),
+        }
+    }
+}
+
 /// One call of a driver.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase")]
 pub enum Request {
     /// Writes `event` as number `event.seq`, if it's free and the next:
-    /// [`Reply::Done`], else [`Reply::Taken`].
+    /// [`Reply::Done`], else [`Reply::Taken`]. One that [`lasts`] is where
+    /// a power cut can't take it back before it's answered.
     Append {
         agent: Agent,
         thread: String,
@@ -369,6 +408,29 @@ pub enum Request {
         path: String,
         data: String,
     },
+    /// Every file of the agent's under `folder` (`skills/`) whose path
+    /// sorts after `after` (left out: from the first), in order, read at
+    /// once: as many as [`super::BATCH_MAX`] bytes hold, and at least one.
+    /// [`Reply::Read`], saying whether more follow, read from the last
+    /// path answered.
+    #[serde(rename = "files_read")]
+    FilesRead {
+        agent: Agent,
+        folder: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+    },
+    /// Writes each of `files` as [`Request::FileWrite`] writes one, in
+    /// one call: each written if its version is still the one named,
+    /// apart from the rest. All of one collection, each path once, at
+    /// most [`FILES_MAX`] and [`super::BATCH_MAX`] bytes
+    /// ([`super::check_puts`]). [`Reply::Versions`], one a file, in
+    /// order.
+    #[serde(rename = "files_write")]
+    FilesWrite {
+        agent: Agent,
+        files: Vec<super::Put>,
+    },
     /// The tools conversation `thread` was narrowed to: [`Reply::Tools`],
     /// none when nothing narrowed it, and it has every tool of its
     /// agent's.
@@ -420,6 +482,8 @@ impl Request {
             | Self::FileWrite { agent, .. }
             | Self::FileRemove { agent, .. }
             | Self::FileAppend { agent, .. }
+            | Self::FilesRead { agent, .. }
+            | Self::FilesWrite { agent, .. }
             | Self::ToolsRead { agent, .. }
             | Self::ToolsList { agent }
             | Self::ToolsNarrow { agent, .. } => agent,
@@ -436,20 +500,26 @@ impl Request {
             | Self::FileWrite { path, .. }
             | Self::FileRemove { path, .. }
             | Self::FileAppend { path, .. } => Collection::of_path(path),
-            Self::FileList { folder, .. } => Collection::of_path(folder),
+            Self::FileList { folder, .. } | Self::FilesRead { folder, .. } => {
+                Collection::of_path(folder)
+            }
+            // Its files are of one collection, refused otherwise
+            // ([`super::check_puts`]).
+            Self::FilesWrite { files, .. } => Collection::of_path(&files.first()?.path),
             _ if self.of_jobs() => Some(Collection::Schedule),
             _ => Some(Collection::Conversations),
         }
     }
 
-    /// The path of the file it changes (writes, adds to or removes), if
-    /// it changes one.
-    pub fn changed_file(&self) -> Option<&str> {
+    /// The paths of the files it changes (writes, adds to or removes),
+    /// none when it changes none.
+    pub fn changed_files(&self) -> Vec<&str> {
         match self {
             Self::FileWrite { path, .. }
             | Self::FileRemove { path, .. }
-            | Self::FileAppend { path, .. } => Some(path),
-            _ => None,
+            | Self::FileAppend { path, .. } => vec![path],
+            Self::FilesWrite { files, .. } => files.iter().map(|put| put.path.as_str()).collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -463,6 +533,8 @@ impl Request {
                 | Self::FileWrite { .. }
                 | Self::FileRemove { .. }
                 | Self::FileAppend { .. }
+                | Self::FilesRead { .. }
+                | Self::FilesWrite { .. }
         )
     }
 
@@ -552,6 +624,16 @@ pub enum Reply {
     Files {
         files: Vec<String>,
     },
+    /// Files read at once, in order, and whether more follow.
+    Read {
+        files: Vec<super::Named>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        more: bool,
+    },
+    /// What each file of a batch came to, in order.
+    Versions {
+        versions: Vec<super::Version>,
+    },
     /// Written: the file's version now.
     Wrote {
         version: u64,
@@ -629,6 +711,12 @@ pub enum Appended {
 /// An event's number: its `seq`.
 pub fn seq_of(event: &Value) -> Option<u64> {
     event.get("seq")?.as_u64()
+}
+
+/// Whether an event must outlive a power cut once its append is
+/// answered: its `lasts`.
+pub fn lasts(event: &Value) -> bool {
+    event.get("lasts").and_then(Value::as_bool) == Some(true)
 }
 
 /// A store driver's name, as `[storage] conversations` names it and its
@@ -736,6 +824,24 @@ mod tests {
             Reply::File { file: None },
             Reply::Files {
                 files: vec!["skills/a.md".into()],
+            },
+            Reply::Read {
+                files: vec![super::super::Named {
+                    path: "skills/a/SKILL.md".into(),
+                    data: "aGk=".into(),
+                    version: 3,
+                }],
+                more: true,
+            },
+            Reply::Read {
+                files: Vec::new(),
+                more: false,
+            },
+            Reply::Versions {
+                versions: vec![super::super::Version {
+                    wrote: false,
+                    version: 4,
+                }],
             },
             Reply::Wrote { version: 2 },
             Reply::Stale { version: 0 },

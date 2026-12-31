@@ -145,13 +145,20 @@ fn no_secret_is_on_a_command_line_it_builds() {
         "{}",
         env_file(&home)
     );
-    // The tools' addresses are in its config, this user's alone.
-    let config = home.join(".hermes/config.yaml");
+    // The tools' own addresses are the hub's to pass on, this user's alone.
+    let config = home.join(".hermes/link-served.json");
     assert!(std::fs::read_to_string(&config).unwrap().contains(SECRET));
     let mode = std::fs::metadata(&config).unwrap().permissions().mode();
     assert_eq!(mode & 0o077, 0, "{mode:o}");
 
     // A model at its provider's own address: no address, set or kept.
+    // Hermes's settings hold the address set before, which the fake never
+    // wrote: an unset of a key that isn't there is never asked for.
+    std::fs::write(
+        home.join(".hermes/config.yaml"),
+        "model:\n  base_url: ${LNK_HERMES_MODEL_URL}\n",
+    )
+    .unwrap();
     configure(
         &home,
         &json!({
@@ -161,6 +168,8 @@ fn no_secret_is_on_a_command_line_it_builds() {
     );
     let argv = std::fs::read_to_string(home.join("argv.log")).unwrap();
     assert!(argv.contains("config unset model.base_url"), "{argv}");
+    let unset = |key: &str| argv.matches(&format!("config unset {key}\n")).count();
+    assert_eq!(unset("model.api_key"), 1, "{argv}");
     assert!(
         !argv.lines().any(|line| line.starts_with("pm ")),
         "configuration tried to install packages: {argv}"
@@ -272,18 +281,30 @@ fn rotating_tool_endpoints_refreshes_native_files_without_structural_cli_calls()
         "tools": {"kit": "http://127.0.0.1:18001/first-tool-secret"},
         "memory": "http://127.0.0.1:18001/first-memory-secret"
     });
+    // As Link hands them at a start: each address holds that start's own
+    // secret, wherever it is in the settings.
+    let start = |settings: &mut Value, secret: &str| {
+        let at = |name: &str| format!("http://127.0.0.1:18001/{secret}/{name}");
+        settings["actions"] = json!({"urls": {"model": at("model")}, "actions": ["model chat"]});
+        settings["model"]["actions_url"] = at("model").into();
+        settings["endpoint_key"] = secret.into();
+        settings["tool_marks"] =
+            json!([{"endpoint": at("mcp/kit"), "digest": "0".repeat(64), "whole": true}]);
+    };
+    start(&mut settings, "first-start-secret");
     configure(&home, &settings);
     let first = std::fs::read(home.join("argv.log")).unwrap();
     assert!(!first.is_empty());
     settings["tools"]["kit"] = "http://127.0.0.1:18002/rotated-tool-secret".into();
     settings["memory"] = "http://127.0.0.1:18002/rotated-memory-secret".into();
+    start(&mut settings, "rotated-start-secret");
     configure(&home, &settings);
     assert_eq!(
         std::fs::read(home.join("argv.log")).unwrap(),
         first,
         "rotating endpoints reran structural configuration"
     );
-    let path = home.join(".hermes/config.yaml");
+    let path = home.join(".hermes/link-served.json");
     let native = std::fs::read_to_string(&path).unwrap();
     assert!(native.contains("rotated-tool-secret") && native.contains("rotated-memory-secret"));
     assert!(!native.contains("first-tool-secret") && !native.contains("first-memory-secret"));
@@ -303,4 +324,37 @@ fn rotating_tool_endpoints_refreshes_native_files_without_structural_cli_calls()
         first,
         "model changes must still configure the runtime"
     );
+}
+
+/// Hermes through Link thinks as Hermes does: its installer seeds
+/// `agent.reasoning_effort: medium`, without which it asks its model for no
+/// thinking at all. Its owner's own choice stands.
+#[test]
+fn it_thinks_as_an_installed_hermes_does_unless_its_owner_says_otherwise() {
+    for (name, held, sets) in [
+        ("fresh", None, true),
+        ("chosen", Some("agent:\n  reasoning_effort: high\n"), false),
+        ("off", Some("agent:\n  reasoning_effort: none\n"), false),
+    ] {
+        let home = TempDir::new(&format!("hermes-effort-{name}"));
+        let log = home.join("argv.log");
+        sealed_hermes(
+            &home,
+            &format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\n", log.display()),
+        );
+        if let Some(held) = held {
+            write(&home.join(".hermes/config.yaml"), held);
+        }
+        configure(
+            &home,
+            &json!({"model": {"provider": "anthropic", "name": "claude-sonnet-5-5"},
+                    "files": home.join("files")}),
+        );
+        let ran = std::fs::read_to_string(&log).unwrap();
+        assert_eq!(
+            ran.contains("config set agent.reasoning_effort medium"),
+            sets,
+            "{name}: {ran}"
+        );
+    }
 }

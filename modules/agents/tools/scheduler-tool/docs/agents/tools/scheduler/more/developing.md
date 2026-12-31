@@ -31,6 +31,12 @@ database has it). The runner also takes how long it waits on a firing
 (`--timeout`), which Link reads from the agent's specification (`[tool.scheduler]
 firing`).
 
+### What each asks of the owner's stops
+
+`--work store` reads them in the machine's approvals folder, and `--work
+bridge` asks the route its sandbox gives.
+[Stopped Work](stopped-work.md) says what each does with the answer.
+
 ### The runner as its agent
 
 The runner, and the tool `serve` makes, act as its agent alone (`--as
@@ -48,6 +54,13 @@ A teammate's bridge takes a message from the runner only as this
 agent's, and only into its conversation with it or a team's they
 share.
 
+### `delete`
+
+`delete --state <dir> --as <agent id> --chat <connection>:<chat id>`
+deletes the schedules made in a chat, its topics and its subagents by
+anyone but the owner, and prints each one's ID on a line. `lnk agent
+share remove` runs it once the chat isn't shared.
+
 ## A call's conversation
 
 A call says which conversation it's made in, and how many messages led
@@ -60,9 +73,8 @@ conversation's jobs (`lnk agent task list --all`).
 
 A `schedule`, `schedules` or `unschedule` call that names no
 conversation, from a harness that can't or from the owner's command
-line, is made in the agent's main chat, `link:main` (`LINK_MAIN` of the
-`link` connection). Every other call that needs a conversation is
-refused without one.
+line, is refused, as every call that needs a conversation is: an agent
+has no chat of its own to fall back on.
 
 ### Its standing
 
@@ -71,9 +83,16 @@ answering (`link.local/standing`: `owner`, `member` or `stranger`),
 its sender's at most what that message's firing carried. Every job
 keeps it, and its firing carries it to the bridge, which tells the
 harness, so a schedule, a subagent or a message to a teammate never
-fires as more than the conversation that made it. A message a teammate
-relays stands as a member's, and a schedule from the agent's specification as its
+fires as more than the conversation that made it. A message from a teammate
+stands as a member's, and a schedule from the agent's specification as its
 owner's.
+
+### Its number and its name
+
+A call says the number of its turn (`link.local/number`) and its own name
+in its conversation (`link.local/call`). A job keeps both, and a call that
+says no number makes a job of the lowest, which any stop holds.
+[Stopped Work](stopped-work.md#job-files) shows what is kept.
 
 ### Its floor
 
@@ -95,8 +114,9 @@ refuses an explicit tools list.
 
 ### The job's list
 
-A schedule a subagent makes keeps its conversation's list too, so it
-fires with no more; another conversation's isn't kept, since a list
+A schedule a subagent makes keeps its conversation's list too, and one
+made as that schedule fires keeps the same list and parent, so neither
+fires with more; another conversation's isn't kept, since a list
 narrows the conversation it fires in for good. The job keeps the list
 (`tools`), and its firing carries it to the
 bridge, which sends it with the task (`Link-Tools`); said as anything
@@ -153,11 +173,18 @@ holds up another conversation's calls.
 ### The awaited mark
 
 Before `send` puts a job, it marks the job awaited, an empty file
-`awaited/<id>` in the state folder, which only this machine needs. The
+`awaited/<id>` in the state folder, which only this machine needs. The call
+holds the file locked, so the mark of one whose process ended counts for
+nothing, and the runner keeps a `reply` job as for any other. The
 runner, about to keep a `reply` job for an awaited message, takes the
 mark instead and keeps none. Taking a mark is removing its file, so
 exactly one of the call and the runner takes it: the call says what
 came of the message by giving it back, the runner by keeping a `reply`.
+
+### A harness that's gone
+
+A call that can't write its answer, as its harness ended first, keeps the
+`reply` job itself.
 
 ### Giving up waiting
 
@@ -166,6 +193,21 @@ its wait, it takes back the mark of each job not yet answered, whose
 answer then comes back as a `reply` job. A call that finds the mark
 already taken waits `send_settle_ms` at most for the outcome the runner
 is keeping.
+
+### A message put off
+
+A `send` whose firing came to nothing and waits for another keeps why
+(`delayed`): nothing listens at the teammate's way in, the connection
+ended before an answer, or the way in said it failed. The call that sees
+it takes its mark back and gives that back as `later`. Nothing listening
+spends no try and none of the day's messages: it's fired again every
+`unreached_look_secs`, for `unreached_most_secs`.
+
+### Why a teammate is away
+
+The agent's context provider, which knows its machine's agents, adds
+whether the teammate is stopped, held or away, and the command its owner
+runs (`src/absent.rs` of the agent module).
 
 ### A refusal
 
@@ -177,44 +219,6 @@ and never tries it again. For a `send`, it keeps a `reply` job saying
 the refusal, from the teammate, one hop on, to the conversation the
 message was sent from, so the model learns why it stopped. A `reply`
 refused in turn ends there and tells no one.
-
-### The team relay
-
-On a machine that carries no message itself, a team's message to a
-teammate on none of its ways in goes through the team relay: the
-account that hosts the team, at `--team-relay <url>`, for each team
-given its owner (`--team-owner <team>=<account>`). It needs
-`--agent-id`, and isn't taken with `--driver address`, whose machine
-carries messages already. The wire is `link_agent_place::relay`.
-Link's agent module gives these flags from a hosting account's
-`agent-team list` (`link_scheduler_tool_contract::relay`).
-
-### A message out
-
-`Relayed` holds the runner's driver. A `send` job to a teammate that
-driver doesn't reach, on a team's conversation (`team-<ID>`) the relay
-carries, is posted as a `TeamSend` for that teammate (`to`), with its
-hops and text, to `/v1/teams/<owner>/<team>/messages`. It's done once
-the relay took it, and a refusal is a failure, tried again as any
-firing is. A message on the agent's own conversation with a teammate
-(`agent-<ID>`) never goes through the relay.
-
-### Messages in
-
-At each look, and at each wake of a runner that isn't resident, the
-runner asks its driver for what waits elsewhere (`Driver::arrivals`).
-`Relayed` pulls each team's mail after the last message it had
-(`?after=<seq>`, kept by team in `team-relay.json` in the state, naming
-its schema) and puts each message as a job of its own. It's a `reply` from
-`agent:<the sender's ID>` on the team's conversation, with its hops,
-answered nowhere, and fires through the agent's way in as any job does.
-
-### Its cursor
-
-The cursor moves past a message once its job is kept, so a failure
-pulls it again. A look takes at most four pages of 64, and none while
-1,000 jobs wait. On a runner for good, a message comes in within the
-minute it looks at most.
 
 ## Where the jobs are kept
 
@@ -234,6 +238,14 @@ The runner holds its shared lock until its firings end. The multi-agent
 test observes that lock released before checking that a removed agent's
 jobs stay queued while another agent's jobs continue to fire.
 
+### The chat a job came from
+
+Each job keeps its `origin`, the conversation it was made in or, made by
+a subagent or a schedule, the one that came from. `delete` ends by it
+what a chat started once its share ends, whatever is left of the jobs in
+between. It asks the host to stop a subagent at work, and asked again it
+ends what a failure left.
+
 ### The file store
 
 The store uses the shared file driver (`store::Stored`,
@@ -247,9 +259,11 @@ in its time zone.
 `schedule/firing/<id>.json` is a job the runner took to fire, moved
 there from `schedule/jobs/` (a cancel meanwhile wins the move) and
 back with its next time or its next try once the firing ends, or
-removed. A subagent is at work while its task is in either folder. At
-its start, a runner alone moves what's in `firing/` back, each counted
-as a try.
+removed. A job its host holds is never taken: it stays in
+`schedule/jobs/` as it was. A subagent is at work while its task is in
+either folder. At its start, a runner alone moves what's in `firing/`
+back, each counted as a try, before it reads its definitions, so one
+edited after a crash still loads.
 
 ### `ended/`
 
@@ -259,8 +273,8 @@ for good is kept in `schedule/ended/<id>.json` with its `outcome`
 the store contract's `ended` place, never due. Ended jobs older than a
 week, and past the 256 most recent, are forgotten. These numbers and the
 tool's other limits (the longest message, the most jobs waiting and
-listed, a firing's retries and lateness, the runner's interval, and the
-relay's pulls) are in `src/limits.toml`, read once into `Limits`.
+listed, a firing's retries and lateness, and the runner's interval)
+are in `src/limits.toml`, read once into `Limits`.
 
 ### `parent` and `after`
 
@@ -278,13 +292,11 @@ on it.
 ### What it counts
 
 The 1,000 jobs that may wait are counted by their files in `schedule/jobs/`,
-through the store contract. Without a retained host, subagents are
-counted by the waiting and firing jobs’ kinds; with one, retained child
-state also counts until its result is delivered or its record is
-archived or deleted. A move
+through the store contract. Subagents are counted by the waiting and
+firing jobs’ kinds, so one that's paused still counts. A move
 carries each job and the day's count through that same contract.
 
-### Portable Definitions
+## Portable Definitions
 
 The runner accepts `--definitions <file>`, a JSON object naming its
 schema whose `schedules` are the canonical portable schedules published
@@ -298,9 +310,25 @@ Each definition has a stable identity and revision. Projection records
 pending and ready activation under the scheduler's definitions lock,
 each record naming its schema.
 Dispatch refuses a pending or corrupt activation. Repeated projection
-keeps completed or cancelled jobs completed or cancelled. A changed
+keeps completed or cancelled jobs completed or cancelled, and a move
+carries the records, so they stay so where the agent lands. A changed
 definition requires a higher revision. Removing a definition cancels only
 its projected jobs and preserves jobs created through the scheduler tool.
+
+### Definitions Taken Up Elsewhere
+
+`portable::taken_up` projects the same definitions into jobs held in
+memory. A host that keeps an agent's jobs off the machine that runs it
+calls `taken_up` when the agent lands there. A runner with `--store-bridge` and no
+`--definitions` then fires those jobs as they are.
+
+### Definitions That Change
+
+A runner for many agents projects a changed file as it runs, so the
+other schedules, and any firing, go on. A changed schedule being fired is
+projected once that firing ends. One whose zone the machine lacks is kept
+`untimed`: its `due` is when its next time is worked out again, and it
+never fires then.
 
 ### Time and Occurrences
 
@@ -358,7 +386,15 @@ address driver through the program.
 ## The runner
 
 The runner looks at every job when the soonest is due, a minute at
-most, and else only at the store's change mark, once a second.
+most, and else only at the store's change mark, once a second. While a
+job due is held, its work paused, it also looks once the interaction
+store changes, so a release fires within a second.
+
+### What it reads while idle
+
+The kernel tells it of files changed (`changes.rs`: inotify, or kqueue on
+a Mac), so the agents' list and their definitions are read once they
+change, and else once a minute in case a change went unseen.
 
 ### Its drivers
 
@@ -373,7 +409,7 @@ it in its own process. The same tests run on these two and `Cron`.
 `run --driver cron` fires what's due, waits for those firings to end,
 and stops (`wake`). `Addressed` holds another too and isn't resident
 either: its wake then tells the machine when the jobs are next due
-(`Driver::woken`).
+(`Driver::woken`). [Drivers the Machine Wakes](drivers.md) explains both.
 
 ### A runner for good
 
@@ -410,90 +446,18 @@ process's. Link's bridge for every agent of a machine runs one a zone
 It reads the file again when it changes: an agent added starts, and
 one gone, or listed with other flags, stops once its firings have
 ended, holding `runner.lock` till then, so a runner after it never
-fires one of them again.
+fires one of them again. An agent whose `--definitions` file changed
+starts again the same way.
+
+### An agent that can't start
+
+One whose runner fails to start is tried again a second later, then
+after twice as long each time, a minute at most, and its log says why.
+The others fire meanwhile. Beside the list, in a file of the same name
+ending in `.health`, the runner says which agents' schedules run and
+which are down since when, for the bridge to tell their owners.
 
 ### What it doesn't run
 
 One in another zone, or with `--driver cron`, isn't run, and its log
 says why. With none listed and none left firing, it ends.
-
-## The address driver
-
-For a machine that runs an agent only while it answers: `--driver
-address --socket <socket>`, the socket the machine gives (on a machine
-that packs agents, its `scheduler.sock`). `tests/scheduler/address.rs` runs it
-through the program, the machine a stand-in on a Unix socket checking
-each proof.
-
-### Its post
-
-Whenever the jobs change, the scheduler posts when they're next due
-there (`Address::post`): a bridge's call (`link_sandbox_bridge::call_at`)
-proved as the agent `--as` names, with its key from the keyring
-(`--keyring`, else Link's), as each firing is. Its action is `{"next":
-<seconds since 1970>}`, or `{"next": null}` with none waiting,
-answered `{}` or `{"error": "<why>"}`.
-
-### When `serve` posts
-
-`serve` posts after each call except the read-only `list`, `read` and
-`schedules`; a post that fails makes the
-call an error that says the job is kept. Posts take turns on
-`post.lock`, each reading the jobs once it's its turn, so the machine's
-last word is the jobs' last state. A machine refusing a post (one
-proved as another agent, say) fails the wake.
-
-### One wake
-
-`run --driver address` is one wake: whatever woke the agent at that
-time runs it once, it fires what's due through the way in, waits for
-those firings to end, posts the next time, and returns. Nothing of it
-runs between firings, and `run --agents` and `cron install` refuse it.
-
-### A teammate elsewhere
-
-A message to a teammate on none of the machine's ways in
-(`--way-in-of`) goes to the machine the same way, proved as this agent,
-its action `{"firing": {"to": <the teammate's agent ID>, "firing": <the
-Firing>}}`, answered `{}` once the machine has taken it to carry
-wherever that agent is (`Address::send`).
-
-### Its answer
-
-Nothing waits for the teammate's answer, which comes back as a message
-of its own: its thread is the teammate's, as a teammate's answer is on
-a machine that holds both. The call that sent it reports it as coming
-back later.
-
-## The cron driver
-
-It's woken once a minute by the machine's calendar. Link's harness
-module runs `cron install`, labelled by the agent's ID, when the
-agent's specification says `[tool.scheduler] driver = "cron"`, and the bridge
-then runs no runner of its own.
-
-### `cron install` and `cron uninstall`
-
-`cron install --label <name> <run's flags>` writes a line of the user's
-crontab, ended by `# lnk-scheduler-tool <name>`, or on a Mac a
-LaunchAgent (`~/Library/LaunchAgents`) whose `StartCalendarInterval` is
-every minute, loaded with `launchctl` (asked nothing with
-`LNK_SERVICES=off`). Installing again replaces it, and `cron uninstall
---label <name>` takes it away.
-
-### Its output and paths
-
-Its output is added to `cron.log` in the state, and its paths must be
-absolute, since the calendar starts it from your home.
-
-### Missed minutes
-
-The calendar only wakes it: each job fires by its own time, in the
-scheduler's zone. A Mac that slept is woken once for the minutes it
-missed; cron starts nothing for them, and the next minute fires the
-missed jobs as `late` says.
-
-### `LNK_CRONTAB`
-
-`LNK_CRONTAB` names a program to stand in for `crontab`, on any
-machine, as the tests do (`tests/scheduler/cron.rs`).

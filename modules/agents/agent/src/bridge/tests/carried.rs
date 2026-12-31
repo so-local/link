@@ -5,8 +5,8 @@ use super::*;
 
 /// Through the agent's own socket, a file of a collection its sandbox
 /// only reads is never changed; through memory's, its `memory`
-/// collection and, where its notes are written, its notes are, and
-/// nothing else it only reads, another file of its instructions none.
+/// collection is, and nothing else it only reads: never its notes, and
+/// no file of its instructions.
 #[test]
 fn memory_changes_only_its_own_besides_what_the_agent_writes() {
     use link_store_contract::storage::{Collection, Supported};
@@ -15,12 +15,13 @@ fn memory_changes_only_its_own_besides_what_the_agent_writes() {
         )
         .unwrap();
     let plan = StoragePlan {
-        notes_most: None,
+        agent: "main".into(),
+        chats: Vec::new(),
         places: machine.resolve(&Default::default()),
         socket: PathBuf::from("/s"),
         data: PathBuf::from("/f"),
         write: vec!["work".into()],
-        memory: vec!["memory".into(), NOTES.into()],
+        memory: vec!["memory".into()],
     };
     let me = link_sandbox_binding::Identity {
         agent: "aaaaaaaaaaaa".into(),
@@ -46,25 +47,38 @@ fn memory_changes_only_its_own_besides_what_the_agent_writes() {
     };
     let agents = plan.driver_for_with(me.clone(), found);
     let memorys = plan.for_memory().driver_for_with(me.clone(), found);
-    for (path, collection) in [
-        ("memory/link-memory/manifest.json", Collection::Memory),
-        ("memory/notes.md", Collection::Memory),
-    ] {
-        assert!(agents(&me, collection, &write(path)).is_err(), "{path}");
-        assert!(memorys(&me, collection, &write(path)).is_ok(), "{path}");
-    }
-    assert!(memorys(&me, Collection::Skills, &write("skills/s/SKILL.md")).is_err());
-    // Notes require their own grant even beside the writable index.
-    let mut read_only = plan.clone();
-    read_only.memory.retain(|p| p != NOTES);
-    let read_only = read_only.for_memory();
-    assert!(!read_only.changes(NOTES));
-    assert!(read_only.changes("memory/link-memory/manifest.json"));
+    let index = "memory/link-memory/manifest.json";
+    assert!(agents(&me, Collection::Memory, None, &write(index)).is_err());
+    assert!(memorys(&me, Collection::Memory, None, &write(index)).is_ok());
+    assert!(memorys(&me, Collection::Skills, None, &write("skills/s/SKILL.md")).is_err());
+    // A batch is checked file by file as one write is: refused for any
+    // file of it the sandbox only reads, and for its notes.
+    let batch = |paths: &[&str]| link_store_contract::store::Request::FilesWrite {
+        agent: link_store_contract::store::Agent {
+            id: "aaaaaaaaaaaa".into(),
+            owner: "me@box".into(),
+        },
+        files: paths
+            .iter()
+            .map(|path| link_store_contract::store::Put {
+                path: (*path).into(),
+                data: String::new(),
+                version: 0,
+            })
+            .collect(),
+    };
+    assert!(memorys(&me, Collection::Memory, None, &batch(&[index])).is_ok());
+    assert!(agents(&me, Collection::Memory, None, &batch(&[index])).is_err());
+    assert!(memorys(&me, Collection::Memory, None, &batch(&[index, NOTES])).is_err());
+    // Its notes, beside the index it writes, never.
+    assert!(memorys(&me, Collection::Memory, None, &write(NOTES)).is_err());
+    assert!(!plan.for_memory().changes(NOTES));
     // Memory never changes the agent's instructions.
     assert!(
         memorys(
             &me,
             Collection::Instructions,
+            None,
             &write("instructions/base.md")
         )
         .is_err()
@@ -157,6 +171,7 @@ fn only_the_connections_the_harness_lacks_are_carried() {
     agent.connections.get_mut("discord").unwrap().about.bridged = true;
 
     let plan = Plan {
+        sleep: None,
         endpoint: "http://127.0.0.1:18800/acp".into(),
         key: "k".to_string().into(),
         proof: true,
@@ -357,4 +372,100 @@ fn a_storage_bridge_only_for_a_harness_keeping_the_layout() {
     assert_eq!(at.places.of(Collection::Instructions), "file");
     // A folder to check from, always: none checks nothing.
     assert!(real_folders(&PathBuf::from("chats"), &PathBuf::new()).is_err());
+}
+
+/// A place is noted before a chat's first event or its tools go there, and
+/// never for one that's only asked.
+#[test]
+fn a_place_is_noted_as_something_is_kept_there() {
+    use link_store_contract::storage::{Collection, Supported};
+    use link_store_contract::store::{Agent, Driver, Request};
+    if !crate::settings::tests::own_config() {
+        return;
+    }
+    let dir = link_test_kit::TempDir::new("noted-place");
+    let machine: Supported = toml::from_str("conversations = [\"afar\"]").unwrap();
+    let whose = Agent {
+        id: "aaaaaaaaaaaa".into(),
+        owner: "me@box".into(),
+    };
+    let me = link_sandbox_binding::Identity {
+        agent: whose.id.clone(),
+        service: String::new(),
+        owner: whose.owner.clone(),
+        teams: Vec::new(),
+    };
+    let thread = "chat:mainmainmain".to_string();
+    let narrows = Request::ToolsNarrow {
+        agent: whose.clone(),
+        thread: thread.clone(),
+        tools: Vec::new(),
+    };
+    let append = Request::Append {
+        agent: whose.clone(),
+        thread,
+        event: serde_json::json!({}),
+    };
+    let asks = Request::Threads { agent: whose };
+    for (name, request, noted) in [
+        ("asked", asks, false),
+        ("begun", append, true),
+        ("narrowed", narrows, true),
+    ] {
+        let plan = StoragePlan {
+            agent: name.into(),
+            chats: Vec::new(),
+            places: machine.resolve(&Default::default()),
+            socket: dir.join("s"),
+            data: dir.join("data"),
+            write: Vec::new(),
+            memory: Vec::new(),
+        };
+        let driver_for = plan.driver_for_with(me.clone(), |place, dir| {
+            Ok(Driver::at(place, "/bin/true".into(), dir))
+        });
+        driver_for(&me, Collection::Conversations, None, &request).unwrap();
+        let at = crate::settings::records::chats_at(name).unwrap();
+        assert_eq!(at.contains(&"afar".to_string()), noted, "{name}: {at:?}");
+    }
+}
+
+/// Stopped, an agent's storage bridge lets go of both its sockets and ends
+/// both threads: a bridge carries an agent anew at each start of it, so one
+/// left would add up until it can open nothing.
+#[test]
+fn a_stop_ends_the_storage_bridge_and_memorys_way_in() {
+    let dir = link_test_kit::TempDir::new("storage-stops");
+    let supported: link_store_contract::storage::Supported =
+        toml::from_str("conversations = [\"sqlite\"]").unwrap();
+    let plan = StoragePlan {
+        agent: "main".into(),
+        chats: Vec::new(),
+        places: supported.resolve(&Default::default()),
+        socket: dir.join("s"),
+        data: dir.join("data"),
+        write: Vec::new(),
+        memory: Vec::new(),
+    };
+    let me = link_sandbox_binding::Identity {
+        agent: "aaaaaaaaaaaa".into(),
+        service: String::new(),
+        owner: "me@box".into(),
+        teams: Vec::new(),
+    };
+    let memory = dir.join("m");
+    let mut carrying = Carrying::none();
+    carrying.stop.store(false, Ordering::Relaxed);
+    let serving = carrying::serve_storage(me, &plan, &memory, carrying.stop.clone()).unwrap();
+    let sockets = [plan.socket.clone(), memory];
+    let reached = |at: &PathBuf| std::os::unix::net::UnixStream::connect(at).is_ok();
+    assert!(sockets.iter().all(reached));
+    let (at, threads): (Vec<_>, Vec<_>) = serving.into_iter().unzip();
+    carrying.store = at;
+    carrying.stop();
+    assert!(!sockets.iter().any(reached), "one still takes calls");
+    link_test_kit::eventually("both to end", Duration::from_secs(20), || {
+        threads.iter().all(std::thread::JoinHandle::is_finished)
+    });
+    assert_eq!(threads.len(), 2);
 }

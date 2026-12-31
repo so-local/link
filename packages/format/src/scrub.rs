@@ -1,12 +1,13 @@
 //! What leaves the machine in `lnk issue create`, scrubbed in two passes. The
 //! first is by type and certain: a [`Name`] a person chose is its kind and
 //! a number, the same all through the issue; a [`Path`] under home is
-//! `~/...`, anywhere else `<path>`; an [`Address`] is `<address>`; a
-//! secret was never there. The second is by pattern, over text that came
-//! from elsewhere: the home folder, the username, the hostname, IP and
-//! email addresses and anything shaped like a token, each its kind in
-//! angle brackets, and a line that still looks like a secret left out
-//! whole. It errs to removing: a line too few costs a question, a secret
+//! `~/...`, anywhere else `<path>`; an [`Address`] is `<address>`; what
+//! was typed after a command's own words is its flag's kind and a number;
+//! a secret was never there. The second is by pattern, over text that came
+//! from elsewhere: the home folder, any other folder but the system's own,
+//! links, the username, the hostname, IP and email addresses and anything
+//! shaped like a token, each its kind in angle brackets, and a line that
+//! still looks like a secret left out whole. It errs to removing: a line too few costs a question, a secret
 //! too many can't be taken back.
 //!
 //! [`Name`]: crate::Name
@@ -17,6 +18,9 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 
 use crate::{Command, Span, Value, Word};
+
+mod routes;
+use routes::{api_route, queries, query};
 
 /// What the scrubber takes for a secret, from `scrub.toml`.
 #[derive(Debug, serde::Deserialize)]
@@ -32,6 +36,27 @@ struct Shapes {
     code_digits: usize,
     /// How many words from a code word its digits may be.
     code_reach: usize,
+    /// The longest part a name made of words has between its dashes.
+    name_part_longest: usize,
+    /// The kinds a typed value's or block's JSON says that hold no name.
+    value_kinds: Vec<String>,
+    /// The kinds of name a module of Link's has.
+    module_kinds: Vec<String>,
+    /// The other kinds of name there are, which a flag may be.
+    name_kinds: Vec<String>,
+    /// The words an argument may be that are no one's name.
+    plain_arguments: Vec<String>,
+    /// The routes of model APIs and runtimes, alike on every machine.
+    api_routes: Vec<String>,
+    /// The pairs of a route's query that say nothing private.
+    api_queries: Vec<String>,
+    /// The folders of `/` that are the system's own, alike on every
+    /// machine.
+    system_folders: Vec<String>,
+    /// The system's own files in any other folder.
+    system_files: Vec<String>,
+    /// How a file's name of two parts ends, which a host's could too.
+    file_endings: Vec<String>,
 }
 
 /// The shapes, read once.
@@ -67,7 +92,7 @@ pub fn secret_shaped(text: &str) -> Option<&'static str> {
         text.split(apart)
             .map(|word| word.trim_end_matches(['.', ':', '!', '?']))
     };
-    if words().any(|word| token(word) && !ordinary(word)) {
+    if words().any(|word| signed_in(word) || bot_key(word) || token(word) && !ordinary(word)) {
         return Some("it holds something shaped like a credential");
     }
     if words().any(identity_number) {
@@ -101,7 +126,8 @@ pub fn secret_shaped(text: &str) -> Option<&'static str> {
 
 /// A word shaped like a credential that's ordinary all the same: a path
 /// from a folder (`/`, `~/`, `./`, `../`) none of whose names is shaped
-/// like one, a UUID, or a commit's or a file's hash (40 or 64 hex digits).
+/// like one, a UUID, a commit's or a file's hash (40 or 64 hex digits),
+/// or a name made of words ([`worded`]).
 fn ordinary(word: &str) -> bool {
     let path = ["/", "~/", "./", "../"]
         .iter()
@@ -111,7 +137,47 @@ fn ordinary(word: &str) -> bool {
     let parts: Vec<&str> = word.split('-').collect();
     let uuid = parts.iter().map(|p| p.len()).eq([8, 4, 4, 4, 12]) && parts.iter().all(|p| hex(p));
     let hash = matches!(word.len(), 40 | 64) && hex(word);
-    path || uuid || hash
+    path || uuid || hash || worded(word)
+}
+
+/// A name made of words, as Link's names are (`fail-service-killed-c6106d7a`):
+/// lowercase letters, digits and dashes, at least two of its parts words
+/// of letters alone, and no part longer than a word or a short ID runs. A
+/// credential's random letters make no such words.
+fn worded(word: &str) -> bool {
+    let parts: Vec<&str> = word.split('-').collect();
+    let lower = word
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-');
+    let words = parts
+        .iter()
+        .filter(|p| p.len() >= 3 && p.chars().all(|c| c.is_ascii_lowercase()))
+        .count();
+    lower
+        && words >= 2
+        && parts
+            .iter()
+            .all(|p| (1..=shapes().name_part_longest).contains(&p.len()))
+}
+
+/// An address that signs in with a password, `postgres://link:pw@db/link`:
+/// a scheme, then a user and a password before an `@`.
+fn signed_in(word: &str) -> bool {
+    word.split_once("://")
+        .and_then(|(_, rest)| rest.split(['/', '?', '#']).next()?.rsplit_once('@'))
+        .is_some_and(|(user, _)| user.split_once(':').is_some_and(|(_, pw)| !pw.is_empty()))
+}
+
+/// A bot's key, its number and then its secret (`123456789:AAHdq...`), on
+/// its own or in an address (`https://.../bot123456789:AAHdq.../getMe`).
+fn bot_key(word: &str) -> bool {
+    word.split('/').any(|part| {
+        part.trim_start_matches("bot")
+            .split_once(':')
+            .is_some_and(|(number, key)| {
+                number.len() >= 8 && number.chars().all(|c| c.is_ascii_digit()) && token(key)
+            })
+    })
 }
 
 /// A United States Social Security number's shape: `123-45-6789`.
@@ -128,6 +194,8 @@ pub struct Scrub {
     user: Option<String>,
     host: Option<String>,
     names: RefCell<Vec<(String, String)>>,
+    /// The modules Link publishes, by their IDs.
+    modules: Vec<String>,
 }
 
 impl Scrub {
@@ -155,7 +223,29 @@ impl Scrub {
             user: word(user),
             host: word(host),
             names: RefCell::default(),
+            modules: Vec::new(),
         }
+    }
+
+    /// With the IDs of the modules Link publishes, from whoever lists
+    /// them: which harness, tool, connection or memory engine it was is
+    /// then said, since its name is Link's, no one's own.
+    pub fn publishing(mut self, modules: impl IntoIterator<Item = String>) -> Self {
+        self.modules = modules.into_iter().collect();
+        self
+    }
+
+    /// Whether `name`, a `kind`, is a module Link publishes: by its ID
+    /// (`hermes`), or without its kind (`run` for `run-tool`). Link's own
+    /// of a kind is `link`.
+    pub(crate) fn published(&self, kind: &str, name: &str) -> bool {
+        let name = name.to_lowercase();
+        let of_kind = format!("{name}-{kind}");
+        shapes().module_kinds.iter().any(|k| k == kind)
+            && self
+                .modules
+                .iter()
+                .any(|id| *id == name || *id == of_kind || name == "link")
     }
 
     /// Every name met, by kind and name, with what stands in for it.
@@ -170,7 +260,8 @@ impl Scrub {
             .collect()
     }
 
-    /// `<agent 1>`: the first agent met, the same each time.
+    /// `<agent 1>`: the first agent met, the same each time. A module Link
+    /// publishes is its name.
     fn name(&self, kind: &str, name: &str) -> String {
         let mut names = self.names.borrow_mut();
         if !names.iter().any(|(k, n)| k == kind && n == name) {
@@ -181,7 +272,10 @@ impl Scrub {
             .filter(|(k, _)| k == kind)
             .position(|(_, n)| n == name)
             .map_or(1, |i| i + 1);
-        format!("<{kind} {n}>")
+        match self.published(kind, name) {
+            true => name.to_string(),
+            false => format!("<{kind} {n}>"),
+        }
     }
 
     /// The names in `spans`, met in order, so text read later knows them.
@@ -236,26 +330,119 @@ impl Scrub {
         }
     }
 
-    /// A command as it shows, its fixed words kept and each value read as
-    /// text from elsewhere.
+    /// A command as it shows, its own words and its flags kept. A flag's
+    /// value is a name of the flag's kind (`--agent otter`), any other
+    /// value an argument, and a program's own arguments, after `--`, aren't
+    /// shown. A command none of whose words are known to be its own
+    /// ([`Command::worded`]) has those not after a flag read as text from
+    /// elsewhere.
     pub fn command(&self, c: &Command) -> String {
-        c.words()
+        let worded = c
+            .words()
             .iter()
-            .map(|w| match w {
-                Word::Fixed(f) => f.clone(),
-                Word::Placeholder(p) => format!("<{p}>"),
-                Word::Value(v) => self.line(v).unwrap_or_else(|| "<left out>".into()),
-            })
-            .collect::<Vec<_>>()
-            .join(" ")
+            .any(|w| matches!(w, Word::Fixed(f) if !f.starts_with('-')));
+        let mut shown = Vec::new();
+        let mut flag = None;
+        for (at, word) in c.words().iter().enumerate() {
+            let (text, own) = match word {
+                Word::Fixed(text) => (text, true),
+                Word::Value(text) => (text, false),
+                Word::Placeholder(name) => {
+                    flag = None;
+                    shown.push(format!("<{name}>"));
+                    continue;
+                }
+            };
+            if text == "--" {
+                shown.push(text.clone());
+                if at + 1 < c.words().len() {
+                    shown.push("<arguments>".into());
+                }
+                break;
+            }
+            let after = flag.take();
+            shown.push(match text.split_once('=') {
+                _ if own => {
+                    flag = text.strip_prefix('-');
+                    text.clone()
+                }
+                Some((name, given)) if name.starts_with('-') && !joined(name) => {
+                    format!("{name}={}", self.given(name, given))
+                }
+                _ if text.parse::<f64>().is_ok() => text.clone(),
+                // A short flag no parser said the rest of: `-a` with a
+                // value joined to it, or switches, which look the same.
+                _ if joined(text) => {
+                    let (name, value) = text.split_at(2);
+                    format!("{name}{}", self.given("argument", value))
+                }
+                _ if text.starts_with('-') => {
+                    flag = Some(text);
+                    self.shown(text)
+                }
+                _ => match after {
+                    Some(flag) => self.given(flag, text),
+                    None if worded => self.given("argument", text),
+                    None => self.shown(text),
+                },
+            });
+        }
+        shown.join(" ")
+    }
+
+    /// [`Scrub::line`], or that it was left out.
+    fn shown(&self, text: &str) -> String {
+        self.line(text).unwrap_or_else(|| "<left out>".into())
+    }
+
+    /// What a person gave a command as `flag` (`--agent`): a number and a
+    /// word that's no one's name as it is, else what stands in for it.
+    fn given(&self, flag: &str, text: &str) -> String {
+        if secret_like(&text.to_lowercase()) {
+            return "<left out>".into();
+        }
+        // `-a`, of a flag no parser said the name of, says no kind.
+        let kind_of = match flag.trim_start_matches('-') {
+            kind if kind.len() > 1 => kind,
+            _ => "argument",
+        };
+        // A flag that's no kind of name (`--from`) takes one met of any,
+        // one a person chose before a module's.
+        let shapes = shapes();
+        let mut kinds = shapes.name_kinds.iter().chain(&shapes.module_kinds);
+        let exact = kinds.any(|kind| kind == kind_of);
+        let met = self
+            .names
+            .borrow()
+            .iter()
+            .filter(|(kind, name)| name == text && (!exact || kind == kind_of))
+            .min_by_key(|(kind, name)| self.published(kind, name))
+            .cloned();
+        if let Some((kind, name)) = met {
+            return self.name(&kind, &name);
+        }
+        let plain = &shapes.plain_arguments;
+        if text.is_empty() || text.parse::<f64>().is_ok() || plain.iter().any(|w| w == text) {
+            return text.into();
+        }
+        match kind(text) {
+            Some(kind) => kind,
+            None if address(text, false) => "<address>".into(),
+            None if text.contains('/') => self.path(text),
+            None => self.name(kind_of, text),
+        }
     }
 
     /// `~/...` under home, `<path>` anywhere else.
     fn path(&self, path: &str) -> String {
+        let path = &crate::clean(path);
+        let own = |rest: &str| format!("~/{}", self.shown(rest));
         match &self.home {
+            _ if path == "~" => "~".into(),
+            _ if path.starts_with("~/") => own(&path[2..]),
             Some(home) if path == home => "~".into(),
             Some(home) => match path.strip_prefix(&format!("{home}/")) {
-                Some(rest) => format!("~/{}", self.line(rest).unwrap_or_else(|| "<path>".into())),
+                Some(rest) => own(rest),
                 None => "<path>".into(),
             },
             None => "<path>".into(),
@@ -268,18 +455,21 @@ impl Scrub {
         if secret_like(&line.to_lowercase()) {
             return None;
         }
-        Some(self.patterns(line))
+        Some(self.patterns(line, false))
     }
 
-    /// `line` with its home, names, patterns, username and hostname each
-    /// stood in for.
-    fn patterns(&self, line: &str) -> String {
+    /// `line` with its home, places, names, patterns, username and
+    /// hostname each stood in for. `hosts`: a bare host's name too.
+    fn patterns(&self, line: &str, hosts: bool) -> String {
         let mut line = line.to_string();
         if let Some(home) = &self.home {
             line = line.replace(&format!("{home}/"), "~/");
             line = replace_word(&line, home, "~");
         }
-        let names = self.names.borrow().clone();
+        line = words(&whole_paths(&queries(&line)), |word| place(word, hosts));
+        // The longest first: one may hold another.
+        let mut names = self.names.borrow().clone();
+        names.sort_by_key(|(_, name)| std::cmp::Reverse(name.len()));
         for (kind, name) in names {
             line = replace_word(&line, &name, &self.name(&kind, &name));
         }
@@ -301,25 +491,65 @@ impl Scrub {
 
     /// A diagnosis's `--json` (typed blocks), scrubbed: each value by its
     /// type as its JSON says it (`{"path": ...}`, `{"address": ...}`, a
-    /// name met as `{"agent": ...}`), every other string by pattern, and
-    /// how many strings were left out.
+    /// name of any kind as `{"agent": ...}`), every other string by
+    /// pattern, a bare host's name among them, and how many strings were
+    /// left out.
     pub fn json(&self, value: &mut serde_json::Value) -> usize {
+        self.meet_json(value);
+        self.typed_json(value)
+    }
+
+    /// The names in `value`, met first, so text before one stands in too.
+    fn meet_json(&self, value: &serde_json::Value) {
         use serde_json::Value as Json;
         match value {
-            Json::String(text) => match self.line(text) {
-                Some(line) => {
-                    *text = line;
-                    0
+            Json::Array(items) => items.iter().for_each(|v| self.meet_json(v)),
+            Json::Object(map) => {
+                if let Some((kind, name)) = named(map) {
+                    self.name(kind, name);
                 }
-                None => {
-                    *text = "<left out>".into();
-                    1
+                map.values().for_each(|v| self.meet_json(v));
+            }
+            _ => {}
+        }
+    }
+
+    fn typed_json(&self, value: &mut serde_json::Value) -> usize {
+        use serde_json::Value as Json;
+        match value {
+            Json::String(text) if secret_like(&text.to_lowercase()) => {
+                *text = "<left out>".into();
+                1
+            }
+            // A value that opens with a route and its query is one, spaces
+            // and all.
+            Json::String(text)
+                if text.starts_with('/')
+                    && text.split_once('?').is_some_and(|(at, _)| api_route(at)) =>
+            {
+                if let Some((at, asked)) = text.split_once('?') {
+                    *text = format!("{at}?{}", query(asked));
                 }
-            },
-            Json::Array(items) => items.iter_mut().map(|v| self.json(v)).sum(),
+                0
+            }
+            // A value that opens with a private path is one, spaces and
+            // all: nothing in it says where the path ends.
+            Json::String(text)
+                if text.starts_with('/')
+                    && private(text).is_some()
+                    && self.path(text) == "<path>" =>
+            {
+                *text = "<path>".into();
+                0
+            }
+            Json::String(text) => {
+                *text = self.patterns(text, true);
+                0
+            }
+            Json::Array(items) => items.iter_mut().map(|v| self.typed_json(v)).sum(),
             Json::Object(map) if map.len() == 1 => {
+                let known = named(map).is_some();
                 let (key, inner) = map.iter_mut().next().expect("one entry");
-                let known = self.names.borrow().iter().any(|(k, _)| k == key);
                 match (key.as_str(), inner) {
                     ("path", Json::String(p)) => {
                         *p = self.path(p);
@@ -333,10 +563,10 @@ impl Scrub {
                         *name = self.name(key, name);
                         0
                     }
-                    (_, inner) => self.json(inner),
+                    (_, inner) => self.typed_json(inner),
                 }
             }
-            Json::Object(map) => map.values_mut().map(|v| self.json(v)).sum(),
+            Json::Object(map) => map.values_mut().map(|v| self.typed_json(v)).sum(),
             _ => 0,
         }
     }
@@ -356,24 +586,260 @@ impl Scrub {
     }
 }
 
-/// What a word stands in as, when it's one of the patterns: `<ip>`,
-/// `<email>`, `<token>`.
-fn pattern(word: &str) -> Option<&'static str> {
+/// The kind and name a typed value's JSON says: an object of one member
+/// that's a string, unless the member is a value's own kind. So a kind of
+/// name added later is one here.
+fn named(map: &serde_json::Map<String, serde_json::Value>) -> Option<(&String, &str)> {
+    let (kind, name) = map.iter().next().filter(|_| map.len() == 1)?;
+    let known = shapes().value_kinds.contains(kind);
+    name.as_str().filter(|_| !known).map(|name| (kind, name))
+}
+
+/// Whether `text` is a one-letter flag with more joined to it (`-aotter`).
+fn joined(text: &str) -> bool {
+    let mut chars = text.chars();
+    chars.next() == Some('-')
+        && chars.next().is_some_and(|c| c.is_ascii_alphanumeric())
+        && chars.next().is_some()
+}
+
+/// What a word that says where something is stands in as: an address by
+/// its scheme, after `tcp/` or `udp/` with a port or as an IP address, or
+/// with `hosts` by its name alone, `<address>`; a folder or a file
+/// outside home and the system's own folders, `<path>`.
+fn place(word: &str, hosts: bool) -> Option<String> {
     let bare = word.trim_end_matches(['.', ':']);
-    if ipv4(bare) || ipv6(bare) {
-        return Some("<ip>");
+    if address(bare, hosts) {
+        return Some("<address>".into());
     }
-    if let Some((user, domain)) = bare.split_once('@')
-        && !user.is_empty()
-        && domain.contains('.')
-        && !domain.starts_with('.')
+    if let Some((by, at)) = bare.split_once('/')
+        && matches!(by.trim_end_matches(['4', '6']), "tcp" | "udp")
     {
-        return Some("<email>");
+        let ported = at
+            .rsplit_once(':')
+            .filter(|(_, port)| port.parse::<u16>().is_ok());
+        if ported.is_some_and(|(host, _)| !on_this_machine(host)) || ipv4(at) || ipv6(at) {
+            return Some(format!("{by}/<address>"));
+        }
     }
-    if token(bare) {
-        return Some("<token>");
+    let (scheme, bare) = match bare.split_once("://") {
+        // A file's or a socket's, on this machine.
+        Some((scheme, rest)) => match rest.strip_prefix("localhost").unwrap_or(rest) {
+            path if path.starts_with('/')
+                && (path == rest || matches!(scheme, "file" | "unix")) =>
+            {
+                (format!("{scheme}://"), path)
+            }
+            // A link to this machine alone (`http://localhost:3000/`).
+            _ => return None,
+        },
+        None => (String::new(), bare),
+    };
+    // A place in a file (`:97`) and a list of folders keep their parts.
+    let parts: Vec<&str> = bare.split(':').collect();
+    let replaced = |part: &&str| match private(part) {
+        Some(before) => format!("{before}<path>"),
+        None => part.to_string(),
+    };
+    parts
+        .iter()
+        .any(|part| private(part).is_some())
+        .then(|| scheme + &parts.iter().map(replaced).collect::<Vec<_>>().join(":"))
+}
+
+/// What's before the private path `part` holds, when it holds one: nothing,
+/// a flag it's joined to (`-C/srv/x`) or a sign (`@/srv/x`). A path in the
+/// system's own folders, or a known API's (`/v1/messages`), is alike on
+/// every machine.
+fn private(part: &str) -> Option<&str> {
+    let (before, path) = part.split_at(part.find('/')?);
+    let flag = before
+        .strip_prefix('-')
+        .is_some_and(|name| name.chars().all(|c| c.is_ascii_alphabetic()));
+    let whole = flag || before.chars().all(|c| "@+!&#%".contains(c));
+    let shapes = shapes();
+    let top = path.trim_start_matches('/').split('/').next()?;
+    let alike = top.is_empty()
+        || api_route(path)
+        || shapes.system_folders.iter().any(|f| f == top)
+        || shapes.system_files.iter().any(|f| f == path);
+    (whole && !alike).then_some(before)
+}
+
+/// `text`, each path stood in for whole that a space or a bracket would
+/// part: one in quotes (`'/srv/our notes'`), and one that goes on past a
+/// space, as a later part of it (`/srv/our notes/a`) or what's said of it
+/// (`/srv/our notes: No such file`) shows.
+fn whole_paths(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(['/', '\'', '"', '`']) {
+        let (before, from) = rest.split_at(at);
+        out.push_str(before);
+        let apart = |c: char| c.is_whitespace() || "([{<=,;|".contains(c);
+        let alone = out.is_empty() || out.ends_with(apart);
+        let quote = from.chars().next().filter(|c| *c != '/');
+        let inner = &from[quote.map_or(0, char::len_utf8)..];
+        out.extend(quote);
+        rest = inner;
+        let end = match quote {
+            Some(quote) => inner.find(quote),
+            None => spaced(inner),
+        };
+        if (quote.is_some() || alone)
+            && inner.starts_with('/')
+            && let Some(end) = end
+            && let Some(stand_in) = place(&inner[..end], false)
+        {
+            // The rest of a path is stood in for with it, whatever's in it.
+            out.push_str(match quote {
+                Some(_) => &stand_in,
+                None => "<path>",
+            });
+            rest = &inner[end..];
+        } else if quote.is_none() {
+            out.push('/');
+            rest = &inner[1..];
+        }
     }
-    None
+    out + rest
+}
+
+/// Where the path `text` opens with ends, when it goes on past a space. A
+/// file's ending (`/srv/x.py`) ends it, and so does anything but a word.
+fn spaced(text: &str) -> Option<usize> {
+    let run = text
+        .find(|c: char| c != ' ' && (c.is_whitespace() || "\"'`()[]{}<>,;=|".contains(c)))
+        .unwrap_or(text.len());
+    let mut end = None;
+    let mut at = 0;
+    for (n, word) in text[..run].split(' ').enumerate() {
+        let next = at + word.len();
+        let named = word
+            .rsplit('/')
+            .next()
+            .is_some_and(|name| name.contains('.'));
+        let goes_on = n > 0 && word.contains('/') && !word.contains("//");
+        if n > 0 && (word.is_empty() || word.starts_with(['/', '~', '-', '.'])) {
+            break;
+        }
+        if goes_on || n > 0 && word.ends_with(':') {
+            end = Some(at + word.trim_end_matches([':', '.']).len());
+        }
+        if named || word.ends_with(':') {
+            break;
+        }
+        at = next + 1;
+    }
+    end
+}
+
+/// Whether `word` is an address beyond this machine: a link
+/// (`https://...`), or with `hosts` a host's name (`*.example.com:443`).
+/// A file's name (`notes.md`) reads as a host's, so `hosts` is for text
+/// whose loss costs less than a name kept.
+fn address(word: &str, hosts: bool) -> bool {
+    let (scheme, rest) = match word.split_once("://") {
+        Some((_, rest)) => (true, rest),
+        None => (false, word),
+    };
+    if signed_in(word) {
+        return true;
+    }
+    let host = rest.split(['/', '?', '#']).next().unwrap_or(rest);
+    let host = host.split(':').next().unwrap_or(host);
+    if scheme {
+        return !host.is_empty() && !on_this_machine(host);
+    }
+    let labels: Vec<&str> = host.trim_start_matches("*.").split('.').collect();
+    let label = |l: &&str| {
+        !l.is_empty()
+            && !l.starts_with('-')
+            && l.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+    };
+    let file = labels.len() == 2
+        && shapes()
+            .file_endings
+            .iter()
+            .any(|ending| labels.last() == Some(&ending.as_str()));
+    hosts
+        && !file
+        && labels.len() >= 2
+        && labels.iter().all(label)
+        && labels
+            .last()
+            .is_some_and(|l| l.len() >= 2 && l.chars().all(|c| c.is_ascii_alphabetic()))
+}
+
+/// Whether `host` names this machine alone.
+fn on_this_machine(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "0.0.0.0" | "[::1]")
+}
+
+/// What a word stands in as, when it's one of the patterns: `<ip>`,
+/// `<email>`, `<user>@<host>`, `<token>`; or the word, each part of a path in it that's
+/// shaped like a token stood in for.
+fn pattern(word: &str) -> Option<String> {
+    kind(word).or_else(|| {
+        let bare = word.trim_end_matches(['.', ':']);
+        let secret = |name: &str| name.split(['.', ':', '@']).any(token);
+        bare.split('/').any(secret).then(|| {
+            bare.split('/')
+                .map(|name| if secret(name) { "<token>" } else { name })
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+    })
+}
+
+fn kind(word: &str) -> Option<String> {
+    let bare = word.trim_end_matches(['.', ':']);
+    if let Some(ip) = ip(bare) {
+        return Some(ip);
+    }
+    if let Some(login) = login(bare) {
+        return Some(login);
+    }
+    token(bare).then(|| "<token>".into())
+}
+
+/// `<ip>` for an IP address, and the size of the network it's of
+/// (`10.1.2.0/24`), without its interface (`%eth0`) or a path after it.
+fn ip(word: &str) -> Option<String> {
+    let (host, rest) = word.split_at(word.find(['/', '%']).unwrap_or(word.len()));
+    let size = rest.rsplit_once('/').map(|(_, size)| size);
+    (ipv4(host) || ipv6(host)).then(|| match size {
+        Some(size) if !size.is_empty() && size.chars().all(|c| c.is_ascii_digit()) => {
+            format!("<ip>/{size}")
+        }
+        _ => "<ip>".into(),
+    })
+}
+
+/// `<email>` for an email address, or `<user>@<host>` for who's logged in
+/// where (`root@acme-box`, `ada@laptop:~$`). A version isn't a host
+/// (`openclaw@2026.10.2`).
+fn login(word: &str) -> Option<String> {
+    let (user, at) = word.split_once('@')?;
+    let (host, rest) = at.split_at(at.find([':', '/']).unwrap_or(at.len()));
+    let plain = |c: char| c.is_ascii_alphanumeric() || "-_".contains(c);
+    if user.is_empty() || host.is_empty() || host.starts_with('.') {
+        return None;
+    }
+    if ipv4(host) {
+        return Some("<user>@<ip>".into());
+    }
+    let last = host.rsplit('.').next().unwrap_or(host);
+    match host.contains('.') {
+        true => (!last.chars().all(|c| c.is_ascii_digit())).then(|| "<email>".into()),
+        false => (!user.contains('/')
+            && host.starts_with(|c: char| c.is_ascii_alphabetic())
+            && host.chars().all(plain))
+        .then(|| match rest.starts_with(":~") {
+            true => format!("<user>@<host>{rest}"),
+            false => "<user>@<host>".into(),
+        }),
+    }
 }
 
 fn ipv4(word: &str) -> bool {
@@ -393,6 +859,16 @@ fn ipv6(word: &str) -> bool {
         .next()
         .unwrap_or(word);
     let colons = word.matches(':').count();
+    // A port after one of IPv4's (`::ffff:10.0.0.1:443`) is no part of it.
+    let word = match word.rsplit_once(':') {
+        Some((before, _)) if before.rsplit_once(':').is_some_and(|(_, last)| ipv4(last)) => before,
+        _ => word,
+    };
+    // One of IPv4's in IPv6's form ends as itself (`::ffff:10.0.0.1`).
+    let word = match word.rsplit_once(':') {
+        Some((before, last)) if ipv4(last) => before,
+        _ => word,
+    };
     word != "::1"
         && (word.contains("::") || colons >= 5)
         && colons >= 2
@@ -411,13 +887,34 @@ fn token(word: &str) -> bool {
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || "-_+/=".contains(c))
         && word.chars().any(|c| c.is_ascii_digit())
-        && word.chars().any(|c| c.is_ascii_alphabetic());
+        && word.chars().any(|c| c.is_ascii_alphabetic())
+        && !read(word.strip_prefix('/').unwrap_or(word));
     known || long
+}
+
+/// Whether `word` reads as words and numbers, as a model's ID does
+/// (`anthropic/claude-haiku-5-5`): lowercase, each part no longer than a
+/// name's, letters then digits or digits then letters, and one a word.
+fn read(word: &str) -> bool {
+    let part = |part: &str| {
+        let turns = part
+            .as_bytes()
+            .windows(2)
+            .filter(|two| two[0].is_ascii_digit() != two[1].is_ascii_digit())
+            .count();
+        (1..=shapes().name_part_longest).contains(&part.len())
+            && turns <= 1
+            && part
+                .chars()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    };
+    let says = |part: &str| part.len() >= 3 && part.chars().all(|c| c.is_ascii_lowercase());
+    word.split(['-', '/', '_']).all(part) && word.split(['-', '/', '_']).any(says)
 }
 
 /// `text` with each word `stand_in` names replaced by what it stands in
 /// as: a word is what lies between spaces, quotes and brackets.
-fn words(text: &str, stand_in: impl Fn(&str) -> Option<&'static str>) -> String {
+fn words(text: &str, stand_in: impl Fn(&str) -> Option<String>) -> String {
     let apart = |c: char| c.is_whitespace() || "\"'`()[]{}<>,;=|".contains(c);
     let mut out = String::new();
     let mut word = String::new();
@@ -425,7 +922,7 @@ fn words(text: &str, stand_in: impl Fn(&str) -> Option<&'static str>) -> String 
         match stand_in(word) {
             Some(kind) => {
                 let end = word.len() - word.trim_end_matches(['.', ':']).len();
-                out.push_str(kind);
+                out.push_str(&kind);
                 out.push_str(&word[word.len() - end..]);
             }
             None => out.push_str(word),
@@ -469,176 +966,4 @@ fn replace_word(text: &str, word: &str, with: &str) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{Address, Name, Path, sentence};
-
-    /// A secret is told by its words, its shape, or a code beside the
-    /// word for it; plain facts, numbers among them, are not.
-    #[test]
-    fn the_shapes_read() {
-        let shapes = shapes();
-        assert!(shapes.code_digits > 0 && shapes.code_reach > 0);
-        assert!(!shapes.secret_like.is_empty() && !shapes.code_words.is_empty());
-        let lower = |words: &[String]| words.iter().all(|w| *w == w.to_lowercase());
-        assert!(lower(&shapes.secret_like) && lower(&shapes.code_words));
-    }
-
-    #[test]
-    fn a_secret_is_told_by_its_words_or_shape() {
-        for secret in [
-            "The wifi password is hunter2.",
-            "API_KEY is in the drawer",
-            "Use sk-abcdefghijklmnopqrstuv for the account.",
-            "token: 12ab34cd56ef78gh90ij12kl",
-            "The locker code is 4821.",
-            "Gym locker code: 4821",
-            "My PIN is 0042",
-            "Card number 4111 1111 1111 1111",
-            "locker combo 4821",
-            "pw: hunter2",
-            "Her SSN is 123-45-6789.",
-            "4821 is the garage code",
-            "key /home/ada/abcdefghijklmnopqrstuvwxyz0123456789",
-        ] {
-            assert!(secret_shaped(secret).is_some(), "{secret}");
-        }
-        for fact in [
-            "Maya is my sister.",
-            "Pin the tomatoes to the trellis.",
-            "The dentist is at 4 pm on the 21st, room 302.",
-            "Favorite color is teal.",
-            "The locker is by the door.",
-            "Pin the tomatoes to the trellis by room 302.",
-            "The project is at /srv/projects/2024backups/archive",
-            "Run id 123e4567-e89b-12d3-a456-426614174000 failed.",
-            "Fixed in commit 4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39.",
-            "The PIN pad is by the door, in building 1200 on the far side.",
-        ] {
-            assert_eq!(secret_shaped(fact), None, "{fact}");
-        }
-    }
-
-    fn scrub() -> Scrub {
-        Scrub::new(
-            Some(PathBuf::from("/home/ada")),
-            Some("ada".into()),
-            Some("ada-laptop\n".into()),
-        )
-    }
-
-    #[test]
-    fn a_diagnosis_is_scrubbed_by_its_json_types() {
-        let s = scrub();
-        s.know("agent", "my-otter");
-        let mut doc = serde_json::json!({"blocks": [{"fields": [
-            ["Name", {"agent": "my-otter"}],
-            ["Files", {"path": "/home/ada/Link/agents/my-otter"}],
-            ["Reached at", {"address": "203.0.113.4:22"}],
-            ["Said", "token=abc"],
-            ["Log", "ada ran it on ada-laptop"],
-        ]}], "exit": 0});
-        assert_eq!(s.json(&mut doc), 1);
-        let shown = doc.to_string();
-        assert!(shown.contains(r#"{"agent":"<agent 1>"}"#), "{shown}");
-        assert!(shown.contains("~/Link/agents/<agent 1>"), "{shown}");
-        assert!(
-            shown.contains("<address>") && shown.contains("<left out>"),
-            "{shown}"
-        );
-        assert!(shown.contains("<user> ran it on <host>"), "{shown}");
-        assert!(
-            !shown.contains("ada") && !shown.contains("203.0"),
-            "{shown}"
-        );
-    }
-
-    #[test]
-    fn values_are_scrubbed_by_type() {
-        let s = scrub();
-        let otter = Name::new("agent", "my-otter");
-        let said = sentence!(
-            "Couldn't start {} or {} in {} from {}, at {}.",
-            &otter,
-            Name::new("agent", "beaver"),
-            Path::new("/home/ada/Link/agents/my-otter"),
-            Path::new("/srv/private/data"),
-            Address::new("203.0.113.4:22"),
-        );
-        s.meet(&said.0);
-        assert_eq!(
-            s.spans(&said.0),
-            "Couldn't start <agent 1> or <agent 2> in ~/Link/agents/<agent 1> from <path>, at <address>."
-        );
-        assert_eq!(
-            s.spans(&sentence!("Again {}.", &otter).0),
-            "Again <agent 1>."
-        );
-    }
-
-    /// A sentence adopted from an error is words alone: they're scrubbed
-    /// by pattern, as text from elsewhere is.
-    #[test]
-    fn an_adopted_sentence_is_scrubbed_by_pattern() {
-        let s = scrub();
-        let said = crate::Sentence::adopt("unknown module /home/ada/secret-place on 203.0.113.4");
-        assert_eq!(s.spans(&said.0), "unknown module ~/secret-place on <ip>.");
-        // Words a secret is said with leave the error's words out, as a
-        // trace's line is, though no word is shaped like a credential.
-        let said = crate::Sentence::adopt("login refused: password hunter2 is wrong");
-        let shown = s.spans(&said.0);
-        assert!(!shown.contains("hunter2"), "{shown}");
-        assert!(shown.contains("<left out>"), "{shown}");
-    }
-
-    /// A corpus of real-shaped logs and errors, with the private words
-    /// planted in them.
-    #[test]
-    fn text_from_elsewhere_is_scrubbed_by_pattern() {
-        let s = scrub();
-        s.meet(&sentence!("Started {}.", Name::new("agent", "my-otter")).0);
-        let corpus = [
-            (
-                "pip: error: /home/ada/.lnk/safe/agents/harness-grants/hermes/bin/pip exited 1",
-                Some("pip: error: ~/.lnk/safe/agents/harness-grants/hermes/bin/pip exited 1"),
-            ),
-            (
-                "ssh: connect to host 203.0.113.4 port 22: Connection refused",
-                Some("ssh: connect to host <ip> port 22: Connection refused"),
-            ),
-            (
-                "ada@ada-laptop:~$ lnk agent start my-otter",
-                Some("<user>@<host>:~$ lnk agent start <agent 1>"),
-            ),
-            (
-                "mail sent to ada.lovelace@example.com.",
-                Some("mail sent to <email>."),
-            ),
-            (
-                "listening on [2001:db8::1]:8080 and 127.0.0.1:3000",
-                Some("listening on [<ip>]:8080 and 127.0.0.1:3000"),
-            ),
-            (
-                "using key sk-ant-api03-abcdefghijklmnop for the model",
-                Some("using key <token> for the model"),
-            ),
-            (
-                "commit 4f2a9c1e8b7d6a5f4e3d2c1b0a9f8e7d6c5b4a39 on ada's box",
-                Some("commit <token> on <user>'s box"),
-            ),
-            ("Authorization: Bearer abc", None),
-            ("export OPENAI_API_KEY=whatever", None),
-            ("the password is hunter2", None),
-            (
-                "started at 2026-10-25T14:05:11Z in 3.2s",
-                Some("started at 2026-10-25T14:05:11Z in 3.2s"),
-            ),
-            ("adapter ada_x readable", Some("adapter ada_x readable")),
-        ];
-        for (line, want) in corpus {
-            assert_eq!(s.line(line).as_deref(), want, "{line}");
-        }
-        let (kept, left_out) = s.lines(["ok", "token=abc", "fine"]);
-        assert_eq!((kept, left_out), (vec!["ok".to_string(), "fine".into()], 1));
-    }
-}
+mod tests;

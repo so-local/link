@@ -48,7 +48,8 @@ esac
     let config = home.join(std::ffi::OsString::from_vec(
         b"outside manager-\xff".to_vec(),
     ));
-    let mut command = link_test_kit::env::command(std::env::current_exe().unwrap(), &home);
+    let mut command =
+        link_test_kit::env::command(link_secretive::process::program().unwrap(), &home);
     command
         .args([
             "--exact",

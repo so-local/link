@@ -1,0 +1,38 @@
+# Each connection an agent a cloud hosts connects to, as `lnk agent
+# connect <connection>` reaches it there (`calling.rs`).
+#
+# `secret_name` names the secret of yours there that holds what the
+# connection needs: this name, `_`, and the agent's ID in capitals
+# (`TELEGRAM_BOT_TOKEN_K3M4N5P6Q7R8`), so each agent's has its own. It
+# is the one name for it: every client that keeps it there uses it.
+#
+# `connect` is what happens with no `--secret`, by its kind:
+#
+# - `paired`: the owner's direct message paired with the cloud's own bot,
+#   by the link its `pair` action answers, which no secret of yours holds.
+# - `token`: the bot's token, read from `variable` or asked for without
+#   echo, kept as the secret.
+# - `app`: the owner makes their own app (its `describe --json`'s `app`,
+#   Slack's guided flow): the `link` action answers the page that makes
+#   the app, and each value the app gives is asked in the order of
+#   `fields`, read first from its variable. All of them go into the one
+#   secret, a JSON object of the fields.
+
+[telegram]
+secret_name = "TELEGRAM_BOT_TOKEN"
+connect = { kind = "paired", pair = "telegram.chat.connect" }
+
+[discord]
+secret_name = "DISCORD_BOT_TOKEN"
+connect = { kind = "token", variable = "LNK_DISCORD_TOKEN" }
+
+[slack]
+secret_name = "SLACK_BOT_TOKEN"
+
+[slack.connect]
+kind = "app"
+link = "slack.app.get"
+fields = [
+    { field = "bot_token", name = "bot token", variable = "LNK_SLACK_BOT_TOKEN" },
+    { field = "signing_secret", name = "signing secret", variable = "LNK_SLACK_SIGNING_SECRET" },
+]

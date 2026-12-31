@@ -92,6 +92,16 @@ words by its provider (`[model] transcribe`); false or left out,
 each is left out and the agent told so.
 """
 
+[connection.properties.file_max]
+type = "string"
+description = """
+The largest file a message brings that's saved in the agent's `work`
+folder; a larger one is left out, and its sender told. The platform may
+allow less. Link's specification sets `"2 GB"`.
+"""
+format = "size"
+examples = ["2 GB"]
+
 [connection.properties.ask_wait]
 type = "string"
 description = """
@@ -103,6 +113,39 @@ sets `"10m"`.
 """
 format = "duration"
 examples = ["10m"]
+
+[connection.properties.ask_per_day]
+type = "integer"
+minimum = 0
+maximum = 4294967295
+description = """
+The most questions the agent asks you in a day, from 1. `[connections]`'s
+alone. Link's specification sets 200.
+"""
+examples = [200]
+
+[connection.properties.ask_waiting]
+type = "integer"
+minimum = 0
+maximum = 4294967295
+description = """
+The most of the agent's questions that wait for you at once, from 1.
+`[connections]`'s alone. Link's specification sets 100.
+"""
+examples = [100]
+
+[connection.properties.at_once]
+type = "integer"
+minimum = 0
+maximum = 4294967295
+description = """
+The most conversations answered at once on the connection, from 2: one of
+them is left for you. Each is a model's stream and its tools' sessions,
+and the rest wait their turn. Each took 0.2 to 0.5 MiB of memory with Link
+Harness; other harnesses weren't measured and may take far more. Link's
+specification sets 16.
+"""
+examples = [16]
 
 [connection.properties.cache]
 type = "string"
@@ -134,7 +177,7 @@ examples = [["1m", "20m", "8h"]]
 
 [groups]
 type = "string"
-description = "Which of the owner's messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. A shared group's members are answered on a mention or a reply whichever it is."
+description = "Which of the owner's messages in a group an agent answers. `all`, every one, in every topic, with no mention, where the connection has it (Telegram, while the agent runs); `mention`, those that mention it, or answer one of its messages; `never`, none: it talks in direct messages only. Under `all` and `mention`, a shared group's members are answered on a mention or a reply."
 enum = ["all", "mention", "never"]
 
 [activity]

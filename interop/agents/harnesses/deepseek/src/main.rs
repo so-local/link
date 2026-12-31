@@ -2,8 +2,8 @@
 //! see `link_harness_contract::harness` for the commands.
 //!
 //! DeepSeek Harness (`dsh`) is installed from npm at a pinned version
-//! ([`VERSION`]), on a pinned Node ([`NODE`]) of its own, all in
-//! `~/.deepseek`. It speaks no connection, so this program is its endpoint
+//! ([`VERSION`]), on a pinned Node ([`NODE`]) of its own. Its home is
+//! `~/.dsh`, where `dsh` keeps everything on its own. It speaks no connection, so this program is its endpoint
 //! too (`serve`): ACP on its port's `/acp`, each thread a session of one
 //! `dsh --profile acp` behind it, through the hub (`link_harness_hub`).
 //! `configure` writes `dsh`'s
@@ -12,18 +12,23 @@
 
 mod features;
 mod identity;
+mod patches;
+mod sandbox;
+mod schedules;
 mod standalone;
 mod state;
 mod stored;
+mod telemetry;
 
 use link_deepseek::cli::Command;
 use std::{io::Read, path::PathBuf};
 
 use anyhow::bail;
 use link_format::{
-    Done, Exit, Foreign, Note, Out, Path, Prose, Report, Sentence, WithinExt, cmd, phrase, prose,
-    sentence,
+    Done, Exit, Foreign, Note, Out, Path, Prose, Report, Sentence, WithinExt, cmd, phrase, sentence,
 };
+use link_harness_contract::harness::home_files::{self, Kept};
+use link_harness_contract::harness::set_aside;
 use link_harness_contract::harness::traces::{self, Kind, Trace};
 use link_harness_contract::harness::{self, Launch, Settings};
 use serde_json::{Value, json};
@@ -49,6 +54,7 @@ fn main() -> std::process::ExitCode {
         link_harness_contract::harness::continuation::saved,
         link_harness_hub::SAVED[0],
         link_harness_hub::SAVED[1],
+        link_harness_hub::SAVED[2],
     ]);
     link_core::describe_component!();
     link_settings::output::run(try_main)
@@ -61,6 +67,15 @@ fn failed(out: &Out, headline: Sentence, err: anyhow::Error) -> Report {
         .why(Prose::from(Sentence::adopt(&format!("{err:#}"))))
         .next(out.typed(), phrase!("try again"))
         .cause(err)
+}
+
+/// `conversations list`, `conversations create` and `conversation`: the
+/// chats its hub keeps.
+fn chats(out: &mut Out, asked: link_harness_hub::Asked<'_>) -> Result<(), Report> {
+    let chats =
+        link_harness_hub::Chats::here("deepseek", sessions_file()).within("reading its chats")?;
+    chats.print(out, asked)?;
+    Ok(())
 }
 
 /// An answer for the program that runs it (`lnk agent`): one line of JSON.
@@ -89,23 +104,25 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 proof: true,
                 agent: true,
                 from: true,
+                parts: true,
                 offline_state: true,
+                conversation_history: true,
                 state: state::kinds(),
                 // Who the agent is, written into its `AGENTS.md` and read
                 // back out, and the spec's skills a folder it scans.
                 identity: true,
+                set_aside: SET_ASIDE.clone(),
                 // It takes the spec's [instructions] it carries; its
                 // features say which.
                 instructions: true,
                 features: Some(features::honors()),
                 // It runs a home outside Link too, as `dsh` npm installed.
-                native: Some(traces::Native {
-                    leave: standalone::LEAVE.iter().map(|l| l.to_string()).collect(),
-                }),
+                native: Some(traces::Native::leaving(standalone::LEAVE)),
                 // Its keys are in `dsh`'s own store, which it names, and
                 // takes out of a copy of an install.
                 stored: true,
                 forget: true,
+                logins: true,
                 ..harness::Contract::new(true)
             };
             answer(out, serde_json::to_string(&contract))?;
@@ -142,6 +159,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             answer(out, serde_json::to_string(&traces::Written::default()))?
         }
         Command::DeepseekTraces(_) => answer(out, serde_json::to_string(&TRACES))?,
+        Command::DeepseekLogins(_) => answer(out, serde_json::to_string(&logins()))?,
         Command::DeepseekSecrets(given) => {
             let said = stored::secrets(&PathBuf::from(given.home))?;
             answer(out, Ok(said))?
@@ -171,6 +189,25 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             )?;
             answer(out, serde_json::to_string(&state))?;
         }
+        // `state schedules`: `dsh`'s own tasks, and their revision.
+        Command::StateSchedules(given) => {
+            let schedules = schedules::export_or_named(&PathBuf::from(given.root));
+            answer(out, serde_json::to_string(&schedules))?;
+        }
+        Command::StateClearSchedules(given) => {
+            schedules::clear(&PathBuf::from(given.root), &given.revision)?;
+        }
+        Command::DeepseekConversation(given) => {
+            let asked = link_harness_hub::Asked::Conversation {
+                thread: &given.thread,
+                json: out.is_json(),
+            };
+            chats(out, asked)?
+        }
+        Command::ConversationsList(_) => chats(out, link_harness_hub::Asked::List)?,
+        Command::ConversationsCreate(given) => {
+            chats(out, link_harness_hub::Asked::Create(given.title.as_deref()))?
+        }
         Command::StateShow(_) => answer(out, serde_json::to_string(&state()))?,
         Command::DeepseekInternetHosts(_) => answer(out, serde_json::to_string(&HOSTS))?,
         // Only any program: it runs the Node it installed in its home. It
@@ -180,7 +217,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             let needs = harness::Needs {
                 needs: vec![harness::Need::runs(
                     &programs_root(),
-                    "it runs the Node it installed in its home, and the commands its tools run",
+                    "DeepSeek Harness runs its own programs, and the commands your agent asks for",
                 )],
                 // Its install unpacks Node, then runs its npm.
                 install_runs_downloads: true,
@@ -201,23 +238,30 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
     Ok(Done::shown())
 }
 
+/// What stays in its home as its agent leaves Link's sandbox
+/// (`set_aside.toml`): the rest goes aside.
+static SET_ASIDE: std::sync::LazyLock<set_aside::Declared> = std::sync::LazyLock::new(|| {
+    set_aside::Declared::read(include_str!("set_aside.toml")).expect("the adapter's set_aside.toml")
+});
+
 /// Where DeepSeek writes when it isn't boxed: its folder, with Node, `dsh`
 /// and `dsh`'s own home, its sessions and settings in it.
-const TRACES: &[Trace] = &[Trace::new(Kind::Home, "~/.deepseek")];
+const TRACES: &[Trace] = &[
+    Trace::new(Kind::Home, "~/.dsh"),
+    Trace::new(Kind::Secrets, "~/.dsh/.env"),
+    // The skills and instructions it shares with other programs.
+    Trace::new(Kind::Shared, "~/.agents"),
+];
 
-/// `~/.deepseek`: Node, `dsh`, its home and what Link keeps for it.
+/// `~/.dsh`, `dsh`'s own home (`DSH_HOME`): its sessions, settings and
+/// keys, and what Link keeps for it.
 fn root() -> PathBuf {
     root_in(&link_files::home_dir())
 }
 
 /// [`root`] in home `home`.
 fn root_in(home: &std::path::Path) -> PathBuf {
-    home.join(".deepseek")
-}
-
-/// `dsh`'s own home (`DSH_HOME`): its sessions, settings and `.env`.
-fn dsh_home() -> PathBuf {
-    root().join("home")
+    home.join(&state::LAYOUT.home)
 }
 
 fn programs_root() -> PathBuf {
@@ -259,13 +303,20 @@ fn patch_file() -> PathBuf {
     root().join("link.patch.yml")
 }
 
-/// `dsh`'s store of keys, where the model's goes.
+/// Link's plugin for `dsh` (`guard.mjs`), which sets each session's
+/// sandbox as it starts.
+fn guard_file() -> PathBuf {
+    root().join("link-guard.mjs")
+}
+
+/// The tools the hub hands each session.
 fn tools_file() -> PathBuf {
     root().join("link-tools.json")
 }
 
+/// `dsh`'s store of keys, where the model's goes.
 fn credentials_file() -> PathBuf {
-    dsh_home().join(".credentials.yaml")
+    stored::store_in(&root())
 }
 
 /// What Link keeps for the endpoint: its key.
@@ -301,13 +352,9 @@ fn uninstall(args: &link_core::uninstall::Flags) -> anyhow::Result<()> {
 /// with. `dsh`'s store of keys also holds a copy of the agent's model
 /// key, which the harness module lists.
 fn held(homes: &[(String, PathBuf)]) -> Vec<link_core::uninstall::Held> {
-    homes
-        .iter()
-        .map(|(agent, home)| (agent, link_env_in(&root_in(home))))
-        // Only whether it's there: its value stays where it's kept.
-        .filter(|(_, env)| {
-            harness::read_env_file(env, "ENDPOINT_KEY").is_some_and(|k| !k.is_empty())
-        })
+    let file = |home: &std::path::Path| link_env_in(&root_in(home));
+    harness::home_files::holding(homes, file, "ENDPOINT_KEY")
+        .into_iter()
         .map(|(agent, env)| link_core::uninstall::Held {
             what: link_core::uninstall::CredentialKind::AgentKey.into(),
             of: format!("{agent}'s endpoint, in DeepSeek Harness (ENDPOINT_KEY)"),
@@ -369,7 +416,7 @@ fn install(out: &mut Out) -> Result<Done, Report> {
     out.block(Note(sentence!(
         "Installing DeepSeek Harness {} into {} (first time only, about 800 MB).",
         Foreign::new(VERSION),
-        Path::new(root())
+        Path::new(programs_root())
     )));
     // Node and npm write to the terminal themselves, npm only its errors:
     // while it works, Link says it's still going.
@@ -385,7 +432,7 @@ fn install_dsh() -> anyhow::Result<()> {
         "{}:/usr/bin:/bin:/usr/sbin:/sbin",
         node_dir().join("bin").display()
     );
-    let cache = root().join("npm-cache");
+    let cache = programs_root().join("npm-cache");
     let result = harness::run(
         npm(harness::SYSTEM_CAS)
             .args([
@@ -402,7 +449,7 @@ fn install_dsh() -> anyhow::Result<()> {
             .env("npm_config_cache", &cache)
             .env("npm_config_update_notifier", "false"),
     );
-    let _ = std::fs::remove_dir_all(&cache);
+    link_format::aside_unless_missing(&cache, std::fs::remove_dir_all(&cache));
     result.within("installing DeepSeek Harness with npm")?;
     if installed_version().as_deref() != Some(VERSION) {
         bail!(
@@ -419,8 +466,8 @@ fn install_node() -> anyhow::Result<()> {
         return Ok(());
     }
     let (archive, sha256) = node_archive()?;
-    std::fs::create_dir_all(root())?;
-    let download = root().join(format!(".{archive}"));
+    std::fs::create_dir_all(programs_root())?;
+    let download = programs_root().join(format!(".{archive}"));
     let result = (|| {
         let pin: serde_json::Value = serde_json::from_str(include_str!("../externals.json"))?;
         let url = pin["node"]["platforms"]
@@ -435,7 +482,7 @@ fn install_node() -> anyhow::Result<()> {
         ))?;
         std::fs::write(&download, bytes)?;
         let aside = node_aside();
-        let _ = std::fs::remove_dir_all(&aside);
+        link_format::aside_unless_missing(&aside, std::fs::remove_dir_all(&aside));
         std::fs::create_dir_all(&aside)?;
         harness::run(
             link_secretive::process::command("tar")
@@ -448,13 +495,13 @@ fn install_node() -> anyhow::Result<()> {
         std::fs::rename(&aside, node_dir())?;
         anyhow::Ok(())
     })();
-    let _ = std::fs::remove_file(&download);
+    link_format::aside_unless_missing(&download, std::fs::remove_file(&download));
     result
 }
 
 /// Copies this program into the home, unless it's there as it is.
 fn copy_self() -> anyhow::Result<()> {
-    let me = std::env::current_exe().within("finding this program")?;
+    let me = link_secretive::process::program().within("finding this program")?;
     let to = installed();
     if std::fs::read(&to).ok() == Some(std::fs::read(&me)?) {
         return Ok(());
@@ -468,6 +515,9 @@ fn copy_self() -> anyhow::Result<()> {
 
 fn configure(out: &Out, settings: &Settings) -> Result<(), Report> {
     harness::continuation::Context::configure(&link_files::home_dir(), "deepseek", settings)?;
+    if settings.leaving {
+        patches::set_aside_unread(&link_files::home_dir())?;
+    }
     identity::configure(&link_files::home_dir(), settings).map_err(|err| {
         failed(
             out,
@@ -485,18 +535,40 @@ fn configure(out: &Out, settings: &Settings) -> Result<(), Report> {
     })
 }
 
+/// `patch` with what the person set in `dsh`'s home that a layer of
+/// Link's would otherwise hide: their skill folders, and the MCP servers
+/// of profiles Link doesn't run.
+fn with_theirs(patch: &Value) -> anyhow::Result<Value> {
+    let ours =
+        link_files::home_dir().join(link_harness_contract::harness::identity::skills_relative());
+    let mut rows = patch.as_array().cloned().unwrap_or_default();
+    rows.push(json!({"id": "skill-filesystem", "config": patches::skills_config(&root(), &ours)?}));
+    rows.extend(patches::mcp_rows(&root())?);
+    rows.extend(state::persistence(&root())?);
+    Ok(Value::Array(rows))
+}
+
 fn write_settings(
     settings: &Settings,
     patch: &Value,
     key: &link_secretive::Secret,
 ) -> anyhow::Result<()> {
-    std::fs::create_dir_all(dsh_home())?;
-    let text = serde_json::to_string_pretty(patch)?;
-    write_private(&patch_file(), &format!("{text}\n"))?;
-    link_harness_hub::Tools::of(settings).keep(&tools_file())?;
-    write_private(&credentials_file(), &credentials(key))?;
+    let home = link_files::home_dir();
+    let write = |path: PathBuf, text: &str| {
+        home_files::write_in(&home, &path, text.as_bytes())
+            .within(format!("writing {}", path.display()))
+    };
+    home_files::made_folder(&home, &state::LAYOUT.home).within("making dsh's home")?;
+    // The model's rows a move out wrote: Link's own layer says them.
+    patches::unwrite(&root())?;
+    let text = serde_json::to_string_pretty(&with_theirs(patch)?)?;
+    write(guard_file(), sandbox::PLUGIN)?;
+    write(patch_file(), &format!("{text}\n"))?;
+    link_harness_hub::Tools::of(settings).keep(&home, &tools_file())?;
+    // `dsh` refuses its credentials unless only this user can read them.
+    stored::keep(&home, &credentials_file(), KEY_ENV, key)?;
     harness::merge_env_file(
-        &link_env(),
+        &Kept::in_home(&home, link_env()),
         &[(
             "ENDPOINT_KEY",
             settings
@@ -505,38 +577,6 @@ fn write_settings(
                 .map(|key| key.expose().as_str()),
         )],
     )?;
-    Ok(())
-}
-
-/// `dsh`'s stored keys, as it reads them: the model's key, by the name
-/// its provider asks for. Its store wins over a `.env` in the workspace,
-/// which `dsh` also reads keys from. YAML takes JSON as it is.
-fn credentials(key: &link_secretive::Secret) -> String {
-    // Written to its credentials file, mode 600: what `dsh` reads.
-    let document = json!({"version": 1, "refs": {KEY_ENV: key.expose()}});
-    format!(
-        "{}\n",
-        serde_json::to_string_pretty(&document).unwrap_or_default()
-    )
-}
-
-/// Writes `text` to `path`, readable only by this user (`dsh` refuses
-/// its credentials otherwise), in one step. What's beside it from a write
-/// that stopped halfway (`<path>.new`) goes first.
-fn write_private(path: &std::path::Path, text: &str) -> anyhow::Result<()> {
-    use std::io::Write;
-    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-    let aside = path.with_extension("new");
-    let _ = std::fs::remove_file(&aside);
-    let mut file = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(&aside)
-        .within(format!("writing {}", aside.display()))?;
-    file.write_all(text.as_bytes())?;
-    file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
-    std::fs::rename(&aside, path)?;
     Ok(())
 }
 
@@ -578,9 +618,9 @@ fn route(model: &harness::Model) -> Result<(&'static str, String), Report> {
 /// Link's patch layer over `dsh`'s settings, and the model's key. A
 /// patch replaces each named row's whole `config`, so this one says all
 /// of it: the model as a provider of its own (`link`), reached at its
-/// address; `dsh`'s own sandbox and approvals off (Link's sandbox
-/// confines it, and nobody is there to approve); the workspace the
-/// agent's files; nothing sent to DeepSeek but the model's requests; and
+/// address; the sandbox that guards it ([`sandbox`]) and approvals that
+/// never ask, as nobody is there to answer; the workspace the agent's
+/// files; nothing sent to DeepSeek but the model's requests; and
 /// each tool an MCP server at its address on Link's proxy. YAML takes
 /// JSON as it is.
 fn patch(settings: &Settings) -> Result<(Value, link_secretive::Secret), Report> {
@@ -600,52 +640,77 @@ fn patch(settings: &Settings) -> Result<(Value, link_secretive::Secret), Report>
     } else {
         model.api_key.duplicate()
     };
+    let mut listed = json!({"id": name});
+    let known = settings.model_facts.as_ref().filter(|it| it.name == name);
+    let window = known.and_then(|known| known.facts.window);
+    if let Some(window) = window.filter(|window| *window > 0) {
+        // Else it takes the model to hold 1,000,000 tokens, and makes room
+        // only once a request is refused.
+        listed["contextWindow"] = window.into();
+    }
+    if harness::images::seen_by(&model.provider, &name) {
+        listed["input"] = json!(["text", "image"]);
+    }
     let files = settings.files.display().to_string();
-    let patch = vec![
-        json!({"id": "llm-pi-ai", "config": {"providers": {"link": {
+    let mut patch = vec![
+        patches::provider_row(json!({
             "apiKeyEnv": KEY_ENV,
             "api": api,
             "baseURL": base_url,
-            "models": [{"id": name}],
-        }}}}),
+            "models": [listed],
+        })),
         json!({"id": "acp", "config": {"provider": "link", "model": name}}),
-        json!({"id": "sandbox-policy", "config": {"mode": "danger-full-access", "workspaceRoot": files}}),
-        json!({"id": "approval", "config": {"policy": "never"}}),
-        // Sent with each request to DeepSeek otherwise: the session's log,
-        // the plugins installed; the log to DeepSeek's collector on
-        // `/feedback`; and web search, through DeepSeek's API.
-        json!({"id": "session-log-deepseek", "disabled": true}),
-        json!({"id": "plugin-package-inventory-deepseek", "disabled": true}),
-        json!({"id": "session-telemetry-otel", "disabled": true}),
+        // Web search, through DeepSeek's API.
         json!({"id": "web-search-deepseek", "disabled": true}),
         // Its tool too, which would answer that it has no search.
         json!({"id": "tool-web", "config": {"search": false, "fetch": true}}),
-        identity::skills_row(&link_files::home_dir()),
     ];
+    patch.extend(sandbox::of(settings.unsandboxed).rows(&files, &guard_file()));
+    // Sent otherwise with each request to DeepSeek, the session's log and
+    // the plugins installed, and the log to DeepSeek's collector on
+    // `/feedback` (`telemetry.toml`).
+    let patch = patch
+        .into_iter()
+        .chain(
+            telemetry::TELEMETRY
+                .rows
+                .iter()
+                .map(|id| json!({"id": id, "disabled": true})),
+        )
+        .collect();
     Ok((Value::Array(patch), key))
 }
 
-/// What of `~/.deepseek` is the agent: `dsh`'s home (its sessions and
-/// settings) and which session is which thread's, but not Node, `dsh`
-/// itself or this program, nor what `configure` writes again.
+/// The providers a login of `dsh`'s own reaches past Link: none. `dsh`
+/// 0.3.0-rc.4 keeps a DeepSeek account's sign-in, which only its
+/// `deepseek-account` route sends, and that route serves only a
+/// conversation on it. Every conversation here is on `link`, which
+/// [`patch`] sets over `dsh`'s own settings and which has its own address
+/// and key; a subagent runs on its parent's route, since its ACP profile
+/// offers it no other (`modelSelection` is off), and web search through
+/// DeepSeek is off.
+fn logins() -> harness::logins::Logins {
+    harness::logins::Logins::default()
+}
+
+/// What of `~/.dsh` is the agent: its sessions, settings and stores
+/// (its schedules among them) and which session is which thread's, but
+/// not what `dsh` makes again or `configure` writes again.
 fn state() -> harness::State {
-    let path = |p: &str| format!("~/.deepseek{p}");
+    let path = |p: &str| format!("~/.dsh{p}");
     harness::State {
         include: vec![path(""), "~/.lnk/data/agents/context".into()],
         exclude: [
-            "/bin",
-            "/dsh",
-            "/npm-cache",
             "/link.env",
             "/link.patch.yml",
-            "/home/.credentials.yaml",
-            "/home/cache",
-            "/home/logs",
-            "/home/storages",
+            "/link-guard.mjs",
+            "/.credentials.yaml",
+            "/cache",
+            "/logs",
+            "/storages/session_projcache",
         ]
         .into_iter()
         .map(path)
-        .chain([path(&format!("/node-v{NODE}"))])
         .collect(),
     }
 }
@@ -668,9 +733,7 @@ fn launch() -> Result<Launch, Report> {
     Ok(Launch {
         argv: vec![installed().display().to_string(), "serve".into()],
         env: [
-            ("DSH_HOME".to_string(), dsh_home().display().to_string()),
-            // Its telemetry, off whatever its settings say.
-            ("DSH_TELEMETRY_DISABLED".into(), "1".into()),
+            ("DSH_HOME".to_string(), root().display().to_string()),
             (
                 "PATH".into(),
                 format!(
@@ -679,8 +742,11 @@ fn launch() -> Result<Launch, Report> {
                 ),
             ),
         ]
-        .into(),
-        // HOME is its home folder: everything is in ~/.deepseek.
+        .into_iter()
+        // Its telemetry, off whatever its settings say (`telemetry.toml`).
+        .chain(telemetry::TELEMETRY.env.clone())
+        .collect(),
+        // HOME is its home folder: everything is in ~/.dsh.
         write: vec![],
         read: vec![],
         ports: vec![port()],
@@ -693,16 +759,8 @@ fn launch() -> Result<Launch, Report> {
 
 /// The endpoint: ACP on its port until stopped, with `dsh` behind it.
 fn serve() -> Result<(), Report> {
-    let files = std::env::var("LNK_FILES").map_err(|_| {
-        Report::error(sentence!("The variable LNK_FILES isn't set."))
-            .why(prose!(
-                "{} runs it with the agent's files.",
-                cmd!("lnk agent start")
-            ))
-            .next(cmd!("lnk agent start"), phrase!("start the agent"))
-            .exit(Exit::Usage)
-    })?;
-    let key = harness::read_env_file(&link_env(), "ENDPOINT_KEY").filter(|k| !k.is_empty());
+    let files = harness::guarding::served_files()?;
+    let key = harness::read_env_file(&link_env(), "ENDPOINT_KEY")?.filter(|k| !k.is_empty());
     let start = link_harness_hub::spawning({
         let files = files.clone();
         move || {
@@ -726,6 +784,8 @@ fn serve() -> Result<(), Report> {
         // The ACP adapter advertises HTTP MCP and mounts servers per session.
         tools: link_harness_hub::Tools::kept(&tools_file())?,
     })
+    .with_gone("session is not resumable: {id}")
+    .without_commands()
     .with_continuity(&link_files::home_dir())?
     .serve(port())
     .within("serving its endpoint")?;
@@ -733,212 +793,8 @@ fn serve() -> Result<(), Report> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn node_is_unpacked_beside_where_it_goes() {
-        // A rename across file systems fails (EXDEV), and the programs'
-        // folder may be on another than the root.
-        assert_eq!(node_aside().parent(), node_dir().parent());
-    }
-
-    /// npm trusts the machine's CAs too, the first bundle there is: behind
-    /// a proxy that re-signs TLS, Node's own refuse the registry.
-    #[test]
-    fn npm_trusts_the_machines_cas() {
-        let dir = link_test_kit::TempDir::new("cas");
-        let bundle = dir.join("ca-bundle.crt");
-        std::fs::write(&bundle, "").unwrap();
-        let given = |npm: &std::process::Command| {
-            npm.get_envs()
-                .find(|(k, _)| *k == "NODE_EXTRA_CA_CERTS")
-                .and_then(|(_, v)| v.map(std::path::PathBuf::from))
-        };
-        let missing = dir.join("none.crt");
-        let cas = [missing.to_str().unwrap(), bundle.to_str().unwrap()];
-        // Those this process was given stay: they're the machine's own.
-        let mine = std::env::var_os("NODE_EXTRA_CA_CERTS").map(std::path::PathBuf::from);
-        assert_eq!(given(&npm(&cas)), mine.clone().or(Some(bundle.clone())));
-        assert_eq!(given(&npm(&cas[..1])), mine);
-    }
-
-    fn rows(patch: &Value) -> Vec<Value> {
-        patch.as_array().unwrap().clone()
-    }
-
-    fn row(patch: &Value, id: &str) -> Value {
-        rows(patch)
-            .into_iter()
-            .find(|r| r["id"] == id)
-            .unwrap_or_else(|| panic!("no row {id}"))
-    }
-
-    #[test]
-    fn the_model_is_a_provider_of_its_own_with_its_key_out_of_the_patch() {
-        let settings = Settings {
-            files: "/Users/me/Link".into(),
-            model: harness::Model {
-                provider: "anthropic".into(),
-                api_key: "sk-ant-api03-secret".to_string().into(),
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        let (patch, key) = patch(&settings).unwrap();
-        assert!(!patch.to_string().contains("secret"));
-        assert_eq!(
-            key,
-            link_secretive::Secret::from("sk-ant-api03-secret".to_string())
-        );
-        let link = &row(&patch, "llm-pi-ai")["config"]["providers"]["link"];
-        assert_eq!(link["api"], "anthropic-messages");
-        assert_eq!(link["baseURL"], "https://api.anthropic.com");
-        assert_eq!(link["apiKeyEnv"], KEY_ENV);
-        // Link's default for the provider, the same in every harness.
-        let name = harness::default_model("anthropic").unwrap();
-        assert_eq!(link["models"][0]["id"], name);
-        assert_eq!(
-            row(&patch, "acp")["config"],
-            json!({"provider": "link", "model": name})
-        );
-        assert_eq!(
-            row(&patch, "sandbox-policy")["config"]["workspaceRoot"],
-            "/Users/me/Link"
-        );
-    }
-
-    #[test]
-    fn nothing_but_the_model_s_requests_goes_to_deepseek() {
-        let (patch, _) = patch(&Settings {
-            model: harness::Model {
-                provider: "openrouter".into(),
-                name: Some("deepseek/deepseek-v4-pro".into()),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .unwrap();
-        for id in [
-            "session-log-deepseek",
-            "plugin-package-inventory-deepseek",
-            "session-telemetry-otel",
-            "web-search-deepseek",
-        ] {
-            assert_eq!(row(&patch, id)["disabled"], true, "{id}");
-        }
-        assert_eq!(row(&patch, "tool-web")["config"]["search"], false);
-    }
-
-    #[test]
-    fn a_model_on_the_wire_or_here_is_reached_at_its_address() {
-        let at = |provider: &str, base: Option<&str>| {
-            route(&harness::Model {
-                provider: provider.into(),
-                base_url: base.map(str::to_string),
-                ..Default::default()
-            })
-            .unwrap()
-        };
-        let proxy = "http://127.0.0.1:40781/_link/model";
-        assert_eq!(
-            at("anthropic", Some(proxy)),
-            ("anthropic-messages", proxy.into())
-        );
-        assert_eq!(
-            at("openai", Some(&format!("{proxy}/v1"))),
-            ("openai-completions", format!("{proxy}/v1"))
-        );
-        assert_eq!(
-            at("openrouter", None),
-            ("openai-completions", "https://openrouter.ai/api/v1".into())
-        );
-        assert_eq!(
-            at("ollama", Some("http://localhost:11434/")),
-            ("openai-completions", "http://localhost:11434/v1".into())
-        );
-        let (_, key) = patch(&Settings {
-            model: harness::Model {
-                provider: "ollama".into(),
-                name: Some("qwen3:8b".into()),
-                base_url: Some("http://localhost:11434".into()),
-                ..Default::default()
-            },
-            ..Default::default()
-        })
-        .unwrap();
-        assert_eq!(key, link_secretive::Secret::from("none".to_string()));
-    }
-
-    #[test]
-    fn each_tool_is_an_mcp_server_at_its_proxy() {
-        let mut settings = Settings {
-            model: harness::Model {
-                provider: "openai".into(),
-                ..Default::default()
-            },
-            tools: [(
-                "gh".to_string(),
-                "http://127.0.0.1:40781/_link/mcp/gh".to_string(),
-            )]
-            .into(),
-            ..Default::default()
-        };
-        settings.memory = Some("http://127.0.0.1:40781/_link/mcp/memory-main".into());
-        let (patch, _) = patch(&settings).unwrap();
-        assert!(rows(&patch).iter().all(|row| row.get("insert").is_none()));
-        let own = link_test_kit::TempDir::new("deepseek-session-tools");
-        let file = own.join("link-tools.json");
-        let tools = link_harness_hub::Tools::of(&settings);
-        tools.keep(&file).unwrap();
-        assert_eq!(link_harness_hub::Tools::kept(&file).unwrap(), tools);
-        let kept: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-        assert_eq!(
-            kept,
-            json!({
-                "schema": 1,
-                "servers": {
-                "gh": "http://127.0.0.1:40781/_link/mcp/gh",
-                "memory": "http://127.0.0.1:40781/_link/mcp/memory-main"
-                },
-                "actions": {"urls":{},"actions":[]}
-            })
-        );
-        // None: no rows inserted, so those of before are gone.
-        settings.tools.clear();
-        settings.memory = None;
-        let (patch, _) = super::patch(&settings).unwrap();
-        assert!(rows(&patch).iter().all(|r| r.get("insert").is_none()));
-    }
-
-    #[test]
-    fn the_key_is_in_dsh_s_store_by_its_provider_s_name() {
-        let stored: Value = serde_json::from_str(&credentials(&link_secretive::Secret::from(
-            "sk-\"odd\nkey".to_string(),
-        )))
-        .unwrap();
-        assert_eq!(
-            stored,
-            json!({"version": 1, "refs": {"LNK_MODEL_CREDENTIAL": "sk-\"odd\nkey"}})
-        );
-    }
-
-    #[test]
-    fn node_is_pinned_for_every_platform_link_ships() {
-        for (platform, sha256) in NODE_ARCHIVES {
-            assert!(platform.starts_with("darwin-") || platform.starts_with("linux-"));
-            assert_eq!(sha256.len(), 64);
-        }
-        node_archive().unwrap();
-    }
-
-    #[test]
-    fn its_installs_hosts_are_listed() {
-        for host in HOSTS {
-            link_sandbox_contract::net::check_host(host).unwrap();
-        }
-    }
-}
+#[path = "main_tests.rs"]
+mod tests;
 
 #[cfg(test)]
 link_test_kit::program!(unit);

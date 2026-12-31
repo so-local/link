@@ -2,17 +2,28 @@
 //! `html5ever` as a browser parses it.
 
 use std::borrow::Cow;
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
+use std::time::Instant;
 
 use html5ever::interface::{ElemName, ElementFlags, NodeOrText, QuirksMode, TreeSink};
 use html5ever::tendril::{StrTendril, TendrilSink};
 use html5ever::{Attribute, LocalName, Namespace, QualName};
 
+use crate::Cut;
+
 /// A parsed page: its nodes, the document first. Held in one list, so
 /// however deep a page nests, dropping it never recurses.
 pub(super) struct Page {
     pub nodes: Vec<Node>,
+    /// Why it was parsed only so far, where its tree or its time passed
+    /// the most.
+    pub cut: Option<Cut>,
 }
+
+/// The longest piece of a page parsed before its tree and its time are
+/// looked at again, in bytes: a piece also ends at each tag's end, since
+/// one tag can copy every unclosed element before it.
+const PIECE: usize = 1024;
 
 /// The document's node in [`Page::nodes`].
 pub(super) const DOCUMENT: usize = 0;
@@ -37,9 +48,33 @@ pub(super) enum Kind {
 }
 
 impl Page {
-    /// `html` parsed as a browser parses it, its errors recovered from.
-    pub fn parse(html: &str) -> Page {
-        html5ever::parse_document(Sink::default(), Default::default()).one(html)
+    /// `html` parsed as a browser parses it, its errors recovered from,
+    /// until its tree holds `most` (its elements, their attributes and its
+    /// texts) or it's `until`: what was parsed by then is the page.
+    pub fn parse(html: &str, most: usize, until: Instant) -> Page {
+        let mut parser = html5ever::parse_document(Sink::default(), Default::default());
+        let mut rest = html;
+        let mut cut = None;
+        while !rest.is_empty() {
+            if parser.tokenizer.sink.sink.held.get() > most {
+                cut = Some(Cut::Made);
+                break;
+            }
+            if Instant::now() >= until {
+                cut = Some(Cut::Time);
+                break;
+            }
+            let end = match rest.as_bytes().iter().take(PIECE).position(|b| *b == b'>') {
+                Some(at) => at + 1,
+                None => rest.ceil_char_boundary(PIECE),
+            };
+            let (piece, after) = rest.split_at(end);
+            parser.process(StrTendril::from_slice(piece));
+            rest = after;
+        }
+        let mut page = parser.finish();
+        page.cut = cut;
+        page
     }
 
     /// Node `id`'s local name, if it's an element.
@@ -118,6 +153,8 @@ impl Page {
 /// What `html5ever` builds a [`Page`] through.
 struct Sink {
     nodes: RefCell<Vec<Node>>,
+    /// How much the tree holds: its nodes and their attributes.
+    held: Cell<usize>,
 }
 
 impl Default for Sink {
@@ -129,12 +166,18 @@ impl Default for Sink {
         };
         Sink {
             nodes: RefCell::new(vec![document]),
+            held: Cell::new(1),
         }
     }
 }
 
 impl Sink {
     fn add(&self, kind: Kind) -> usize {
+        let attrs = match &kind {
+            Kind::Element { attrs, .. } => attrs.len(),
+            Kind::Document | Kind::Text(_) | Kind::Other => 0,
+        };
+        self.held.set(self.held.get() + 1 + attrs);
         let mut nodes = self.nodes.borrow_mut();
         nodes.push(Node {
             parent: None,
@@ -189,6 +232,7 @@ impl TreeSink for Sink {
     fn finish(self) -> Page {
         Page {
             nodes: self.nodes.into_inner(),
+            cut: None,
         }
     }
 
@@ -261,7 +305,9 @@ impl TreeSink for Sink {
         let Some(parent) = nodes[*sibling].parent else {
             return;
         };
-        let at = nodes[parent].children.iter().position(|c| c == sibling);
+        // From the last: a sibling is found among the newest, so a page
+        // with many misplaced elements isn't searched whole for each.
+        let at = nodes[parent].children.iter().rposition(|c| c == sibling);
         drop(nodes);
         if let Some(at) = at {
             self.insert(parent, at, child);
@@ -269,10 +315,15 @@ impl TreeSink for Sink {
     }
 
     fn add_attrs_if_missing(&self, target: &usize, added: Vec<Attribute>) {
+        let most = crate::limits().attributes_max;
         if let Kind::Element { attrs, .. } = &mut self.nodes.borrow_mut()[*target].kind {
             for attr in added {
+                if attrs.len() >= most {
+                    break;
+                }
                 if !attrs.iter().any(|a| a.name == attr.name) {
                     attrs.push(attr);
+                    self.held.set(self.held.get() + 1);
                 }
             }
         }

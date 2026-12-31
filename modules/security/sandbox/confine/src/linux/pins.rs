@@ -1,14 +1,23 @@
 //! Bind sources opened at launch, one component at a time without
-//! following links. Bubblewrap mounts the held inode, even if a name is
-//! changed before it mounts it. No host pathname is resolved twice.
+//! following links, and compared with what was mounted.
+//!
+//! Bubblewrap can't mount what it's handed open: it asks the kernel for
+//! that folder's path and mounts what the path leads to by then. So the
+//! sandbox's first program compares each mount with what was opened here
+//! ([`verify`]), and where one is another folder, runs nothing.
 
+use std::collections::{HashMap, HashSet};
 use std::ffi::CString;
 use std::fs::File;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Component, Path};
+use std::time::{Duration, Instant};
 
-use anyhow::{Context, ensure};
+use anyhow::{Context, anyhow, ensure};
+
+use crate::constants::BUBBLEWRAP_WORDS;
+use crate::reopened::{Seen, look};
 
 pub struct Pins(Vec<File>);
 
@@ -17,6 +26,8 @@ impl Pins {
     /// optional source stays absent, even if it appears after this check.
     pub fn of(argv: &mut Vec<String>) -> anyhow::Result<Self> {
         let mut pins = Self(Vec::new());
+        // Those still to come.
+        let mut later = sure(argv);
         let mut at = 1;
         while at < argv.len() && argv[at] != "--" {
             let flag = argv[at].as_str();
@@ -33,7 +44,10 @@ impl Pins {
             );
             // A mount a later one of the same place covers shows nothing,
             // but bubblewrap would still resolve its source: left out.
-            if bind && covered(argv, at + count + 1, &argv[at + 2]) {
+            if let Some(left) = surely(argv, at).and_then(|dest| later.get_mut(dest)) {
+                *left -= 1;
+            }
+            if bind && later.get(&argv[at + 2]).is_some_and(|left| *left > 0) {
                 argv.drain(at..at + 3);
                 continue;
             }
@@ -71,6 +85,9 @@ impl Pins {
                         argv.drain(at..at + 3);
                         continue;
                     }
+                    Err(error) if error.raw_os_error() == Some(libc::EMFILE) => {
+                        return Err(too_many(&mounts(argv)));
+                    }
                     Err(error) => {
                         return Err(error).with_context(|| {
                             format!(
@@ -84,7 +101,51 @@ impl Pins {
             at += count + 1;
         }
         ensure!(at < argv.len(), "sandbox mount command has no --");
+        // Its first program, this one, is told what each is to be.
+        if argv.get(at + 2).is_some_and(|verb| verb == "confine") {
+            let told = pins.told(argv)?;
+            argv.splice(at + 3..at + 3, told);
+        }
+        let words = argv.len() - 1;
+        if words > BUBBLEWRAP_WORDS {
+            let own = commands_own(&argv[at + 1..]);
+            // What takes the most of them is what can be made less.
+            return Err(match own > words - own {
+                true => too_long(own, words - own),
+                false => too_many(&mounts(argv)),
+            });
+        }
         Ok(pins)
+    }
+
+    /// `--pinned` for each mount of a held folder or file that no later
+    /// mount covers.
+    fn told(&self, argv: &[String]) -> anyhow::Result<Vec<String>> {
+        use std::os::unix::fs::MetadataExt;
+        let by_name: HashMap<String, &File> = self
+            .0
+            .iter()
+            .map(|file| (format!("/proc/self/fd/{}", file.as_raw_fd()), file))
+            .collect();
+        let mut later: HashSet<&Path> = HashSet::new();
+        let mut told = Vec::new();
+        // The last first: what's mounted after each is known then.
+        for (source, dest) in mounts(argv).into_iter().rev() {
+            let dest = Path::new(dest);
+            let covered = dest.ancestors().any(|above| later.contains(above));
+            later.insert(dest);
+            let Some(held) = source.and_then(|source| by_name.get(source)) else {
+                continue;
+            };
+            if covered {
+                continue;
+            }
+            let held = held.metadata()?;
+            let which = format!("{}:{}:{}", held.dev(), held.ino(), dest.display());
+            told.push(["--pinned".into(), which]);
+        }
+        told.reverse();
+        Ok(told.into_iter().flatten().collect())
     }
 
     /// Only bubblewrap inherits the descriptors. The confiner closes
@@ -104,6 +165,201 @@ impl Pins {
             });
         }
     }
+}
+
+/// Why nothing starts with so many `mounts`: more than bubblewrap takes, or
+/// than this process may hold open.
+fn too_many(mounts: &[(Option<&str>, &str)]) -> anyhow::Error {
+    anyhow::anyhow!(
+        "the sandbox is given, keeps and hides {} separate paths, more than can be mounted at once; \
+         target not started. Name a folder that holds many of them in place of each",
+        mounts.len()
+    )
+}
+
+/// How many words the command itself has, of `inside`, what's after
+/// bubblewrap's `--`: this program's are first where it's the first to run.
+fn commands_own(inside: &[String]) -> usize {
+    let ours = inside.get(1).is_some_and(|verb| verb == "confine");
+    let ends = inside.iter().position(|word| ours && word == "--");
+    inside.len() - ends.map_or(0, |ends| ends + 1)
+}
+
+/// Why nothing starts for a command of `own` words, where the sandbox needs
+/// `rest` beside.
+fn too_long(own: usize, rest: usize) -> anyhow::Error {
+    anyhow::anyhow!(
+        "the command is {own} words long, and a sandbox takes {} at most here; target not started. \
+         Put them in a file it reads, or pipe them to it",
+        BUBBLEWRAP_WORDS.saturating_sub(rest)
+    )
+}
+
+/// Each of `argv`'s mounts, in order: its source where it's a bind, and
+/// where it's mounted.
+fn mounts(argv: &[String]) -> Vec<(Option<&str>, &str)> {
+    let mut found = Vec::new();
+    let mut at = 1;
+    while at < argv.len() && argv[at] != "--" {
+        let Some(count) = arity(&argv[at]) else { break };
+        let value = |nth: usize| argv.get(at + nth).map(String::as_str);
+        let mount = match argv[at].as_str() {
+            "--bind" | "--bind-try" | "--ro-bind" | "--ro-bind-try" => value(1).zip(value(2)),
+            "--ro-bind-data" => value(2).map(|dest| ("", dest)),
+            "--dev" | "--proc" | "--tmpfs" => value(1).map(|dest| ("", dest)),
+            _ => None,
+        };
+        found.extend(mount.map(|(source, dest)| ((!source.is_empty()).then_some(source), dest)));
+        at += count + 1;
+    }
+    found
+}
+
+/// What the sandbox's first program looks at before anything else runs
+/// there, once every mount is made.
+#[derive(Debug, Default)]
+pub struct Expected<'a> {
+    /// `<device>:<number>:<path>`: what's mounted at the path.
+    pub pinned: &'a [String],
+    /// `<device>:<number>:<path>`: what the machine has at the path, and
+    /// the sandbox may not.
+    pub closed: &'a [String],
+    /// What's read only.
+    pub kept: &'a [String],
+}
+
+/// An error unless each path of `expected` is as it says, asked of the path
+/// itself and so of whatever mount is on top there in the end: a folder
+/// swapped for another as bubblewrap mounted it is never the program's, and
+/// no mount opens what another closed. One in another user's folder that's
+/// closed to this one is closed to the program too: root here has no more
+/// rights than anyone. One that was replaced as the sandbox started, as when a
+/// file is just being saved, is waited for a while: it's covered again
+/// meanwhile ([`super::covers`]).
+pub fn verify(expected: &Expected<'_>) -> anyhow::Result<()> {
+    verify_within(expected, crate::constants::COVERED_WITHIN)
+}
+
+fn verify_within(expected: &Expected<'_>, wait: Duration) -> anyhow::Result<()> {
+    use std::io::ErrorKind::{NotFound, PermissionDenied};
+    use std::os::unix::fs::MetadataExt;
+    let looking = |path: &str| format!("looking at {path} in the sandbox; nothing ran in it");
+    let theirs = |err: &std::io::Error, path: &str| {
+        err.kind() == PermissionDenied && matches!(look(Path::new(path)), Ok(Seen::Theirs))
+    };
+    let until = Instant::now() + wait;
+    let covered = |open: &dyn Fn() -> anyhow::Result<Option<anyhow::Error>>| {
+        while let Some(refusal) = open()? {
+            ensure!(Instant::now() < until, refusal);
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "waits for another process's mount, which nothing in here is told of"
+            )]
+            std::thread::sleep(crate::constants::COVERED_LOOKS);
+        }
+        anyhow::Ok(())
+    };
+    let hidden = |path: &str| {
+        let mut closed = expected.closed.iter().map(|one| identified(one));
+        closed.any(|one| one.is_ok_and(|(_, at)| at == path))
+    };
+    for one in expected.pinned {
+        let (which, path) = identified(one)?;
+        let replaced = || {
+            let there = match std::fs::symlink_metadata(path) {
+                Err(err) if theirs(&err, path) => return Ok(None),
+                there => there.with_context(|| looking(path))?,
+            };
+            let refusal = "was replaced while the sandbox was starting, so nothing ran in it; \
+                           start it again";
+            Ok(((there.dev(), there.ino()) != which).then(|| anyhow!("{path} {refusal}")))
+        };
+        // What hides a path is the same each time. Of any other, what's there
+        // next may be another's.
+        match hidden(path) {
+            true => covered(&replaced)?,
+            false => replaced()?.map_or(Ok(()), Err)?,
+        }
+    }
+    for one in expected.closed {
+        let (which, path) = identified(one)?;
+        covered(&|| {
+            let there = match std::fs::symlink_metadata(path) {
+                Err(err) if err.kind() == NotFound || theirs(&err, path) => return Ok(None),
+                there => there.with_context(|| looking(path))?,
+            };
+            if (there.dev(), there.ino()) == which {
+                return Ok(Some(anyhow!(
+                    "{path} is hidden from the sandbox but was open in it, so nothing ran there. \
+                     That's a fault of Link's: please report it with the sandbox's settings"
+                )));
+            }
+            // What isn't there at first is a program's to make a link of.
+            let open = !(which == (0, 0) && there.is_symlink())
+                && super::covers::bare(Path::new(path)).with_context(|| looking(path))?;
+            Ok(open.then(|| {
+                anyhow!(
+                    "{path} is hidden from the sandbox and was replaced while it was starting, so \
+                     nothing ran in it; start it again"
+                )
+            }))
+        })?;
+    }
+    for path in expected.kept {
+        covered(&|| {
+            let writable = match writable(path) {
+                Err(err) if err.kind() == NotFound || theirs(&err, path) => return Ok(None),
+                writable => writable.with_context(|| looking(path))?,
+            };
+            Ok(writable.then(|| {
+                anyhow!(
+                    "{path} is read only to the sandbox but could be written in it, so nothing \
+                     ran there. That's a fault of Link's: please report it with the sandbox's \
+                     settings"
+                )
+            }))
+        })?;
+    }
+    Ok(())
+}
+
+/// Waits until what the sandbox covers is watched from outside
+/// ([`super::covers`]), which `fd` says, so that nothing it hides is open to a
+/// program before.
+pub fn watched(fd: RawFd) -> anyhow::Result<()> {
+    use std::io::Read;
+    ensure!(fd > 2, "what says that is descriptor {fd}");
+    // SAFETY: the stage in front of bubblewrap left this open for this
+    // program, and nothing else here has it.
+    let mut says = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    says.read_exact(&mut [0]).context(
+        "nothing watches the paths this sandbox hides, so nothing ran in it; start it again",
+    )
+}
+
+/// `<device>:<number>:<path>`, read.
+fn identified(one: &str) -> anyhow::Result<((u64, u64), &str)> {
+    let mut parts = one.splitn(3, ':');
+    let (Some(dev), Some(ino), Some(path)) = (parts.next(), parts.next(), parts.next()) else {
+        anyhow::bail!("{one:?} isn't <device>:<number>:<path>");
+    };
+    let which = (
+        dev.parse().context("a mount's device")?,
+        ino.parse().context("a mount's number")?,
+    );
+    Ok((which, path))
+}
+
+/// Whether the mount `path` is on may be written.
+fn writable(path: &str) -> std::io::Result<bool> {
+    let path = CString::new(path)?;
+    // SAFETY: statvfs is plain numbers, for which zero is a value.
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    // SAFETY: a valid C string, and one statvfs to write.
+    if unsafe { libc::statvfs(path.as_ptr(), &raw mut stat) } != 0 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(stat.f_flag & libc::ST_RDONLY == 0)
 }
 
 /// A pinned source, as bubblewrap is given it. Bubblewrap mounts a
@@ -158,21 +414,25 @@ impl Held {
     }
 }
 
-/// Whether a mount from `from` on, before bubblewrap's `--`, surely puts
-/// something at `dest`: a bind that isn't optional, or data.
-fn covered(argv: &[String], from: usize, dest: &str) -> bool {
-    let mut at = from;
+/// How many of `argv`'s mounts surely put something at each place: a bind
+/// that isn't optional, or data.
+fn sure(argv: &[String]) -> HashMap<String, usize> {
+    let mut found = HashMap::new();
+    let mut at = 1;
     while at < argv.len() && argv[at] != "--" {
-        let Some(count) = arity(&argv[at]) else {
-            return false;
-        };
-        let sure = matches!(argv[at].as_str(), "--bind" | "--ro-bind" | "--ro-bind-data");
-        if sure && argv.get(at + 2).is_some_and(|d| d == dest) {
-            return true;
+        let Some(count) = arity(&argv[at]) else { break }; // refused as it's pinned
+        if let Some(dest) = surely(argv, at) {
+            *found.entry(dest.clone()).or_default() += 1;
         }
         at += count + 1;
     }
-    false
+    found
+}
+
+/// Where the option at `at` surely puts something.
+fn surely(argv: &[String], at: usize) -> Option<&String> {
+    let sure = matches!(argv[at].as_str(), "--bind" | "--ro-bind" | "--ro-bind-data");
+    sure.then(|| argv.get(at + 2)).flatten()
 }
 
 /// How many values bubblewrap's option `flag` takes: None for one this
@@ -262,6 +522,202 @@ use std::os::unix::fs::OpenOptionsExt;
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Nothing covers a path again here, so none is waited for.
+    fn verify(expected: &Expected<'_>) -> anyhow::Result<()> {
+        verify_within(expected, Duration::ZERO)
+    }
+
+    /// More mounts than bubblewrap takes are refused with how many, never by
+    /// its own word for it.
+    #[test]
+    fn too_many_mounts_are_refused_by_name() {
+        let temp = link_test_kit::TempDir::new("too-many");
+        let words = BUBBLEWRAP_WORDS / 2;
+        let covers = (0..words).flat_map(|n| ["--tmpfs".to_string(), format!("/h/{n}")]);
+        let bind = [
+            "--bind".to_string(),
+            temp.display().to_string(),
+            "/a".into(),
+        ];
+        let rest = ["--".to_string(), "true".into()];
+        let mut argv: Vec<String> = ["bwrap".to_string()]
+            .into_iter()
+            .chain(covers)
+            .chain(bind)
+            .chain(rest)
+            .collect();
+        let said = Pins::of(&mut argv).err().unwrap().to_string();
+        assert!(
+            said.contains(&format!("{} separate paths", words + 1)),
+            "{said}"
+        );
+        // A command's own words are told apart from what it's given.
+        let bind = ["--bind".into(), temp.display().to_string(), "/a".into()];
+        let inside = ["--", "/lnk-sandbox", "confine", "--", "echo", "--"].map(str::to_string);
+        let mut argv: Vec<String> = ["bwrap".to_string()]
+            .into_iter()
+            .chain(bind)
+            .chain(inside)
+            .chain((0..BUBBLEWRAP_WORDS).map(|n| n.to_string()))
+            .collect();
+        let said = Pins::of(&mut argv).err().unwrap().to_string();
+        let own = format!("the command is {} words long", BUBBLEWRAP_WORDS + 2);
+        assert!(said.contains(&own), "{said}");
+    }
+
+    /// What's in another user's folder that's closed to this one is closed
+    /// to the program too, so nothing there stops a start; in one of this
+    /// user's own, it could be opened again, so that's refused.
+    #[test]
+    fn a_folder_closed_to_the_program_is_closed_unless_its_the_runners() {
+        use std::os::unix::fs::PermissionsExt;
+        if !link_test_kit::gate::ordinary() {
+            return;
+        }
+        let temp = link_test_kit::TempDir::new("sandbox-closed-whose");
+        let mine = temp.join("mine");
+        std::fs::create_dir_all(mine.join("in")).unwrap();
+        let mode = |bits| std::fs::set_permissions(&mine, std::fs::Permissions::from_mode(bits));
+        mode(0o000).unwrap();
+        let looked = |at: &Path| {
+            let one = [format!("1:1:{}", at.display())];
+            let kept = [at.display().to_string()];
+            let none = Expected::default;
+            let closed = verify(&Expected {
+                closed: &one,
+                ..none()
+            });
+            let kept = verify(&Expected {
+                kept: &kept,
+                ..none()
+            });
+            (closed.is_ok(), kept.is_ok())
+        };
+        // Root's home, which most machines close to everyone else.
+        let theirs = looked(Path::new("/root/lnk-test-any"));
+        let own = looked(&mine.join("in"));
+        mode(0o755).unwrap();
+        assert_eq!((theirs, own), ((true, true), (false, false)));
+    }
+
+    /// Each mount of an opened folder is told to the first program inside,
+    /// which runs nothing where another is there: one swapped as it was
+    /// mounted. What a later mount covers can't be looked at, so isn't.
+    #[test]
+    fn a_mount_that_isnt_what_was_opened_is_refused_inside() {
+        let temp = link_test_kit::TempDir::new("sandbox-source-told");
+        let temp = temp.canonicalize().unwrap();
+        let [kept, hidden, moved] = ["kept", "over/hidden", "moved"].map(|name| temp.join(name));
+        for folder in [&kept, &hidden] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let text = |path: &Path| path.display().to_string();
+        let mut argv: Vec<String> = [
+            "bwrap",
+            "--bind",
+            &text(&hidden),
+            &text(&hidden),
+            "--tmpfs",
+            &text(&temp.join("over")),
+            "--bind-try",
+            &text(&kept),
+            &text(&kept),
+            "--",
+            "/lnk-sandbox",
+            "confine",
+            "--only",
+            "--",
+            "sh",
+        ]
+        .map(String::from)
+        .to_vec();
+        let _pins = Pins::of(&mut argv).unwrap();
+        let first = argv.iter().position(|a| a == "confine").unwrap() + 1;
+        let told = &argv[first..];
+        assert_eq!(
+            (&told[0][..], &told[2][..]),
+            ("--pinned", "--only"),
+            "{told:?}"
+        );
+        assert!(told[1].ends_with(&text(&kept)), "{told:?}");
+        let pinned = [told[1].clone()];
+        verify(&Expected {
+            pinned: &pinned,
+            ..Expected::default()
+        })
+        .unwrap();
+        std::fs::rename(&kept, &moved).unwrap();
+        assert!(
+            verify(&Expected {
+                pinned: &pinned,
+                ..Expected::default()
+            })
+            .is_err()
+        );
+        std::os::unix::fs::symlink(&moved, &kept).unwrap();
+        assert!(
+            verify(&Expected {
+                pinned: &pinned,
+                ..Expected::default()
+            })
+            .is_err()
+        );
+        std::fs::remove_file(&kept).unwrap();
+        std::fs::create_dir(&kept).unwrap();
+        let said = verify(&Expected {
+            pinned: &pinned,
+            ..Expected::default()
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(said.contains("start it again"), "{said}");
+    }
+
+    /// What the policy closes or keeps read only is asked of the path, so a
+    /// mount that covers one is seen, whichever it is.
+    #[test]
+    fn what_is_open_that_should_be_closed_is_refused_inside() {
+        use std::os::unix::fs::MetadataExt;
+        let temp = link_test_kit::TempDir::new("sandbox-on-top");
+        let temp = temp.canonicalize().unwrap();
+        let text = |path: &Path| path.display().to_string();
+        let gone = text(&temp.join("gone"));
+        let there = temp.metadata().unwrap();
+        let machines = [format!(
+            "{}:{}:{}",
+            there.dev(),
+            there.ino(),
+            temp.display()
+        )];
+        let closed = |closed: &[String]| {
+            let looked = verify(&Expected {
+                closed,
+                ..Expected::default()
+            });
+            looked.map_err(|err| err.to_string())
+        };
+        let said = closed(&machines).unwrap_err();
+        assert!(said.contains("was open in it"), "{said}");
+        // Another in its place that nothing covers: replaced meanwhile.
+        for number in ["1:1", "0:0"] {
+            let said = closed(&[format!("{number}:{}", temp.display())]).unwrap_err();
+            assert!(said.contains("start it again"), "{said}");
+        }
+        let link = temp.join("link");
+        std::os::unix::fs::symlink("gone", &link).unwrap();
+        // One that shows a mount, one that's gone, and a program's own link.
+        closed(&["1:1:/proc".into(), format!("1:1:{gone}")]).unwrap();
+        closed(&[format!("0:0:{gone}"), format!("0:0:{}", link.display())]).unwrap();
+        let kept = |path: &str| {
+            verify(&Expected {
+                kept: &[path.to_string()],
+                ..Expected::default()
+            })
+        };
+        assert!(kept(&text(&temp)).is_err(), "it can be written");
+        kept(&gone).unwrap();
+    }
 
     #[test]
     fn a_source_is_pinned_and_links_at_every_depth_are_refused() {

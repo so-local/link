@@ -1,5 +1,6 @@
-//! OpenClaw's `openclaw acp`, from 2026.9.6 through 2026.12.3, confuses a session's ACP id with
-//! its gateway key, `acp-bridge:<id>`:
+//! OpenClaw's `openclaw acp`, from 2026.9.6 through 2026.12.18, confuses a session's ACP id with
+//! its gateway key, `acp-bridge:<id>` (at 2026.12.18, `session/list` still does, and a
+//! `session/resume` checked once kept the earlier session):
 //!
 //! - `session/resume` of a session an earlier `openclaw acp` made binds
 //!   it to a new, empty gateway session, keyed by the ACP id.
@@ -60,7 +61,7 @@ pub(crate) fn translated(start: link_harness_hub::Start) -> link_harness_hub::St
                 {
                     break;
                 }
-                let _ = write.flush().await;
+                link_format::Reported::reported(write.flush().await, "flush a stream");
             }
         });
         let mut back = from_hub_write;
@@ -76,8 +77,11 @@ pub(crate) fn translated(start: link_harness_hub::Start) -> link_harness_hub::St
                 {
                     break;
                 }
-                let _ = back.flush().await;
+                link_format::Reported::reported(back.flush().await, "flush a stream");
             }
+            // Its end is the hub's to see: dropping this half says nothing
+            // while the other one, waiting on the hub, keeps the pipe open.
+            link_format::Reported::reported(back.shutdown().await, "end a stream");
         });
         let (read, write) = tokio::io::split(hub_side);
         Ok(link_harness_hub::Pipes {
@@ -204,5 +208,40 @@ mod tests {
         ] {
             assert_eq!(answered(line, &listing), line);
         }
+    }
+
+    /// `openclaw acp` ending in the middle of a turn is an end to the hub
+    /// too, which still holds its own side open and is waiting to read.
+    #[test]
+    fn an_end_in_a_turn_reaches_the_hub() {
+        use tokio::io::AsyncReadExt;
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut heard = String::new();
+        let ended = runtime.block_on(async {
+            let start = link_harness_hub::spawning(|| {
+                let mut acp = link_secretive::process::command("/bin/sh");
+                acp.args(["-c", "read -r asked; printf '%s\\n' '{\"half\":1}'; exit 1"]);
+                acp
+            });
+            let mut pipes = translated(start)().unwrap();
+            pipes.write.write_all(b"{\"id\":1}\n").await.unwrap();
+            pipes.write.flush().await.unwrap();
+            let ended = tokio::time::timeout(
+                std::time::Duration::from_secs(10),
+                pipes.read.read_to_string(&mut heard),
+            )
+            .await;
+            drop(pipes);
+            ended
+        });
+        assert!(
+            ended.is_ok(),
+            "the hub still waits for a program that ended"
+        );
+        assert_eq!(heard, "{\"half\":1}\n");
     }
 }

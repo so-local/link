@@ -2,6 +2,6 @@
 # now from its sandbox. One line from the asker, one back, each stating
 # the version it speaks.
 name = "sandbox grants answers"
-current = 1
-oldest = 1
+current = 2
+oldest = 2
 upgrade = "lnk upgrade"

@@ -3,6 +3,10 @@
 use super::*;
 use anyhow::anyhow;
 
+/// The variable naming the folder that holds the environment's file and
+/// the inputs it names, given to everything it runs (`variables.toml`).
+pub(super) const INPUTS: &str = "LNK_ENV_INPUTS";
+
 impl Here<'_> {
     /// Where the work starts: `workdir`, from the home folder, or the
     /// home folder; an error naming it when it isn't there.
@@ -24,6 +28,9 @@ impl Here<'_> {
     /// sealed one given to git too, for its host.
     fn with(&self, values: Values, serve: Option<u16>, write: Vec<PathBuf>) -> RunWith {
         let mut env: BTreeMap<String, String> = self.file.variables.clone();
+        // Where the module keeps the file and its inputs, by name: a file's
+        // variables are never Link's (`LNK_...`), so none is replaced.
+        env.insert(INPUTS.into(), self.dir.display().to_string());
         let mut secrets = Vec::new();
         // Only those its file names: a job's own are its stages' alone.
         if values == Values::All {
@@ -170,6 +177,8 @@ impl Here<'_> {
                     .env_clear()
                     .envs(kept())
                     .envs(&with.env);
+                #[cfg(unix)]
+                link_secretive::process::persons_umask(&mut command);
                 spawn(command, cwd, capture)?
             }
             (Some(spec), Whose::Own) => {
@@ -194,7 +203,7 @@ impl Here<'_> {
                 let text = serde_json::to_vec(&with)?;
                 let mut writer = std::fs::File::from(writer);
                 // A child gone already has said why.
-                let _ = writer.write_all(&text);
+                link_format::Reported::reported(writer.write_all(&text), "write to a stream");
                 drop(writer);
                 child
             }

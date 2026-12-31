@@ -102,7 +102,7 @@ fn exchange_until<I: serde::Serialize, O: serde::de::DeserializeOwned>(
     command
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null());
+        .stderr(Stdio::piped());
     let mut child = OwnedChild::spawn(&mut command)?;
     let stdin = child
         .child()
@@ -114,9 +114,18 @@ fn exchange_until<I: serde::Serialize, O: serde::de::DeserializeOwned>(
         .stdout
         .take()
         .ok_or_else(|| io::Error::other("missing child stdout"))?;
+    let mut stderr = child
+        .child()
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("missing child stderr"))?;
+    // What it says on stderr, its last bytes: read as it runs, so a child
+    // saying much never stalls on a full pipe.
+    let mut said = Vec::new();
     let result = (|| {
         nonblocking(&stdin)?;
         nonblocking(&stdout)?;
+        nonblocking(&stderr)?;
         let mut stdin = Some(stdin);
         let mut written = 0;
         let mut bytes_out = Vec::new();
@@ -146,6 +155,11 @@ fn exchange_until<I: serde::Serialize, O: serde::de::DeserializeOwned>(
                 Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
                 Err(error) => return Err(error),
             }
+            match stderr.read(&mut buffer) {
+                Ok(count) => link_format::keep_said(&mut said, &buffer[..count]),
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(error) => return Err(error),
+            }
             if bytes_out.len() > MAX_MESSAGE_BYTES {
                 return Err(io::Error::other("reply exceeds 1 MiB"));
             }
@@ -159,10 +173,28 @@ fn exchange_until<I: serde::Serialize, O: serde::de::DeserializeOwned>(
         }
     })();
     let stopped = child.finish();
-    let bytes = result?;
+    // What was left in the pipe when it ended.
+    let mut rest = Vec::new();
+    if let Err(error) = stderr.read_to_end(&mut rest)
+        && error.kind() != std::io::ErrorKind::WouldBlock
+    {
+        link_format::keep_said(
+            &mut said,
+            format!("(its errors couldn't be read: {error})").as_bytes(),
+        );
+    }
+    link_format::keep_said(&mut said, &rest);
+    let said = link_format::said_as_written(&said);
+    let said = match said.is_empty() {
+        true => String::new(),
+        false => format!(": {said}"),
+    };
+    let bytes = result.map_err(|error| io::Error::new(error.kind(), format!("{error}{said}")))?;
     let status = stopped?;
     if !status.success() {
-        return Err(io::Error::other(format!("subprocess exited with {status}")));
+        return Err(io::Error::other(format!(
+            "subprocess exited with {status}{said}"
+        )));
     }
     serde_json::from_slice(&bytes).map_err(io::Error::other)
 }

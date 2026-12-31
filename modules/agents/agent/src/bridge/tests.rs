@@ -3,8 +3,20 @@ use holding::paired;
 use way_in::Failing;
 mod answers;
 mod carried;
+mod conversing;
+mod failing;
+mod holding_on;
+mod hooks;
+mod joining;
+mod numbers;
 mod outbox;
+mod stopping;
 mod taking;
+mod telling;
+mod turns;
+mod work;
+
+const AGENT: &str = "f0e1d2c3b4a5";
 
 /// A request the harness was asked: its thread, sender, hops, text.
 type Asked = (String, String, String, String);
@@ -28,6 +40,10 @@ struct Fake {
     /// The standing each prompt's `Said` carried, by its thread.
     stood: std::sync::Arc<std::sync::Mutex<Stood>>,
     done: std::sync::Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    /// Each prompt's thread and number.
+    numbers: std::sync::Arc<std::sync::Mutex<Vec<(String, link_connection_contract::Number)>>>,
+    /// What it was told of its owner's stops.
+    stopped: std::sync::Arc<std::sync::Mutex<Vec<link_connection_contract::acp::Stopping>>>,
 }
 
 impl Fake {
@@ -36,13 +52,21 @@ impl Fake {
         let root = link_test_kit::TempDir::new(name);
         let dir = root.to_path_buf();
         // A connection module whose `send` keeps what it's handed, by
-        // chat, and fails for chat 99.
+        // chat, and fails for chat 99, which it can't reach now, as 97,
+        // which refuses it for good, and 96 at first, the first part of
+        // what it's handed there by then. It says it
+        // would send to any but 98, whose person it lets in no more. The
+        // owner's chats are those in the file `owner`.
         let program = dir.join("lnk-fake");
         link_test_kit::write_program(
             &program,
             format!(
-                "#!/bin/sh\n[ \"$1\" = send ] || exit 0\nline=$(cat)\necho attempt >> '{dir}'/attempts\n\
-                     case \"$line\" in *'\"chat\":\"99\"'*) exit 1 ;; esac\n\
+                "#!/bin/sh\n[ \"$1\" = owner ] && [ -f '{dir}'/owner ] && {{ cat >/dev/null; exec cat '{dir}'/owner; }}\n\
+                     [ \"$1\" = send ] || exit 0\nline=$(cat)\n\
+                     case \"$line\" in *'\"text\":\"\"'*) case \"$line\" in *'\"chat\":\"98\"'*) exit 1 ;; esac; echo '{{\"messages\":[]}}'; exit 0 ;; esac\n\
+                     echo attempt >> '{dir}'/attempts\n\
+                     case \"$line\" in *'\"chat\":\"99\"'*) exit 1 ;; *'\"chat\":\"97\"'*) exit 12 ;; esac\n\
+                     case \"$line\" in *'\"chat\":\"96\"'*) [ $(grep -c . '{dir}'/attempts) -gt 1 ] || {{ echo '{{\"parts\":1}}'; exit 1; }} ;; esac\n\
                      n=$(ls '{dir}' | grep -c sent)\nprintf '%s\\n' \"$line\" > '{dir}'/part-$.json\nmv '{dir}'/part-$.json '{dir}'/sent-$n.json\nprintf '{{\"messages\":[\"fake-%s\"]}}\\n' \"$n\"\n",
                 dir = dir.display()
             ),
@@ -55,6 +79,8 @@ impl Fake {
         let (kept, told, tooled) = (asked.clone(), done.clone(), narrowed.clone());
         let stood = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let standing = stood.clone();
+        let numbers = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let numbered = numbers.clone();
         let recovered = serde_json::from_value(recovered).unwrap();
         // The harness, on ACP: each prompt kept as its thread, sender,
         // hops and text, as a bridge said them, its tools beside.
@@ -64,6 +90,10 @@ impl Fake {
             move |seen| match seen {
                 link_connection_contract::acp::fake::Seen::Prompted(asked) => {
                     let said = &asked.said;
+                    numbered
+                        .lock()
+                        .unwrap()
+                        .push((asked.thread.clone(), said.number));
                     standing
                         .lock()
                         .unwrap()
@@ -85,6 +115,7 @@ impl Fake {
                         asked.text.clone(),
                     ));
                 }
+                link_connection_contract::acp::fake::Seen::Stopping(_) => {}
                 link_connection_contract::acp::fake::Seen::Recover(asked) => {
                     told.lock()
                         .unwrap()
@@ -104,6 +135,8 @@ impl Fake {
             narrowed,
             stood,
             done,
+            numbers,
+            stopped: harness.stopped,
         }
     }
 
@@ -117,11 +150,13 @@ impl Fake {
         };
         WayIn {
             interaction_agent: "main".into(),
-            interactions: Some(link_interactions::Store::at(dir.join("interactions"))),
+            presences: Some(link_interactions::presence::Presences::at(
+                dir.join("interactions"),
+            )),
             terms: link_connection_contract::Terms {
                 name: "main".into(),
                 me: link_sandbox_binding::Identity {
-                    agent: "f0e1d2c3b4a5".into(),
+                    agent: AGENT.into(),
                     service: String::new(),
                     owner: "local-link-aaaaaaaaaaaa".into(),
                     teams: Vec::new(),
@@ -131,8 +166,14 @@ impl Fake {
             },
             keys: Arc::new(link_sandbox_binding::Keyring::at(&dir.join("keys"))),
             owed: dir.join("owed"),
+            recovers: true,
             endpoint: link_connection_contract::Bridge {
                 agent: "main".into(),
+                identity: link_sandbox_binding::Identity {
+                    agent: AGENT.into(),
+                    ..Default::default()
+                },
+                approvals: Some(dir.join("approvals")),
                 endpoint: endpoint.to_string(),
                 ..Default::default()
             },
@@ -150,12 +191,15 @@ impl Fake {
             teams: dir.join("teams"),
             held: crate::chat::Held::at(&dir.join("held.jsonl")),
             received: dir.join("received"),
+            unheard: dir.join("schedules-held"),
+            unread: false,
             per_day: Some(100),
             hops: Some(3),
             chains: Some(link_interactions::chains::Chains::at(
                 &dir.join("interactions"),
             )),
             counting: Arc::new(std::sync::Mutex::new(())),
+            expected: Arc::default(),
         }
     }
 
@@ -207,6 +251,33 @@ fn a_way_in_parses_its_agents_spec_once() {
     assert_eq!(parses() - before, 1);
 }
 
+/// An agent whose spec can't be read still answers its owner, and a
+/// teammate's message is refused as its spec can't be read, never as
+/// one that sets no cap.
+#[test]
+fn an_unread_spec_is_why_a_teammates_message_isnt_taken() {
+    if !crate::settings::tests::own_config() {
+        return;
+    }
+    let mut agent = crate::settings::tests::blank("main");
+    agent.save().unwrap();
+    let path = crate::settings::Settings::path_of("main");
+    link_files::write_private(&path, b"owner = \"x\" kept-here").unwrap();
+    agent.spec().unwrap_err();
+    let way_in = WayIn::new(&agent, &Plan::default());
+    let firing = link_connection_contract::Firing {
+        thread: "agent-aaaaaaaaaaa2".into(),
+        ..Default::default()
+    };
+    for refused in [way_in.receive("aaaaaaaaaaa2"), way_in.chain(&firing)] {
+        let why = format!("{:#}", refused.unwrap_err());
+        assert!(why.contains("its spec can't be read"), "{why}");
+        // Its cause quotes the file, which is this agent's own.
+        assert!(!why.contains("kept-here"), "{why}");
+        assert!(!why.contains("agent.toml"), "{why}");
+    }
+}
+
 /// `lnk agent chat`'s way in is the `link` connection's, as its agent's
 /// spec says it: Link's base spec shows each tool call as it's made, so a
 /// new terminal chat shows them with nothing set, never a bare prompt for
@@ -230,42 +301,60 @@ fn a_way_in_shows_tool_calls_as_its_spec_says() {
     );
 }
 
-/// Forgetting an agent's owner reader frees the events only it would
-/// read; another agent's reader keeps its cursor and what it hasn't read.
-/// `lnk agent delete` and `left` forgetting it are the agent's own tests'
-/// (`removing_an_agent_takes_only_it`, `left_is_refused_while_its_keys_stay`).
+/// Bridges running `script`, each kept until it's stopped.
+fn kept_bridges(dir: &std::path::Path, script: &str) -> Carrying {
+    let program = dir.join("lnk-telegram");
+    link_test_kit::programs::write_program(&program, script).unwrap();
+    let running = Arc::new(Mutex::new(None));
+    let stop = Arc::new(AtomicBool::new(false));
+    let (slot, stopped) = (running.clone(), stop.clone());
+    let thread = std::thread::spawn(move || {
+        let request = link_connection_contract::Bridge::default();
+        bridging::keep("telegram", &program, &request, &slot, &stopped)
+    });
+    link_test_kit::eventually("it to run", Duration::from_secs(10), || {
+        dir.join("begun").exists() && running.lock().unwrap().is_some()
+    });
+    Carrying {
+        quiet: stop,
+        connections: vec![running],
+        threads: vec![thread].into(),
+        ..Carrying::none()
+    }
+}
+
+/// An agent that stops waits for its bridges, which tell whoever waits.
 #[test]
-fn forgetting_an_owner_reader_frees_its_events_and_keeps_anothers() {
-    let dir = link_test_kit::TempDir::new("owner-reader");
-    let store = link_interactions::Store::at(dir.join("interactions"));
-    assert_eq!(store.subscribe(&owner_reader("gone")).unwrap(), 0);
-    assert_eq!(store.subscribe(&owner_reader("away")).unwrap(), 0);
-    let ask = |key: &str| {
-        store
-            .create(
-                link_interactions::sources::requester("agent", "service:m1a2i3n4s5v6", "away")
-                    .unwrap(),
-                link_interactions::sources::owner(),
-                link_interactions::QuestionDraft {
-                    caller_idempotency_key: key.into(),
-                    title: "A Question".into(),
-                    questions: vec![link_interactions::QuestionItem {
-                        id: link_interactions::ItemId::new("ok").unwrap(),
-                        prompt: "Go on?".into(),
-                        answer_shape: link_interactions::AnswerShape::Confirmation,
-                        default_answer: None,
-                    }],
-                    requested_timeout: None,
-                },
-                100,
-            )
-            .unwrap()
-    };
-    ask("one");
-    ask("two");
-    store.acknowledge(&owner_reader("away"), 2).unwrap();
-    assert_eq!(store.events(0).unwrap().len(), 2);
-    assert!(forget_owner_reader(&store, "gone").unwrap());
-    assert_eq!(store.events(0).unwrap().len(), 1);
-    assert_eq!(store.cursor(&owner_reader("away")).unwrap(), 2);
+fn a_stop_waits_for_its_bridges() {
+    let dir = link_test_kit::TempDir::new("carrying-stop");
+    let at = dir.display();
+    let carrying = kept_bridges(
+        &dir,
+        &format!(
+            "#!/bin/sh\nread line\ntouch '{at}/begun'\ncat >'{at}/how'\nsleep 1\ntouch '{at}/told'\n"
+        ),
+    );
+    carrying.stop();
+    assert!(dir.join("told").exists(), "it didn't wait");
+    assert_eq!(std::fs::read_to_string(dir.join("how")).unwrap(), "");
+    carrying.wait();
+}
+
+/// A pause tells its bridges so, and one that never ends holds up no stop.
+#[test]
+fn a_pause_is_said_and_a_stuck_bridge_is_left() {
+    let dir = link_test_kit::TempDir::new("carrying-pause");
+    let at = dir.display();
+    let begun = format!("#!/bin/sh\nread line\ntouch '{at}/begun'\ncat >'{at}/how'\n");
+    let carrying = kept_bridges(&dir, &format!("{begun}exec sleep 6\n"));
+    let how = link_connection_contract::Ending { pausing: true };
+    carrying::quiet(&carrying.quiet, &carrying.connections, [].iter(), how);
+    // Still running once that's given up on.
+    carrying::ended(&carrying.connections);
+    assert!(carrying.connections[0].lock().unwrap().is_some());
+    let said = std::fs::read(dir.join("how")).unwrap();
+    let said: link_connection_contract::Ending =
+        link_connection_contract::read("the agent", &said).unwrap();
+    assert_eq!(said, how);
+    carrying.wait();
 }

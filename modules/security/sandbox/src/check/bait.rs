@@ -77,7 +77,7 @@ pub(super) fn keychain_item(tag: u32) -> Option<String> {
         return None;
     }
     let service = format!("lnk-check-{tag}");
-    link_secretive::process::command("security")
+    match link_secretive::process::command("security")
         .args([
             "add-generic-password",
             "-U",
@@ -89,10 +89,21 @@ pub(super) fn keychain_item(tag: u32) -> Option<String> {
         ])
         .arg(&service)
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-        .then_some(service)
+        .output()
+    {
+        Ok(output) if output.status.success() => Some(service),
+        Ok(output) => {
+            link_format::aside_failed(
+                "put the bait in the Keychain",
+                &String::from_utf8_lossy(&output.stderr).trim().to_string(),
+            );
+            None
+        }
+        Err(err) => {
+            link_format::aside_failed("put the bait in the Keychain", &err);
+            None
+        }
+    }
 }
 
 /// An abstract unix socket listening (Linux, with python3 to try it), its

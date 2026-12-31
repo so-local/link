@@ -9,7 +9,7 @@ fn uninstall_stops_the_process_holding_an_agents_foreground_lock() {
         return;
     }
     let home = TempDir::new("uninstall-foreground");
-    link_agent_contract::testing::write_agent(&home, "main", "harness = \"link\"\n");
+    crate::common::write_agent(&home, "main", "harness = \"link\"\n");
     let lock = crate::common::foreground_lock(&home, "main");
     let mut fixture = env::command("python3", &home);
     fixture
@@ -43,7 +43,7 @@ fn uninstall_stops_the_process_holding_an_agents_foreground_lock() {
 #[test]
 fn an_empty_piped_message_is_refused_with_a_declared_next() {
     let home = TempDir::new("empty-chat-message");
-    link_agent_contract::testing::write_agent(&home, "main", "harness = \"link\"\n");
+    crate::common::write_agent(&home, "main", "harness = \"link\"\n");
     let spec = home.join("Link/Safe/Agents/main/agent.toml");
     let before = std::fs::read(&spec).unwrap();
     let output = env::command(env!("CARGO_BIN_EXE_lnk-agent"), &home)
@@ -58,6 +58,62 @@ fn an_empty_piped_message_is_refused_with_a_declared_next() {
     assert!(said.contains("--message"), "{said}");
     assert!(!said.contains("panicked"), "{said}");
     assert_eq!(std::fs::read(&spec).unwrap(), before);
+}
+
+/// An app starting `lnk agent acp` for an agent that never started reads
+/// the refusal on standard error, and its ACP on standard output stays
+/// empty, so the app shows why rather than a garbled message.
+#[test]
+fn an_app_reaching_an_agent_not_started_is_refused_on_standard_error_alone() {
+    let home = TempDir::new("acp-not-started");
+    crate::common::write_agent(&home, "main", "harness = \"link\"\n");
+    let output = env::command(env!("CARGO_BIN_EXE_lnk-agent"), &home)
+        .arg("acp")
+        .stdin(std::process::Stdio::null())
+        .env("LNK_SERVICES", "off")
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("hasn't started here yet"), "{said}");
+    assert!(said.contains("lnk agent start"), "{said}");
+}
+
+/// An app starting `lnk agent acp` for an agent a move holds paused is
+/// refused naming `lnk agent resume`, a Next its actions declare, so no
+/// debug build panics on the refusal and the app's ACP on standard output
+/// stays empty. (`lnk agent chat send` waits for the move instead.)
+#[test]
+fn an_app_reaching_a_paused_agent_is_refused_with_resume() {
+    let home = TempDir::new("paused-refusals");
+    crate::common::write_agent(&home, "main", "harness = \"link\"\n");
+    let safe = link_files::layout::Hidden::Agents
+        .at(&home.join(".lnk"))
+        .join("main");
+    std::fs::create_dir_all(&safe).unwrap();
+    let plan: link_agent::bridge::Plan = serde_json::from_str(
+        r#"{"endpoint":"http://127.0.0.1:9/v1/chat/completions","key":"k","proof":true,"connections":[],"from":false,"recover":false,"tools":false,"parts":false}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        safe.join("bridge.json"),
+        link_files::saved::print_json(&plan).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(safe.join("paused"), "").unwrap();
+    let output = env::command(env!("CARGO_BIN_EXE_lnk-agent"), &home)
+        .arg("acp")
+        .stdin(std::process::Stdio::null())
+        .env("LNK_SERVICES", "off")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(!said.contains("panicked"), "{said}");
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stdout.is_empty(), "{output:?}");
+    assert!(said.contains("is paused"), "{said}");
+    assert!(said.contains("lnk agent resume"), "{said}");
 }
 
 #[tokio::test]
@@ -78,7 +134,7 @@ async fn model_status_reaches_the_proxy_without_loading_provider_credentials() {
         }),
     );
     let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
-    link_agent_contract::testing::write_agent(
+    crate::common::write_agent(
         &home,
         "main",
         &format!(
@@ -118,11 +174,7 @@ async fn model_status_reaches_the_proxy_without_loading_provider_credentials() {
 #[test]
 fn model_list_of_an_agent_with_no_model_says_so() {
     let home = TempDir::short("model-none");
-    link_agent_contract::testing::write_agent(
-        &home,
-        "main",
-        "harness = \"link\"\nsandbox = false\n",
-    );
+    crate::common::write_agent(&home, "main", "harness = \"link\"\nsandbox = false\n");
     let output = env::command(env!("CARGO_BIN_EXE_lnk-agent"), &home)
         .args(["model", "list"])
         .env("LNK_SERVICES", "off")
@@ -164,7 +216,7 @@ async fn model_status_reaches_an_isolated_proxy_through_its_existing_socket() {
             assert!(head.len() < 8192);
         }
         assert!(String::from_utf8_lossy(&head).starts_with("GET /_link/url/"));
-        let body = r#"{"name":"qa-model","endpoint":{"ready":true,"loaded":["qa-model"]}}"#;
+        let body = r#"{"name":"test-model","endpoint":{"ready":true,"loaded":["test-model"]}}"#;
         client
             .write_all(
                 format!(
@@ -176,11 +228,11 @@ async fn model_status_reaches_an_isolated_proxy_through_its_existing_socket() {
             .await
             .unwrap();
     });
-    link_agent_contract::testing::write_agent(
+    crate::common::write_agent(
         &home,
         "main",
         &format!(
-            "id = \"agent:{id}\"\nharness = \"link\"\nsandbox = true\n[model]\nprovider = \"anthropic\"\nname = \"qa-model\"\n"
+            "id = \"agent:{id}\"\nharness = \"link\"\nsandbox = true\n[model]\nprovider = \"anthropic\"\nname = \"test-model\"\n"
         ),
     );
     let output = tokio::task::spawn_blocking(move || {
@@ -199,7 +251,52 @@ async fn model_status_reaches_an_isolated_proxy_through_its_existing_socket() {
     server.await.unwrap();
     let value: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(value["ready"], true);
-    assert_eq!(value["loaded"][0], "qa-model");
+    assert_eq!(value["loaded"][0], "test-model");
+}
+
+/// An agent writes its sockets' folder, so what it puts in place of its
+/// proxy's socket may be a link to another of its owner's: the request is
+/// never sent through one.
+#[cfg(target_os = "linux")]
+#[test]
+fn model_status_never_follows_a_link_at_the_agents_socket() {
+    let home = TempDir::short("model-link");
+    let runtime = link_files::layout::Root::Runtime.default_in(&link_test_kit::env::runtime(&home));
+    let id = "m0d3l5tatu5a";
+    let socket = link_files::layout::Runtime::AgentNetwork
+        .at(&runtime)
+        .join(id)
+        .join("link/out.sock");
+    std::fs::create_dir_all(socket.parent().unwrap()).unwrap();
+    let owners = home.join("owners.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&owners).unwrap();
+    std::os::unix::fs::symlink(&owners, &socket).unwrap();
+    crate::common::write_agent(
+        &home,
+        "main",
+        &format!(
+            "id = \"agent:{id}\"\nharness = \"link\"\nsandbox = true\n[model]\nprovider = \"anthropic\"\nname = \"test-model\"\n"
+        ),
+    );
+    // Whoever connects is let go at once, so the command ends either way.
+    let (tx, reached) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for client in listener.incoming() {
+            drop(client.unwrap());
+            if tx.send(()).is_err() {
+                break;
+            }
+        }
+    });
+    let output = env::command(env!("CARGO_BIN_EXE_lnk-agent"), &home)
+        .args(["model", "status", "--json"])
+        .env("LNK_SERVICES", "off")
+        .output()
+        .unwrap();
+    assert!(!output.status.success(), "{output:?}");
+    assert!(reached.try_recv().is_err(), "connected through the link");
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(said.contains("lnk agent restart"), "{said}");
 }
 
 #[test]
@@ -221,7 +318,7 @@ fn restart_without_an_existing_agent_does_not_create_one() {
 #[test]
 fn tool_states_are_on_or_off_and_only_file_starts_on() {
     let home = TempDir::new("tool-states");
-    link_agent_contract::testing::write_agent(&home, "main", "harness = \"link\"\n");
+    crate::common::write_agent(&home, "main", "harness = \"link\"\n");
     let output = env::command(env!("CARGO_BIN_EXE_lnk-agent"), &home)
         .args(["tool", "list"])
         .env("LNK_SERVICES", "off")
@@ -252,7 +349,7 @@ fn tool_states_are_on_or_off_and_only_file_starts_on() {
 #[test]
 fn built_in_tools_are_enabled_and_removed_explicitly_without_changing_file_grants() {
     let home = TempDir::new("explicit-tools");
-    link_agent_contract::testing::write_agent(&home, "main", "harness = \"link\"\n");
+    crate::common::write_agent(&home, "main", "harness = \"link\"\n");
     let spec = home.join("Link/Safe/Agents/main/agent.toml");
     let server = home.join("test-language-server");
     link_test_kit::write_program(&server, "#!/bin/sh\nexit 0\n").unwrap();
@@ -344,7 +441,7 @@ fn built_in_tools_are_enabled_and_removed_explicitly_without_changing_file_grant
 #[test]
 fn invalid_spec_is_not_overwritten_when_enabling_a_tool() {
     let home = TempDir::new("tool-invalid-spec");
-    link_agent_contract::testing::write_agent(&home, "main", "harness = \"link\"\n");
+    crate::common::write_agent(&home, "main", "harness = \"link\"\n");
     let path = home.join("Link/Safe/Agents/main/agent.toml");
     let original = "[behavior.tool.file]\nenabled = \"invalid\"\n";
     std::fs::write(&path, original).unwrap();
@@ -362,17 +459,19 @@ fn missing_configuration_files_are_recreated_with_closed_grants_and_the_same_ide
     let home = TempDir::new("recreate-agent-config");
     let core = home.join("lnk");
     link_test_kit::write_core(&core, "#!/bin/sh\nprintf '[]\\n'\n").unwrap();
-    link_agent_contract::testing::write_agent(&home, "main", "harness = \"link\"\n");
+    crate::common::write_agent(&home, "main", "harness = \"link\"\n");
     let run = |args: &[&str]| {
         env::command(env!("CARGO_BIN_EXE_lnk-agent"), &home)
             .args(args)
             .env("LNK_EXE", &core)
             .env("LNK_SERVICES", "off")
             .env("ANTHROPIC_API_KEY", "sk-ant-test-recreate-config")
+            .env("HTTPS_PROXY", crate::common::UNREACHED)
+            .env("NO_PROXY", "")
             .output()
             .unwrap()
     };
-    let selected = run(&["model", "set", "claude-haiku-5-5"]);
+    let selected = run(&["model", "set", "anthropic/claude-haiku-5-5"]);
     assert!(selected.status.success(), "{selected:?}");
     let directory = home.join("Link/Safe/Agents/main");
     let path = directory.join("agent.toml");
@@ -406,7 +505,7 @@ fn missing_configuration_files_are_recreated_with_closed_grants_and_the_same_ide
 #[test]
 fn a_tool_cannot_expand_a_closed_sandbox_without_confirmation() {
     let home = TempDir::new("tool-grant-confirmation");
-    link_agent_contract::testing::write_agent(&home, "main", "harness = \"link\"\n");
+    crate::common::write_agent(&home, "main", "harness = \"link\"\n");
     let config = home.join("Link/Safe/Agents/main/agent.toml");
     let path = home.join("Link/Safe/Agents/main/sandbox.toml");
     let closed = link_agent::sandbox_file::Sandbox::none()
@@ -439,13 +538,51 @@ fn a_tool_cannot_expand_a_closed_sandbox_without_confirmation() {
     assert_eq!(actual.behavior.unwrap().tool("file").enabled, Some(true));
 }
 
+/// In a terminal, the run tool's questions name it as a tool, show each
+/// changed line on its own, and ask for nothing a yes or no can't answer.
+#[test]
+fn a_terminal_shows_a_tools_access_in_lines_a_person_can_read() {
+    let home = TempDir::new("tool-grant-terminal");
+    crate::common::write_agent(&home, "main", "harness = \"link\"\n");
+    let path = home.join("Link/Safe/Agents/main/sandbox.toml");
+    let closed = link_agent::sandbox_file::Sandbox::none()
+        .text("main")
+        .unwrap();
+    for choice in ["1", "2", "3"] {
+        std::fs::write(&path, &closed).unwrap();
+        let mut terminal = link_test_kit::terminal::Terminal::open().unwrap();
+        terminal.types(&[choice, "n"]).unwrap();
+        let status = env::command(env!("CARGO_BIN_EXE_lnk-agent"), &home)
+            .args(["tool", "add", "run"])
+            .env("LNK_SERVICES", "off")
+            .stdin(terminal.stdio().unwrap())
+            .stdout(terminal.stdio().unwrap())
+            .stderr(terminal.stdio().unwrap())
+            .status()
+            .unwrap();
+        let said = terminal.said(std::time::Duration::from_secs(20));
+        println!("CHOICE {choice} {status}\n{said}");
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), closed, "{said}");
+        for expected in [
+            "Which toolchains may the run tool use?",
+            "+ [commands]",
+            "Allow this sandbox access and add the run tool?",
+        ] {
+            assert!(said.contains(expected), "no {expected:?} in:\n{said}");
+        }
+        for never in ["Reply ", "()", "Before:"] {
+            assert!(!said.contains(never), "{never:?} in:\n{said}");
+        }
+    }
+}
+
 #[test]
 fn model_set_persists_an_exact_id_and_refuses_a_typo_without_changes() {
     let root = TempDir::new("owner-model");
     let home = root.join("home");
     let core = root.join("lnk");
     link_test_kit::write_core(&core, "#!/bin/sh\nprintf '[]\\n'\n").unwrap();
-    link_agent_contract::testing::write_agent(&home, "main", "harness = \"link\"\n");
+    crate::common::write_agent(&home, "main", "harness = \"link\"\n");
     let path = home.join("Link/Safe/Agents/main/agent.toml");
     let initial = std::fs::read(&path).unwrap();
     let run = |id: &str| {
@@ -454,18 +591,49 @@ fn model_set_persists_an_exact_id_and_refuses_a_typo_without_changes() {
             .env("LNK_EXE", &core)
             .env("LNK_SERVICES", "off")
             .env("ANTHROPIC_API_KEY", "sk-ant-test-owner-model")
+            .env("HTTPS_PROXY", crate::common::UNREACHED)
+            .env("NO_PROXY", "")
             .output()
             .unwrap()
     };
-    let bad = run("claude-haiku-5.5");
+    let bad = run("anthropic/claude-haiku-5.5");
     assert_eq!(bad.status.code(), Some(2), "{bad:?}");
     assert!(String::from_utf8_lossy(&bad.stderr).contains("claude-haiku-5-5"));
     assert_eq!(std::fs::read(&path).unwrap(), initial);
-    let good = run("claude-haiku-5-5");
+    let good = run("anthropic/claude-haiku-5-5");
     assert!(good.status.success(), "{good:?}");
     let saved: toml::Table = std::fs::read_to_string(&path).unwrap().parse().unwrap();
     assert_eq!(saved["model"]["name"].as_str(), Some("claude-haiku-5-5"));
     let after = std::fs::read(&path).unwrap();
-    assert_eq!(run("claude-haiku-5.5").status.code(), Some(2));
+    assert_eq!(run("anthropic/claude-haiku-5.5").status.code(), Some(2));
     assert_eq!(std::fs::read(&path).unwrap(), after);
+}
+
+/// A command that takes nothing answers while its stdin is a pipe nobody
+/// writes to or closes, as a script's or a scheduler's often is.
+#[test]
+fn a_command_that_takes_nothing_never_waits_for_its_stdin() {
+    let home = TempDir::new("model-usage-silent-pipe");
+    crate::common::write_agent(&home, "main", "harness = \"link\"\n");
+    for action in ["usage", "status", "list"] {
+        let mut command = env::command(env!("CARGO_BIN_EXE_lnk-agent"), &home);
+        command
+            .args(["model", action, "--agent", "main"])
+            .env("LNK_SERVICES", "off")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::piped());
+        let mut child = link_test_kit::process::ChildGroup::spawn(&mut command).unwrap();
+        // Held open, and silent, until it has answered.
+        let stdin = child.take_stdin().unwrap();
+        link_test_kit::wait::eventually(
+            &format!("model {action} answers"),
+            std::time::Duration::from_secs(20),
+            || child.try_status().unwrap().is_some(),
+        );
+        drop(stdin);
+        let mut said = String::new();
+        std::io::Read::read_to_string(&mut child.take_stderr().unwrap(), &mut said).unwrap();
+        assert!(said.contains("has no model yet"), "{action}: {said}");
+    }
 }

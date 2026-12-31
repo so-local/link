@@ -9,7 +9,13 @@ through the engine of `lnk storage`.
 
 ## Docs
 
+### Pages
+
 - [Bucket Store](docs/agents/more/stores/bucket.md): `lnk-bucket-store` is the `bucket` place's driver: an agent's collections as objects in its bucket, the first encrypted one `lnk storage` connected for it, through `lnk storage`'s engine
+
+### More
+
+- [Bucket Store Decisions](docs/agents/more/stores/decisions.md): Why the bucket store keeps a long conversation the way it does
 
 <!-- docs-tree:end -->
 

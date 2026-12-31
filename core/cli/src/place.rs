@@ -10,6 +10,9 @@ use serde::Deserialize;
 #[derive(Deserialize)]
 pub struct Config {
     pub cargo: String,
+    /// The program that chooses which Cargo a checkout is built with,
+    /// where there is one.
+    pub rustup: String,
     pub binary: String,
     pub fixtures: String,
     pub bin_directory: String,
@@ -25,6 +28,12 @@ pub struct Config {
     pub install_profile: String,
     /// The file beside a module's `Cargo.toml` that declares it.
     pub declaration: String,
+    /// The Cargo configuration file a workspace's folder, or one above
+    /// it, may hold.
+    pub cargo_configuration: String,
+    /// The build variable naming the component folders outside `lnk`'s
+    /// own workspace whose modules a build of `lnk` lists.
+    pub components: String,
 }
 
 impl Config {
@@ -95,12 +104,23 @@ impl Where {
     }
 }
 
+/// Whether this `lnk` runs from the Cargo target folder it was built in,
+/// so isn't one a person installed. A release build never looks.
+pub fn in_build_folder() -> bool {
+    link_core::CHECKOUT.is_some()
+        && match (Config::read(), link_secretive::process::program()) {
+            (Ok(config), Ok(exe)) => matches!(Where::of(&config, &exe), Ok(Where::Target { .. })),
+            // Not known to be one: it's taken for installed.
+            _ => false,
+        }
+}
+
 /// The checkout this `lnk` installs from without `--source`: the one it
 /// was built from, while it's still where that checkout put it. A release,
 /// or a source build copied anywhere else, has none.
 pub fn own_checkout() -> Option<PathBuf> {
     let root = link_core::CHECKOUT?.root();
-    let exe = std::env::current_exe().ok()?;
+    let exe = link_secretive::process::program().ok()?;
     from_checkout(&Config::read().ok()?, &exe, &root).then_some(root)
 }
 

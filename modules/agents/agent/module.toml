@@ -12,7 +12,7 @@ guest_service = true
   { dependency = "sandbox", why = "Every agent works in a sandbox, walled off from the rest of this computer." },
   { dependency = "model", why = "An agent thinks with a model, which the model module connects or serves." },
 ]
-answers = ["archive.check", "archive.running", "archive.carry", "archive.missing", "archive.adopt", "storage.folders", "storage.home", "storage.owner", "measure.agents", "measure.inventory", "sandbox.grants", "box.held", "box.removed", "secret.copies", "secret.grantee", "secret.token"]
+answers = ["archive.check", "archive.running", "archive.carry", "archive.missing", "archive.adopt", "storage.folders", "storage.home", "storage.owner", "measure.agents", "model.readers", "measure.inventory", "sandbox.grants", "sandbox.tool-removed", "box.held", "box.removed", "secret.copies", "secret.grantee", "secret.token"]
 
 ["module"]
 id = "agent"
@@ -34,6 +34,10 @@ owner = "modules/agents/agent"
 ["dependencies".memory-tool]
 "kind" = "module"
 "id" = "memory-tool"
+
+["dependencies".notepad-tool]
+"kind" = "module"
+"id" = "notepad-tool"
 
 ["dependencies".desktop-tool]
 "kind" = "module"
@@ -151,7 +155,9 @@ id = "webhook-connection"
 "root" = "docs"
 
 ["removal"]
-"parts" = ["agents"]
+"parts" = ["agents", "files-in-use", "services-off"]
+# Your secrets hold its models' keys and its connections' tokens.
+"uses" = ["secrets"]
 
 [dependencies.mcp]
 kind = "module"

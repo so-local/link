@@ -1,0 +1,132 @@
+# Fixed before new algorithm measurements. Earlier held-out cases are development evidence.
+name = "memory-answer-context"
+cutoff = 5
+minimum_first = 0
+minimum_evidence = 0
+
+[[documents]]
+path = "memory/answers/camera.md"
+modified = "2026-06-01"
+text = "# Camera loan\n\nThe camera loan checklist asks when equipment must be returned.\n\n## Return deadline\n\nReturn the camera to locker eighteen before Thursday noon.\n"
+
+[[documents]]
+path = "memory/answers/invoice.md"
+modified = "2026-06-01"
+text = "# Invoice 902\n\nFinance was asked whether invoice 902 had been approved.\n\n## Approval\n\nInvoice 902 was approved on May twelfth by the accounts team.\n"
+
+[[documents]]
+path = "memory/answers/laptop.md"
+modified = "2026-06-01"
+text = "# Laptop repair\n\nThe laptop repair proposal considered replacing the display.\n\n## Completed work\n\nThe service desk repaired the charging port. The display did not need replacement.\n"
+
+[[documents]]
+path = "memory/answers/access.md"
+modified = "2026-06-01"
+text = "# Workshop access\n\nWorkshop access instructions are awaiting confirmation.\n\n## Contact\n\nThe facilities desk handles workshop access requests.\n\n## Approved entrance\n\nUse the south gate beside the red water tower.\n"
+
+[[documents]]
+path = "memory/answers/parking.md"
+modified = "2026-06-01"
+text = "# Overnight parking\n\nThe building team was asked where overnight parking is allowed.\n\n## Approved area\n\nThe east gravel lot is approved for vehicles left after midnight.\n"
+
+[[documents]]
+path = "memory/answers/filter.md"
+modified = "2026-06-01"
+text = "# Water filter\n\nThe water filter replacement guide still needs a schedule.\n\n## Replacement interval\n\nReplace the cartridge every nine weeks and write the date on its label.\n"
+
+[[documents]]
+path = "memory/answers/bicycle.md"
+modified = "2026-06-01"
+text = "# Bicycle repair\n\nThe bicycle repair estimate and final invoice were discussed.\n\n## Original estimate\n\nThe initial quote was sixty euros for labor.\n\n## Final invoice\n\nThe final charge was eighty euros including the new chain.\n"
+
+[[documents]]
+path = "memory/answers/training.md"
+modified = "2026-06-01"
+text = "# Safety training\n\nSafety training arrangements need a room and an attendance deadline.\n\n## Location\n\nTraining takes place in room cedar.\n\n## Attendance deadline\n\nConfirm attendance before noon on the eighteenth of June.\n"
+
+[[questions]]
+id = "answer-camera"
+query = "When should I return the loaned camera?"
+category = "answer-context"
+split = "tuning"
+[[questions.judgments]]
+path = "memory/answers/camera.md"
+grade = 3
+evidence = "before Thursday noon"
+
+[[questions]]
+id = "answer-invoice"
+query = "Has invoice 902 been approved?"
+category = "answer-context"
+split = "tuning"
+[[questions.judgments]]
+path = "memory/answers/invoice.md"
+grade = 3
+evidence = "approved on May twelfth"
+
+[[questions]]
+id = "answer-laptop"
+query = "What was actually repaired on the laptop?"
+category = "answer-context"
+split = "tuning"
+[[questions.judgments]]
+path = "memory/answers/laptop.md"
+grade = 3
+evidence = "repaired the charging port"
+
+[[questions]]
+id = "answer-access"
+query = "Which entrance should I use for workshop access?"
+category = "answer-context"
+split = "tuning"
+[[questions.judgments]]
+path = "memory/answers/access.md"
+grade = 3
+evidence = "south gate beside the red water tower"
+
+[[questions]]
+id = "answer-parking"
+query = "Where can I leave the car overnight?"
+category = "answer-context"
+split = "held-out"
+[[questions.judgments]]
+path = "memory/answers/parking.md"
+grade = 3
+evidence = "east gravel lot"
+
+[[questions]]
+id = "answer-filter"
+query = "How often should I replace the water filter?"
+category = "answer-context"
+split = "held-out"
+[[questions.judgments]]
+path = "memory/answers/filter.md"
+grade = 3
+evidence = "every nine weeks"
+
+[[questions]]
+id = "answer-bicycle"
+query = "What fee was originally quoted for the bicycle repair?"
+category = "answer-context"
+split = "held-out"
+[[questions.judgments]]
+path = "memory/answers/bicycle.md"
+grade = 3
+evidence = "sixty euros for labor"
+
+[[questions]]
+id = "answer-training"
+query = "When do I need to confirm attendance for safety training?"
+category = "answer-context"
+split = "held-out"
+[[questions.judgments]]
+path = "memory/answers/training.md"
+grade = 3
+evidence = "before noon on the eighteenth of June"
+
+[[questions]]
+id = "answer-unknown"
+query = "What is the serial number of the replacement refrigerator?"
+category = "no-answer"
+split = "held-out"
+judgments = []

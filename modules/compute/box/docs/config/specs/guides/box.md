@@ -30,7 +30,7 @@ empty file makes the box `lnk box create <cloud>` makes with no
 flags. A box's setup isn't a key: each stage is a [Sandbox
 Specification](../../../../../../security/sandbox/docs/config/specs/sandbox.md)
 your setup script runs on the box, as [Set a box up in
-stages](../../../services/boxes/guide.md#set-a-box-up-in-stages) shows.
+stages](../../../services/boxes/README.md#set-a-box-up-in-stages) shows.
 
 ### Files and Flags
 
@@ -46,7 +46,7 @@ too, where every other table is a cloud's.
 ### A Cloud's Own Table
 
 A cloud's table, `[machine.<cloud>]`, is named by the cloud's kind, as
-[`lnk cloud list`](../../../../../../cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account)
+[`lnk cloud list`](../../../../../../cloud/cloud/docs/services/cloud/README.md#list-your-cloud-accounts)
 says it: `[machine.aws]`, `[machine.gcp]`, or another adapter's. It
 takes the same keys as `[machine]` and replaces them on that cloud, each
 key whole, so `[machine.gcp] memory` above has no say from
@@ -65,7 +65,7 @@ a `[machine]` flag the cloud's table outranks: its own key, or its
 
 ### Isolation Here
 
-A box made `here` is isolated as [`lnk agent create`](../../../../../../agents/agent/docs/agents/start/create.md#create-on-a-hosting-account)'s
+A box made `here` is isolated as [`lnk agent create`](../../../../../../agents/agent/docs/agents/start/create.md#name-your-agent)'s
 agents are: in Link's sandbox, the default, in the sandbox specification
 `isolation.sandbox` names, read once when the box is made, or directly
 with `isolation.no_sandbox`, refused where this machine's agent policy
@@ -76,8 +76,10 @@ own, so it refuses the whole table before anything is made.
 
 `env` names an environment file for every placement. Creation captures
 the checked file and its declared inputs once, before anything is
-made. A box here sets it up on this machine, as [`lnk env setup here`](../../../../../env/docs/services/environments/guide.md#set-a-machine-up-without-an-image)
-does. A cloud box starts from the environment's image when it saves
+made. A box here sets it up on this machine, as [`lnk env setup here`](../../../../../env/docs/services/environments/README.md#set-a-machine-up-without-an-image)
+does,
+showing what each sandbox opens before it asks, and refuses one with root
+work. A cloud box starts from the environment's image when it saves
 stages, then runs its start stages and services on the machine. Each
 box keeps its captured environment and starts it again at `lnk box
 start`, never reading its source again, as the [machine
@@ -127,11 +129,24 @@ images for a box with GPUs are larger than 20 GB, so such a box gets
 its image's size, said as it's made. `disk.type` is `balanced` or
 `fast`, and a fast disk is billed for its speed too.
 
+### Swap
+
+A box with less than 4 GB of memory gets a 2 GB swap file on that disk,
+so a spike, as an install makes, doesn't kill it. An image of the box
+never holds the file.
+
 ### Spot
 
 `spot = true` is cheaper, but the cloud may take the machine back. It
 stops the box and never deletes it, so its disk stays and is billed.
 `lnk box list` says the cloud stopped it.
+
+#### Spot With a Deadline
+
+A spot box with a [deadline](#deadline) is deleted with its disk when its
+cloud takes it back, since each cloud ends such a machine one way only.
+`lnk box create` warns of it before asking. Keep nothing on the box that
+isn't saved elsewhere.
 
 #### Telling the Cloud Stopped It
 
@@ -142,7 +157,7 @@ the list says both.
 
 #### Starting Again
 
-On AWS it is a persistent spot request, which starts the box again on
+On AWS a box with no deadline is a persistent spot request, which starts the box again on
 its own once AWS has the capacity. `lnk box delete` cancels the request
 first, and cleanup cancels Link's requests whose box is gone. On Google
 Cloud, `lnk box start <box>` starts it.
@@ -162,20 +177,44 @@ its first zone that's up.
 
 ## Deadline
 
-`deadline = "4h"` limits a box's lifetime, from one second through
-seven days, and `lnk box list` shows it, its JSON too.
+`deadline = "4h"` limits a box's lifetime to the length you name, and
+`lnk box list` shows it, its JSON too. A cloud may refuse a length past
+its own limit. It counts from
+when `lnk box create` asks the cloud for the machine. When the cloud's
+clock and this computer's differ by over a minute, `lnk box create` warns
+that the box ends that much early or late.
 
 ### How Each Cloud Ends It
 
-Google Cloud sets the instance's maximum run duration and deletes it at
-termination. AWS terminates on shutdown and installs a root-owned
-systemd timer at first boot to power off at the deadline. A process
-running as root can change that timer.
+Google Cloud is given the time to delete the instance at, which stays the
+same when the box is stopped and started again. AWS terminates on
+shutdown and installs a root-owned systemd timer at first boot to power
+off at the deadline, or at once when the deadline has already passed.
+The timer is the first thing the first boot sets up, so a setup that hangs
+still ends. A process running as root can change that timer.
+
+### While the Box Is Stopped
+
+Neither cloud deletes a stopped box at its deadline, so its disk stays and
+is billed until `lnk box delete`, and `lnk box stop` says so. Once its
+deadline has passed, `lnk box list` marks it "stopped past its deadline",
+and `lnk box start` refuses it, since it would end as soon as it ran.
+Delete it with `lnk box delete`, the refusal's next step.
+
+### A Spot Box on AWS
+
+AWS makes a spot box with a deadline from a one-time request, so nothing
+makes the box again after it ends. AWS stops no such machine, so
+`lnk box create` warns that the box can only be deleted, and `lnk box
+stop` and `lnk box image create` refuse it before they change anything.
 
 ### In an Image
 
 `lnk box image create` leaves the timer out of the image, so a box made
-from it never ends at the deadline of the box it was saved from.
+from it never ends at the deadline of the box it was saved from. The saved
+box gets its timer back as soon as it takes SSH again. If it can't, the
+command and `lnk box list` say the box may be running with no deadline,
+and `lnk box start` puts it back.
 
 ## How the Machine Is Picked
 

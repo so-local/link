@@ -30,6 +30,9 @@ toml.workspace = true
 [dependencies.link-measure-contract]
 workspace = true
 
+[dependencies.link-model-stand-in]
+workspace = true
+
 [dependencies.link-model-contract]
 workspace = true
 features = ["client"]

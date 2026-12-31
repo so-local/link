@@ -42,6 +42,10 @@ Each pass asks the model with all messages collected so far. Its answer becomes 
 
 The intervening source checks that call IDs are nonempty and unique. Recording then precedes execution, and an interrupted model answer ends the turn. An assistant message with no calls is the loop's normal stopping condition.
 
+### End a Turn Early
+
+An answer its limit cut short makes none of its calls, and the model is asked once more. Cut again at once, the turn ends with a line saying why, since each request is paid for. An answer in words that was cut says so. A caller also gives the most rounds of calls a turn makes, and learns which ending it was.
+
 
 ### Execute and Record Tools
 
@@ -50,7 +54,7 @@ The loop runs calls one at a time and checks each answer's ID. The tool result b
 
 ## Keep the Core Small
 
-The core has no system instruction, round limit, provider protocol, session directory, skill loader or permission policy. It accepts the conversation and the operations it needs. The [runtime](../runtime/README.md) provides persistence, while [Link integration](../link/README.md) connects the model and tools.
+The core has no system instruction, provider protocol, session directory, skill loader or permission policy. It accepts the conversation and the operations it needs. The [runtime](../runtime/README.md) provides persistence, while [Link integration](../link/README.md) connects the model and tools.
 
 ### Model Continuation Data
 
@@ -60,6 +64,7 @@ Some models return signed thinking or other continuation blocks alongside their 
 
 `run_turn` owns the ordering above. The supplied operations make that ordering reusable for a different model connection, tool implementation or recorder without changing the loop.
 
+- `rounds` is the most rounds of calls the turn makes.
 - `ask_model` accepts the current messages and returns the model's text, calls and continuation data.
 - `call_tool` accepts one call and returns its matching answer, including a failure when execution cannot complete.
 - `append_message` records one complete message before the next operation and can stop the loop by returning an error.

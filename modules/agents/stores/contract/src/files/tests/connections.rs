@@ -409,13 +409,12 @@ fn a_caller_closed_before_its_byte_reads_its_answer() {
 }
 
 /// A connection that never proves who it is, a byte at a time, is
-/// let go once its time to prove is up; its peer's next connection
-/// takes its place meanwhile, closing the peer's oldest, so its
-/// peer's calls are served throughout.
+/// let go once its time to prove is up; with every place held, its
+/// peer's next connection closes the peer's oldest, so its peer's calls
+/// are served throughout.
 #[test]
 fn a_connection_that_never_proves_is_let_go() {
     use std::os::unix::net::UnixStream;
-    let peer_proving = crate::bridge::PEER_PROVING;
     let dir = TempDir::short("files-unproven");
     let ours = crate::testing::bound(&dir.join("keys"), "plain0000001");
     let (socket, _, _) = gated(&dir);
@@ -427,7 +426,7 @@ fn a_connection_that_never_proves_is_let_go() {
         std::io::BufRead::read_line(&mut lines, &mut challenge).unwrap();
         (stream, lines)
     };
-    let holding: Vec<_> = (0..peer_proving)
+    let holding: Vec<_> = (0..crate::bridge::PROVING)
         .map(|_| {
             let (stream, lines) = connect(socket.clone());
             std::thread::spawn(move || never_proving(stream, lines))

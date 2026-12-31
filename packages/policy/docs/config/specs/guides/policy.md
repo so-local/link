@@ -107,9 +107,8 @@ still needs an account-qualified pattern and the resource's own
 
 ## Principals
 
-Each principal has a permanent id, `<kind>:<id>`, its id after its kind
-of the characters `A-Z a-z 0-9 . _ : / -`, at most 128, and its kind
-one of two.
+Each principal has a permanent id, `<kind>:<id>`. The id after its kind
+is twelve lowercase letters and digits, and its kind is one of two.
 
 ### Users
 

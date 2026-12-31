@@ -1,0 +1,35 @@
+# How each Linux system installs bubblewrap, by the `ID` or an `ID_LIKE`
+# word of its /etc/os-release.
+[[system]]
+ids = ["debian", "ubuntu"]
+command = "sudo apt install bubblewrap"
+
+[[system]]
+ids = ["fedora", "rhel", "centos"]
+command = "sudo dnf install bubblewrap"
+
+[[system]]
+ids = ["arch"]
+command = "sudo pacman -S bubblewrap"
+
+[[system]]
+ids = ["suse", "opensuse"]
+command = "sudo zypper install bubblewrap"
+
+[[system]]
+ids = ["alpine"]
+command = "sudo apk add bubblewrap"
+
+[[system]]
+ids = ["void"]
+command = "sudo xbps-install bubblewrap"
+
+[[system]]
+ids = ["gentoo"]
+command = "sudo emerge sys-apps/bubblewrap"
+
+[[system]]
+ids = ["nixos"]
+# A person's own profile is nowhere Link looks, so the system's.
+first = "Add bubblewrap to environment.systemPackages in your NixOS configuration."
+command = "sudo nixos-rebuild switch"

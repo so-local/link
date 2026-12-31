@@ -40,6 +40,31 @@ pub enum Value {
     Mark(crate::look::Mark),
 }
 
+impl Value {
+    /// Nothing to show in a cell, where another row has something. A
+    /// column of these alone goes ([`crate::Table::without_blanks`]).
+    pub fn blank() -> Self {
+        Value::Text("-".into())
+    }
+
+    /// It without its full stop, for a place that has its own. One that
+    /// trails off keeps its dots.
+    pub(crate) fn unended(mut self) -> Self {
+        if let Value::Text(text) | Value::Foreign(Foreign(text)) = &mut self
+            && text.ends_with('.')
+            && !text.ends_with("..")
+        {
+            text.pop();
+        }
+        self
+    }
+
+    /// Whether it shows nothing.
+    pub(crate) fn is_blank(&self) -> bool {
+        *self == Value::blank() || matches!(self, Value::List(items) if items.is_empty())
+    }
+}
+
 /// A name and its kind, `agent` or `box`: the kind is the module's own
 /// word, so `--json` says what it names and an issue can stand in for it.
 #[derive(Clone, Debug, PartialEq)]
@@ -73,6 +98,25 @@ impl Name {
 
     pub fn as_str(&self) -> &str {
         &self.name
+    }
+}
+
+/// A name with no diagnosis of its own, a detail of what a diagnosis is
+/// of: an agent's skill, or a folder a team may write. It shows, and an
+/// issue stands in for it, as a [`Name`] of its kind does; a kind a
+/// command could diagnose is a [`Name`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct Detail(Name);
+
+impl Detail {
+    pub fn new(kind: &'static str, name: impl Into<String>) -> Self {
+        Detail(Name::new(kind, name))
+    }
+}
+
+impl From<Detail> for Value {
+    fn from(detail: Detail) -> Self {
+        Value::Name(detail.0)
     }
 }
 
@@ -215,10 +259,10 @@ value_from!(
 );
 
 impl From<&str> for Value {
-    #[track_caller]
+    /// Cleaned as owned text is: what's borrowed is as often another
+    /// program's (`text.trim()`) as a literal.
     fn from(text: &str) -> Self {
-        crate::words::check_literal(text);
-        Value::Text(text.to_string())
+        Value::Text(crate::clean(text))
     }
 }
 
@@ -328,6 +372,10 @@ mod tests {
             json(Name::new("agent", "my-otter")),
             r#"{"agent":"my-otter"}"#
         );
+        assert_eq!(
+            json(Detail::new("skill", "tides\x1b[2J")),
+            r#"{"skill":"tides[2J"}"#
+        );
         assert_eq!(json(Size(4_000_000_000)), r#"{"bytes":4000000000}"#);
         assert_eq!(json(Count::new(3, "box", "boxes")), "3");
         assert_eq!(json(Value::Secret), r#""<secret>""#);
@@ -344,6 +392,17 @@ mod tests {
     #[test]
     fn text_from_elsewhere_is_cleaned() {
         assert_eq!(Foreign::new("a\x1b[31mb\u{202E}").as_str(), "a[31mb");
-        assert_eq!(Name::new("box", "qa\x07-1").as_str(), "qa-1");
+        assert_eq!(Name::new("box", "test\x07-1").as_str(), "test-1");
+    }
+
+    /// Borrowed or owned, text is cleaned as it's taken in, in every
+    /// build, and what another program wrote in it is never refused.
+    #[test]
+    fn borrowed_text_is_cleaned_as_owned_text_is() {
+        let text = "us\u{9b}2J\x1b]0;x\x07-east\u{202e} `a`...\nb";
+        assert_eq!(Value::from(text), Value::from(text.to_string()));
+        let said = crate::sentence!("The box is in {}.", text).to_string();
+        assert!(!said.contains(|c: char| c.is_control()), "{said:?}");
+        assert!(!said.contains('\u{202e}'), "{said:?}");
     }
 }

@@ -30,6 +30,13 @@ key. It's never the key itself, and of no use for any other challenge.
 `proof_matches` says whether a proof is `endpoint_proof` of a challenge
 with a key, compared in constant time.
 
+## What it works on
+
+An endpoint whose harness keeps no record of a turn says how many messages
+it works on or has waiting, on `HEAD` at `TURNS_PATH`, `/_link/turns`, in the
+`Link-Turns` header. It takes no key, as the count says nothing else. The
+bridge asks before it puts an idle agent to sleep.
+
 ## The programs it may run
 
 `Commands` is a sandbox file's `[commands]`: the programs an agent's
@@ -63,7 +70,7 @@ folder, and Home's `work` and `memory`, made at each start.
 ### Its files
 
 `STANDING` is its standing instructions, `instructions/instruction.md`,
-and `NOTES` the notes its memory's `remember` writes,
+and `NOTES` the notes Notepad's `remember` writes,
 `memory/notes.md`.
 
 ### What it may write

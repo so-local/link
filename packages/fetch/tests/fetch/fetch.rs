@@ -124,6 +124,26 @@ async fn serve() -> String {
             ),
         )
         .route(
+            "/bot{token}/repeats",
+            get(
+                |headers: HeaderMap, uri: axum::http::Uri, RawQuery(query): RawQuery| async move {
+                    let said = |name: &str| {
+                        let value = headers.get(name).map(|v| v.to_str().unwrap());
+                        value.unwrap_or_default().to_string()
+                    };
+                    let padding =
+                        "a".repeat(query.map_or(0, |n| n.trim_end_matches('=').parse().unwrap()));
+                    let body = format!(
+                        "{padding}no {} by {}, {}",
+                        uri.path(),
+                        said("authorization"),
+                        said("x-api-key")
+                    );
+                    (StatusCode::BAD_REQUEST, body)
+                },
+            ),
+        )
+        .route(
             "/slow",
             get(|| async {
                 tokio::time::sleep(Duration::from_secs(5)).await;
@@ -216,6 +236,36 @@ async fn an_oversized_answer_is_refused() {
         .await
         .unwrap();
     assert_eq!(account.username.len() as u64, MAX_ANSWER);
+}
+
+/// A service that repeats what it was sent (its path, its headers) in its
+/// refusal shows none of the call's own secrets, nor a part of one where
+/// what's shown is cut.
+#[tokio::test]
+async fn a_refusal_shows_none_of_the_calls_secrets() {
+    let url = serve().await;
+    let client = Client::new().unwrap();
+    let token = "123456:MadeUpBotTokenOfThisTest";
+    let address = Secret::new(format!("{url}/bot{token}/repeats"));
+    let credential = Secret::new("made-up-credential".to_string());
+    let key = Secret::new("made-up-key".to_string());
+    let get = || client.secret_url(link_fetch::Method::GET, &address, "the bot's repeats");
+    let err = get()
+        .bearer(&credential)
+        .secret_header("x-api-key", &key)
+        .answer::<Account>()
+        .await
+        .unwrap_err();
+    let said = err.to_string();
+    for secret in [token, "made-up-credential", "made-up-key"] {
+        assert!(!said.contains(secret), "{said}");
+    }
+    assert!(said.contains("no /***"), "{said}");
+    assert!(said.contains("by Bearer ***"), "{said}");
+    // Cut inside the token.
+    let err = get().query(&[("500", "")]).answer::<Account>().await;
+    let said = err.unwrap_err().to_string();
+    assert!(!said.contains("/bot"), "{said}");
 }
 
 #[tokio::test]
@@ -797,6 +847,7 @@ fn is_public_keeps_out_what_carries_another_address() {
         "1.1.1.1",
         "2606:4700:4700::1111",
         "64:ff9b::808:808",
+        "::ffff:0:808:808",
     ] {
         assert!(link_fetch::is_public(ip.parse().unwrap()), "{ip}");
     }
@@ -815,7 +866,34 @@ fn is_public_keeps_out_what_carries_another_address() {
         "2001:0:4136:e378:8000:63bf:3fff:fdd2",
         "2002:7f00:1::",
         "2001:db8::1",
+        "3fff::1",
+        "::ffff:0:127.0.0.1",
+        "2606:4700::5efe:a00:1",
+        "2606:4700::200:5efe:808:808",
+        "100::1",
+        "2001:2::1",
+        "5f00::1",
     ] {
         assert!(!link_fetch::is_public(ip.parse().unwrap()), "{ip}");
     }
+}
+
+/// A name reached at the address it's given connects there, looked up
+/// nowhere: a fleet's one name, each machine at an address of its own.
+#[tokio::test]
+async fn a_reached_name_connects_where_it_is_given() {
+    let url = serve().await;
+    let at: std::net::SocketAddr = url.trim_start_matches("http://").parse().unwrap();
+    let client = Client::builder()
+        .plain_http()
+        .direct()
+        .reaching("shared.name.invalid", at)
+        .build()
+        .unwrap();
+    let account = client
+        .get(&format!("http://shared.name.invalid:{}/account", at.port()))
+        .text()
+        .await
+        .unwrap();
+    assert!(account.contains("ada"), "{account}");
 }

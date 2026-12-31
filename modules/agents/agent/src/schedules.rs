@@ -5,6 +5,7 @@ use crate::{
 };
 use anyhow::{Context, ensure};
 use link_harness_contract::asp::schedules::{Schedule, Schedules};
+pub use link_scheduler_tool_contract::definitions::{Kept, identified};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -14,19 +15,6 @@ pub const DEFINITIONS: &str = "portable.json";
 /// The agent's saved record of its schedules' identities, beside its
 /// settings: what its spec never says.
 const RECORD: &str = "schedules.json";
-
-/// A schedule's identity in the agent's saved record: its id, the
-/// revision its runner last had, the native job it came from, and the
-/// definition that revision was of, so a changed one is a newer revision.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Kept {
-    pub id: link_harness_contract::asp::schedules::ScheduleId,
-    pub revision: u64,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub origin: Option<link_harness_contract::asp::schedules::Origin>,
-    pub definition: link_agent_spec::Schedule,
-}
 
 /// The agent's saved record ([`RECORD`]): each schedule's identity,
 /// naming its schema.
@@ -54,9 +42,19 @@ pub fn record(agent: &Settings) -> anyhow::Result<Vec<Kept>> {
     }
 }
 
+/// Checks each revision of `kept`, as a move or an import brings it.
+pub(crate) fn check_kept(kept: &[Kept]) -> anyhow::Result<()> {
+    for schedule in kept {
+        link_harness_contract::asp::schedules::check_revision(schedule.revision)
+            .with_context(|| format!("schedule {:?}", schedule.definition.name))?;
+    }
+    Ok(())
+}
+
 /// Writes agent `name`'s record whole: as a move lands it, the identities
 /// its schedules had where it came from.
 pub fn put_record(name: &str, kept: &[Kept]) -> anyhow::Result<()> {
+    check_kept(kept)?;
     let record = Record {
         schedules: kept.to_vec(),
     };
@@ -64,6 +62,29 @@ pub fn put_record(name: &str, kept: &[Kept]) -> anyhow::Result<()> {
         &settings::config_of(name).join(RECORD),
         &link_files::saved::print_json(&record)?,
     )?)
+}
+
+/// What its runner keeps of each definition it took up, so a schedule that
+/// fired once or was cancelled stays over wherever the agent goes.
+pub fn activations(
+    agent: &Settings,
+) -> anyhow::Result<Vec<link_scheduler_tool_contract::definitions::Activation>> {
+    link_scheduler_tool_contract::definitions::activations(&state(agent))
+}
+
+/// Keeps `activations` for the runner `agent` has here, as a move lands it.
+pub(crate) fn put_activations(
+    agent: &Settings,
+    activations: &[link_scheduler_tool_contract::definitions::Activation],
+) -> anyhow::Result<()> {
+    link_scheduler_tool_contract::definitions::put_activations(&state(agent), activations)
+}
+
+/// The scheduler's folder.
+fn state(agent: &Settings) -> PathBuf {
+    agent
+        .folder()
+        .of(link_store_contract::storage::Collection::Schedule)
 }
 
 fn keep_record(agent: &Settings, schedules: &[Schedule]) -> anyhow::Result<()> {
@@ -79,24 +100,25 @@ fn keep_record(agent: &Settings, schedules: &[Schedule]) -> anyhow::Result<()> {
     put_record(&agent.name, &kept)
 }
 
-/// The schedules a runner fires: each of the spec's with its identity
-/// from the record, a newer revision where its definition changed, and
-/// one the record lacks named for its spec (`spec:<name>`) at revision 1.
-pub fn identified(definitions: &[link_agent_spec::Schedule], record: &[Kept]) -> Vec<Schedule> {
-    use link_harness_contract::asp::schedules::ScheduleId;
-    definitions
-        .iter()
-        .map(
-            |definition| match record.iter().find(|k| k.definition.name == definition.name) {
-                Some(kept) => definition.with(
-                    kept.id.clone(),
-                    kept.revision + u64::from(kept.definition != *definition),
-                    kept.origin.clone(),
-                ),
-                None => definition.with(ScheduleId(format!("spec:{}", definition.name)), 1, None),
-            },
-        )
-        .collect()
+/// Turns off each schedule of `agent`'s own spec set for one time before
+/// `now`, for an agent an archive brought: its runner here would fire it
+/// anew, as nothing comes that says it ran. Their names.
+pub(crate) fn end_passed(agent: &Settings, now: u64) -> anyhow::Result<Vec<String>> {
+    use link_harness_contract::asp::schedules::{When, WhenAt};
+    let Some(mut spec) = agent.own_spec()? else {
+        return Ok(Vec::new());
+    };
+    let mut over = Vec::new();
+    for schedule in spec.schedules.iter_mut().flatten() {
+        if schedule.enabled && matches!(schedule.when, When::At(WhenAt { at }) if at < now) {
+            schedule.enabled = false;
+            over.push(schedule.name.clone());
+        }
+    }
+    if !over.is_empty() {
+        crate::settings::configuration::write_behavior(agent, &link_spec::print_spec(&spec)?)?;
+    }
+    Ok(over)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -150,36 +172,76 @@ pub fn words(schedule: &Schedule) -> String {
         Destination::Owner(DestinationOwner {
             connection: Some(connection),
         }) => format!("your direct chat on {connection}"),
-        Destination::Owner(DestinationOwner { connection: None }) => "your CLI inbox".into(),
+        Destination::Owner(DestinationOwner { connection: None }) => "a new chat each time".into(),
         Destination::Thread(DestinationThread { thread }) => format!("chat {thread}"),
     };
     format!("{} ({when}, to {to})", schedule.name)
 }
 
+/// A schedule as its owner reads it before it's theirs: what it is
+/// ([`words`]) and the whole message it sends the agent, on one line.
+pub fn said(schedule: &Schedule) -> String {
+    let message = schedule.message.split_whitespace().collect::<Vec<_>>();
+    format!("{}: {}", words(schedule), message.join(" "))
+}
+
+/// The schedules `agent` has, each with its identity.
+pub fn known(agent: &Settings) -> anyhow::Result<Vec<Schedule>> {
+    let own = agent.spec()?.spec.schedules.unwrap_or_default();
+    Ok(identified(&own, &record(agent)?))
+}
+
+/// The `incoming` schedules that would be new beside those `known`, each
+/// by the name it would have.
+pub fn offered(known: &[Schedule], incoming: &[Schedule]) -> anyhow::Result<Vec<Schedule>> {
+    let mut merged = merge(known, incoming)?;
+    Ok(merged.split_off(known.len()))
+}
+
 /// The immutable source id binds to the same definition on every retry.
 /// Owner-edited imported definitions take precedence over a repeated export.
+/// A name is for show: a new schedule whose name another has comes under
+/// one of its own ([`own_name`]).
 pub fn merge(existing: &[Schedule], incoming: &[Schedule]) -> anyhow::Result<Vec<Schedule>> {
     let mut merged = existing.to_vec();
     for schedule in incoming {
         schedule.check()?;
-        if let Some(known) = merged.iter().find(|s| {
-            s.id == schedule.id
-                || (s.origin.is_some() && s.origin == schedule.origin)
-                || s.name == schedule.name
-        }) {
+        let known = merged
+            .iter()
+            .find(|s| s.id == schedule.id || (s.origin.is_some() && s.origin == schedule.origin));
+        if let Some(known) = known {
             ensure!(
                 known.id == schedule.id && known.origin == schedule.origin,
-                "schedule identity conflicts with an existing definition"
+                "schedule {:?} has the identity of {:?}, which came from another job",
+                schedule.name,
+                known.name
             );
             continue;
         }
-        merged.push(schedule.clone());
+        let mut schedule = schedule.clone();
+        schedule.name = own_name(&schedule, &merged);
+        merged.push(schedule);
     }
     Ok(merged)
 }
 
-/// Called with the native runner stopped. An existing handoff is always
-/// reconciled first, even when its native file was already cleared.
+/// `schedule`'s name, or, when one of `others` has it, that with the job
+/// it came from after it, else with the first number none has.
+fn own_name(schedule: &Schedule, others: &[Schedule]) -> String {
+    let job = schedule.origin.iter().map(|origin| origin.job.clone());
+    let marked = job
+        .chain((2u64..).map(|n| n.to_string()))
+        .map(|mark| format!("{} ({mark})", schedule.name));
+    std::iter::once(schedule.name.clone())
+        .chain(marked)
+        .find(|name| others.iter().all(|other| other.name != *name))
+        .expect("numbers never run out")
+}
+
+/// Called with the native runner stopped, for schedules their owner agreed
+/// to. An existing handoff is always reconciled first, even when its native
+/// file was already cleared. One that can't be finished brings nothing and
+/// leaves nothing to finish later: the agent's settings are as they were.
 pub fn import(
     agent: &Settings,
     harness: &str,
@@ -204,7 +266,7 @@ pub fn import(
             "native definition does not belong to the exporting adapter"
         );
     }
-    let handoff = Handoff {
+    let mut handoff = Handoff {
         harness: harness.into(),
         root: root.into(),
         agent: native.map(str::to_string),
@@ -212,8 +274,52 @@ pub fn import(
         stage: Stage::Prepared,
         superseded: Vec::new(),
     };
+    let path = Settings::path_of(&agent.name);
+    let settings = std::fs::read_to_string(&path)?;
+    let kept = record(agent)?;
     save(agent, &handoff)?;
-    recover_locked(agent)
+    let mut wrote = None;
+    let Err(error) = finish(agent, &mut handoff, &mut wrote) else {
+        return Ok(());
+    };
+    if handoff.stage == Stage::NativeCleared {
+        // Its harness's copy is gone, so what's recorded is the only one:
+        // the next start finishes it.
+        return Err(error);
+    }
+    if let Some(wrote) = wrote {
+        let now = std::fs::read_to_string(&path)?;
+        link_files::write_private(&path, taken_back(&settings, &wrote, now)?.as_bytes())?;
+    }
+    put_record(&agent.name, &kept)?;
+    std::fs::remove_file(pending(agent))?;
+    Err(error.context(format!(
+        "no schedule was brought in from {harness}, whose copy is as it was"
+    )))
+}
+
+/// Settings `now`, without the schedules an import that failed brought in
+/// between `before` and `wrote`: as they were, but for what someone changed
+/// meanwhile, which stays.
+fn taken_back(before: &str, wrote: &str, now: String) -> anyhow::Result<String> {
+    if now == wrote {
+        return Ok(before.to_string());
+    }
+    let schedules = |text: &str| -> anyhow::Result<(String, Vec<link_agent_spec::Schedule>)> {
+        let behavior = settings::configuration::behavior_text(text)?.unwrap_or_default();
+        let schedules = link_agent_spec::parse(&behavior)?.schedules;
+        Ok((behavior, schedules.unwrap_or_default()))
+    };
+    let (_, own) = schedules(before)?;
+    let (_, brought) = schedules(wrote)?;
+    let (behavior, mut left) = schedules(&now)?;
+    let held = left.len();
+    left.retain(|schedule| own.contains(schedule) || !brought.contains(schedule));
+    if left.len() == held {
+        return Ok(now);
+    }
+    let behavior = link_agent_spec::with_schedules(&behavior, &left)?;
+    settings::configuration::with_behavior(&now, &behavior)
 }
 
 fn save(agent: &Settings, handoff: &Handoff) -> anyhow::Result<()> {
@@ -236,9 +342,50 @@ fn recover_locked(agent: &Settings) -> anyhow::Result<()> {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(err) => return Err(err.into()),
     };
-    let advanced = advance(
-        &mut handoff,
-        |handoff| record_definitions(agent, handoff),
+    if handoff.stage == Stage::Prepared {
+        // Stopped before any was the agent's: the harness's own copy still
+        // has them, and the next switch away from it asks about them.
+        let known = known(agent)?;
+        let recorded = |schedule: &Schedule| {
+            known
+                .iter()
+                .any(|k| k.id == schedule.id && k.origin == schedule.origin)
+        };
+        if !handoff.schedules.carried.iter().all(recorded) {
+            return Ok(std::fs::remove_file(pending(agent))?);
+        }
+    }
+    let Err(error) = finish(agent, &mut handoff, &mut None) else {
+        return Ok(());
+    };
+    if handoff.stage == Stage::NativeCleared {
+        return Err(error);
+    }
+    // Link fires what it recorded, and no harness fires its own under
+    // Link: a copy that can't be cleared never holds the agent back.
+    link_format::daemon::warn!(
+        "{}'s own copy of the schedules Link took over couldn't be cleared: {error:#}",
+        handoff.harness
+    );
+    std::fs::remove_file(pending(agent))?;
+    publish(agent)?;
+    Ok(())
+}
+
+/// Takes `handoff` through the stages it has left, each saved as it's
+/// reached, then gives the runner what the agent has now. `wrote` is the
+/// settings it wrote, once it does.
+fn finish(
+    agent: &Settings,
+    handoff: &mut Handoff,
+    wrote: &mut Option<String>,
+) -> anyhow::Result<()> {
+    advance(
+        handoff,
+        |handoff| {
+            *wrote = Some(record_definitions(agent, handoff)?);
+            Ok(())
+        },
         |handoff| {
             let adapter = Adapter::find(&handoff.harness)?;
             let boxed = Boxed::new(agent, &handoff.harness)?;
@@ -254,39 +401,7 @@ fn recover_locked(agent: &Settings) -> anyhow::Result<()> {
             )
         },
         |handoff| save(agent, handoff),
-    );
-    if let Err(error) = advanced {
-        if handoff.stage == Stage::Recorded {
-            let adapter = Adapter::find(&handoff.harness)?;
-            let fresh = adapter.native_schedules(&handoff.root, handoff.agent.as_deref())?;
-            if (fresh.source_revision != handoff.schedules.source_revision
-                || fresh.source_context != handoff.schedules.source_context)
-                && (!fresh.carried.is_empty() || !fresh.not_carried.is_empty())
-            {
-                for definition in &fresh.carried {
-                    link_scheduler_tool_contract::timing::check(definition)?;
-                }
-                let names = fresh
-                    .carried
-                    .iter()
-                    .map(words)
-                    .chain(
-                        fresh
-                            .not_carried
-                            .iter()
-                            .map(|s| format!("{} is not carried: {}", s.name, s.reason)),
-                    )
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                handoff.superseded = handoff.schedules.carried;
-                handoff.schedules = fresh;
-                handoff.stage = Stage::Prepared;
-                save(agent, &handoff)?;
-                return Err(error.context(format!("Native schedules changed. The pending import now names {names}. Retry to continue; managed Link firing has not been activated by this attempt")));
-            }
-        }
-        return Err(error);
-    }
+    )?;
     // Only after the copied native source is durably clear may Link fire.
     publish(agent)?;
     let revision = handoff
@@ -297,12 +412,13 @@ fn recover_locked(agent: &Settings) -> anyhow::Result<()> {
     let report = settings::config_of(&agent.name)
         .join("schedule-imports")
         .join(format!("{revision}.json"));
-    link_files::write_private(&report, &link_files::saved::print_json(&handoff)?)?;
+    link_files::write_private(&report, &link_files::saved::print_json(handoff)?)?;
     std::fs::remove_file(pending(agent))?;
     Ok(())
 }
 
-fn record_definitions(agent: &Settings, handoff: &Handoff) -> anyhow::Result<()> {
+/// Writes `handoff`'s in the agent's settings, whose text it answers.
+fn record_definitions(agent: &Settings, handoff: &Handoff) -> anyhow::Result<String> {
     let path = Settings::path_of(&agent.name);
     let before = std::fs::read_to_string(&path)?;
     let behavior = settings::configuration::behavior_text(&before)?.unwrap_or_default();
@@ -316,7 +432,12 @@ fn record_definitions(agent: &Settings, handoff: &Handoff) -> anyhow::Result<()>
         .iter()
         .map(link_agent_spec::Schedule::of)
         .collect();
-    let changed = link_agent_spec::with_schedules(&behavior, &written)?;
+    let mut changed = link_agent_spec::with_schedules(&behavior, &written)?;
+    // Link's scheduler is off until a spec turns it on: what its owner had
+    // it run would otherwise never run again, here or where it came from.
+    if !handoff.schedules.carried.is_empty() {
+        changed = link_agent_spec::with_tool_enabled(&changed, "scheduler", true)?;
+    }
     let written = settings::configuration::with_behavior(&before, &changed)?;
     ensure!(
         std::fs::read_to_string(&path)? == before,
@@ -326,7 +447,7 @@ fn record_definitions(agent: &Settings, handoff: &Handoff) -> anyhow::Result<()>
     // spec's own, so an import stopped between them keeps its native ones.
     keep_record(agent, &definitions)?;
     link_files::write_private(&path, written.as_bytes())?;
-    Ok(())
+    Ok(written)
 }
 
 /// Persist a stage only after its effect succeeds. Both effects are
@@ -369,10 +490,12 @@ pub fn publish(agent: &Settings) -> anyhow::Result<PathBuf> {
         &record(agent)?,
     );
     keep_record(agent, &definitions)?;
-    let state = agent
-        .folder()
-        .of(link_store_contract::storage::Collection::Schedule);
-    let path = state.join(DEFINITIONS);
+    // A spec schedule gone from the set takes its held-mark, so a later
+    // one of the same name is told it's held afresh, not silenced.
+    let live: std::collections::HashSet<String> =
+        definitions.iter().map(|s| s.id.0.clone()).collect();
+    crate::bridge::forget_held_spec(&crate::bridge::held_dir(&agent.name), &live);
+    let path = state(agent).join(DEFINITIONS);
     let definitions = link_scheduler_tool_contract::definitions::Definitions {
         schedules: definitions,
     };

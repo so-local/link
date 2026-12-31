@@ -1,0 +1,380 @@
+# Synthetic sources and judgments. The regression questions preserve the original quality gate.
+# Raise minimum_first in the same change when ranking improves this regression set.
+name = "memory-search-baseline"
+cutoff = 5
+minimum_first = 15
+minimum_evidence = 16
+
+[[documents]]
+path = "memory/notes/garden.md"
+modified = "2026-03-01"
+text = "# Garden\n\nPlant the tomatoes after the last frost, mid May. Basil goes beside them. Water deeply twice a week.\n"
+
+[[documents]]
+path = "memory/notes/passport.md"
+modified = "2025-11-02"
+text = "# Passport renewal\n\nForm DS-82, two photos, the old passport and a check for $130, mailed to the Philadelphia address. It takes six to eight weeks.\n"
+
+[[documents]]
+path = "memory/notes/travel-checklist.md"
+modified = "2026-01-10"
+text = "# Travel checklist\n\nChargers, passport, toothbrush, the blue jacket, snacks for the plane.\n"
+
+[[documents]]
+path = "memory/notes/budget-2025.md"
+modified = "2025-01-15"
+text = "# Budget\n\nOur household budget: rent 2,100, groceries 600, car 350.\n"
+
+[[documents]]
+path = "memory/notes/budget-2026.md"
+modified = "2026-01-15"
+text = "# Budget\n\nOur household budget: rent 2,250, groceries 650, car 350, daycare 1,400.\n"
+
+[[documents]]
+path = "memory/notes/recipes/lemon-cake.md"
+modified = "2025-06-01"
+text = "# Lemon cake\n\nThree lemons, zest and juice. 200 g sugar, 3 eggs, 180 g flour, butter. Bake 40 minutes at 180 C.\n"
+
+[[documents]]
+path = "memory/notes/recipes/lemon-cake copy.md"
+modified = "2025-06-01"
+text = "# Lemon cake\n\nThree lemons, zest and juice. 200 g sugar, 3 eggs, 180 g flour, butter. Bake 40 minutes at 180 C.\n"
+
+[[documents]]
+path = "memory/notes/recipes/chili.md"
+modified = "2025-02-11"
+text = "# Chili\n\nBeans, ground beef, cumin, two onions, a can of tomatoes. Simmer an hour.\n"
+
+[[documents]]
+path = "memory/notes/people/maya.md"
+modified = "2025-08-20"
+text = "# Maya\n\nBirthday March 14. Likes lemon cake, hates chocolate. Allergic to peanuts.\n"
+
+[[documents]]
+path = "memory/notes/people/sam.md"
+modified = "2026-02-03"
+text = "# Sam\n\nFrom the climbing gym. Works night shifts at the hospital. Owes me 40 dollars for the concert tickets.\n"
+
+[[documents]]
+path = "memory/notes/car.md"
+modified = "2026-08-30"
+text = "# Car\n\nSubaru Outback, 2019. Oil change every 6,000 miles; the last at 48,200. Tires rotated in August.\n"
+
+[[documents]]
+path = "memory/notes/wifi.txt"
+modified = "2024-05-05"
+text = "Home wifi: the network is LinkHome, and the password is on the fridge magnet.\n"
+
+[[documents]]
+path = "memory/notes/doctor.md"
+modified = "2025-10-12"
+text = "# Doctor\n\nDr. Alvarez, family medicine. Annual physical in October. Blood pressure was fine last time.\n"
+
+[[documents]]
+path = "memory/notes/books.md"
+modified = "2026-04-18"
+text = "# Books to read\n\nThe Overstory, Piranesi, Project Hail Mary.\n"
+
+[[documents]]
+path = "memory/notes/work/standup-2026-09-01.md"
+modified = "2026-09-01"
+text = "# Standup\n\nShipped the login page. Blocked on the payments API keys.\n"
+
+[[documents]]
+path = "memory/notes/work/standup-2026-09-22.md"
+modified = "2026-09-22"
+text = "# Standup\n\nThe payments API keys arrived. Login page bug fixed. Next: invoices.\n"
+
+[[documents]]
+path = "memory/notes/insurance.md"
+modified = "2026-04-02"
+text = "# Home insurance\n\nPolicy HX-99812 with Northwind. Renews every April. Deductible 1,000.\n"
+
+[[documents]]
+path = "memory/notes/plumber.md"
+modified = "2026-07-19"
+text = "# Plumber\n\nJoe's Plumbing, 555-0142. Fixed the kitchen sink leak in July.\n"
+
+[[documents]]
+path = "memory/notes/gym.md"
+modified = "2026-05-06"
+text = "# Climbing\n\nThe gym opens at 6. Bouldering on Tuesdays.\n"
+
+[[documents]]
+path = "memory/notes/taxes.md"
+modified = "2026-02-20"
+text = "# Taxes\n\nReceipts go in the blue folder. The accountant is Priya; they're due April 15.\n"
+
+[[documents]]
+path = "memory/notes/school.md"
+modified = "2026-08-25"
+text = "# School\n\nPickup at 3:15, early release Wednesdays at 1:00. The teacher is Ms. Okafor.\n"
+
+[[documents]]
+path = "chats/telegram-42/conversation.md"
+modified = "2026-03-01"
+text = "# telegram:42\n\n## You, 2026-03-01T09:00:00Z\n\nThe gate code at the cabin is 4729.\n\n## Agent, 2026-03-01T09:00:02Z\n\nNoted.\n"
+
+[[documents]]
+path = "chats/slack-D0123ABCDEF/conversation.md"
+modified = "2026-06-02"
+text = "# slack:D0123ABCDEF\n\n## You, 2026-06-02T18:04:11Z\n\nCan you book me a rental car for Albuquerque?\n\n## Agent, 2026-06-02T18:04:19Z\n\nBooked a blue Subaru from Sunny Rentals. The confirmation is SR-4471.\n"
+
+[[documents]]
+path = "chats/telegram-7/conversation.md"
+modified = "2026-09-10"
+text = "# telegram:7\n\n## You, 2026-09-10T20:00:00Z\n\nMaya's party is on Saturday at the park. I'll bring the lemon cake.\n\n## Agent, 2026-09-10T20:00:03Z\n\nI'll remind you on Friday.\n"
+
+[[questions]]
+id = "regression-01"
+query = "When should I plant the tomatoes?"
+category = "fact"
+split = "regression"
+[[questions.judgments]]
+path = "memory/notes/garden.md"
+grade = 3
+evidence = "last frost"
+
+[[questions]]
+id = "regression-02"
+query = "How do I renew my passport?"
+category = "identifier"
+split = "regression"
+[[questions.judgments]]
+path = "memory/notes/passport.md"
+grade = 3
+evidence = "Form DS-82"
+
+[[questions]]
+id = "regression-03"
+query = "What's our household budget this year?"
+category = "current"
+split = "regression"
+[[questions.judgments]]
+path = "memory/notes/budget-2026.md"
+grade = 3
+evidence = "rent 2,250"
+
+[[questions]]
+id = "regression-04"
+query = "lemon cake recipe"
+category = "fact"
+split = "regression"
+[[questions.judgments]]
+path = "memory/notes/recipes/lemon-cake.md"
+grade = 3
+evidence = "200 g sugar"
+
+[[questions]]
+id = "regression-05"
+query = "What is Maya allergic to?"
+category = "fact"
+split = "regression"
+[[questions.judgments]]
+path = "memory/notes/people/maya.md"
+grade = 3
+evidence = "Allergic to peanuts"
+
+[[questions]]
+id = "regression-06"
+query = "How much does Sam owe me?"
+category = "fact"
+split = "regression"
+[[questions.judgments]]
+path = "memory/notes/people/sam.md"
+grade = 3
+evidence = "Owes me 40"
+
+[[questions]]
+id = "regression-07"
+query = "When is the next oil change due?"
+category = "fact"
+split = "regression"
+[[questions.judgments]]
+path = "memory/notes/car.md"
+grade = 3
+evidence = "48,200"
+
+[[questions]]
+id = "regression-08"
+query = "wifi password"
+category = "fact"
+split = "regression"
+[[questions.judgments]]
+path = "memory/notes/wifi.txt"
+grade = 3
+evidence = "fridge magnet"
+
+[[questions]]
+id = "regression-09"
+query = "Are the payments API keys still blocking us?"
+category = "correction"
+split = "regression"
+[[questions.judgments]]
+path = "memory/notes/work/standup-2026-09-22.md"
+grade = 3
+evidence = "keys arrived"
+
+[[questions]]
+id = "regression-10"
+query = "What's the gate code at the cabin?"
+category = "conversation"
+split = "regression"
+[[questions.judgments]]
+path = "chats/telegram-42/conversation.md"
+grade = 3
+evidence = "4729"
+
+[[questions]]
+id = "regression-11"
+query = "rental car confirmation number"
+category = "identifier"
+split = "regression"
+[[questions.judgments]]
+path = "chats/slack-D0123ABCDEF/conversation.md"
+grade = 3
+evidence = "SR-4471"
+
+[[questions]]
+id = "regression-12"
+query = "When is Maya's party?"
+category = "conversation"
+split = "regression"
+[[questions.judgments]]
+path = "chats/telegram-7/conversation.md"
+grade = 3
+evidence = "Saturday"
+
+[[questions]]
+id = "regression-13"
+query = "Who is our accountant?"
+category = "fact"
+split = "regression"
+[[questions.judgments]]
+path = "memory/notes/taxes.md"
+grade = 3
+evidence = "Priya"
+
+[[questions]]
+id = "regression-14"
+query = "who fixed the kitchen sink"
+category = "fact"
+split = "regression"
+[[questions.judgments]]
+path = "memory/notes/plumber.md"
+grade = 3
+evidence = "kitchen sink leak"
+
+[[questions]]
+id = "regression-15"
+query = "What time is school pickup?"
+category = "fact"
+split = "regression"
+[[questions.judgments]]
+path = "memory/notes/school.md"
+grade = 3
+evidence = "3:15"
+
+[[questions]]
+id = "regression-16"
+query = "home insurance policy number"
+category = "identifier"
+split = "regression"
+[[questions.judgments]]
+path = "memory/notes/insurance.md"
+grade = 3
+evidence = "HX-99812"
+
+[[questions]]
+id = "budget-history"
+query = "What was our household budget in 2025?"
+category = "historical"
+split = "tuning"
+[[questions.judgments]]
+path = "memory/notes/budget-2025.md"
+grade = 3
+evidence = "rent 2,100"
+
+[[questions]]
+id = "budget-overview"
+query = "household budget"
+category = "graded"
+split = "tuning"
+[[questions.judgments]]
+path = "memory/notes/budget-2026.md"
+grade = 3
+evidence = "rent 2,250"
+[[questions.judgments]]
+path = "memory/notes/budget-2025.md"
+grade = 2
+evidence = "rent 2,100"
+
+[[questions]]
+id = "people-filter"
+query = "What is Maya allergic to?"
+category = "filter"
+split = "tuning"
+under = "memory/notes/people"
+[[questions.judgments]]
+path = "memory/notes/people/maya.md"
+grade = 3
+evidence = "Allergic to peanuts"
+
+[[questions]]
+id = "conversation-filter"
+query = "rental car confirmation number"
+category = "filter"
+split = "tuning"
+kind = "conversation"
+[[questions.judgments]]
+path = "chats/slack-D0123ABCDEF/conversation.md"
+grade = 3
+evidence = "SR-4471"
+
+[[questions]]
+id = "changed-filter"
+query = "payments keys login bug fixed"
+category = "filter"
+split = "tuning"
+since = "2026-09-15"
+[[questions.judgments]]
+path = "memory/notes/work/standup-2026-09-22.md"
+grade = 3
+evidence = "keys arrived"
+
+[[questions]]
+id = "plant-paraphrase"
+query = "What did I sow in spring?"
+category = "paraphrase"
+split = "held-out"
+[[questions.judgments]]
+path = "memory/notes/garden.md"
+grade = 3
+evidence = "Plant the tomatoes"
+
+[[questions]]
+id = "allergy-paraphrase"
+query = "Which ingredient must Maya avoid?"
+category = "paraphrase"
+split = "held-out"
+[[questions.judgments]]
+path = "memory/notes/people/maya.md"
+grade = 3
+evidence = "Allergic to peanuts"
+
+[[questions]]
+id = "duplicate-recipe"
+query = "lemon cake recipe"
+category = "duplicate"
+split = "held-out"
+[[questions.judgments]]
+path = "memory/notes/recipes/lemon-cake.md"
+grade = 3
+evidence = "200 g sugar"
+
+[[questions]]
+id = "no-answer"
+query = "xenon zeppelin launchpad"
+category = "unrelated"
+split = "held-out"
+judgments = []

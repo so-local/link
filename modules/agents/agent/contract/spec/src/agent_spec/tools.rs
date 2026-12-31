@@ -10,7 +10,16 @@ pub use crate::declared::{
 };
 
 /// Link's own tools, whose `[tool.<name>]` takes only the keys below.
-pub const LINK_TOOLS: &[&str] = &["memory", "scheduler", "web", "run", "file", "code", "mcp"];
+pub const LINK_TOOLS: &[&str] = &[
+    "memory",
+    "notepad",
+    "scheduler",
+    "web",
+    "run",
+    "file",
+    "code",
+    "mcp",
+];
 
 impl CodeServer {
     /// Its program and its arguments; none, no server.
@@ -45,7 +54,6 @@ pub(super) const MEMORY_ONLY: &[&str] = &[
     "max_age",
     "tokens",
     "model",
-    "notes",
     "dimensions",
     "memory",
     "reserve",
@@ -55,6 +63,9 @@ pub(super) const MEMORY_ONLY: &[&str] = &[
     "folders",
     "kept_off",
 ];
+
+/// The keys only Notepad's table takes.
+pub(super) const NOTEPAD_ONLY: &[&str] = &["notes"];
 
 /// The keys only the scheduler's table takes.
 pub(super) const SCHEDULER_ONLY: &[&str] = &[
@@ -73,7 +84,7 @@ pub(super) const SCHEDULER_ONLY: &[&str] = &[
 /// Link's tools an agent's spec turns off (`[tool.<name>] enabled =
 /// false`): those Link starts for it. The others are given and taken
 /// with `lnk agent tool add` and `remove`.
-pub const SWITCHED: &[&str] = &["scheduler", "run", "file", "code", "mcp"];
+pub const SWITCHED: &[&str] = &["notepad", "scheduler", "run", "file", "code", "mcp"];
 
 /// Link's screens an agent's spec may switch (`[tool.<name>] enabled`):
 /// true gives it at a start where the machine runs it, false withholds
@@ -103,7 +114,8 @@ pub(super) const COUNT_MAX: u32 = u16::MAX as u32;
 /// Counts past which an agent runs further than any Link's tests do:
 /// each key, and how far.
 pub(super) const UNUSUAL: &[(&str, u32)] = &[
-    ("turns.rounds", 64),
+    ("turns.rounds", 100),
+    ("turns.others_rounds", 100),
     ("turns.calls", 128),
     ("tool.scheduler.per_day", 100_000),
     ("tool.scheduler.subagents", 64),

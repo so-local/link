@@ -51,6 +51,11 @@ pub struct Shown {
     /// it has loaded: said by an agent's model route, never by its owner.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub endpoint: Option<crate::api::Status>,
+    /// The fields Link left out of the agent's requests since its model
+    /// bridge started, each after its provider (`openai service_tier`):
+    /// said by an agent's model route.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fields_left_out: Vec<String>,
 }
 
 /// Something a model can do.
@@ -95,6 +100,16 @@ pub fn plain_name(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"-_.:/".contains(&b))
         && !name.contains("..")
         && !name.split('/').any(|part| part.bytes().all(|b| b == b'.'))
+}
+
+/// The entries of `list`, an OpenAI-style answer to `GET /v1/models`: none
+/// of them where its `data` is null, as Ollama's is with no models. An
+/// answer with no list is no model list.
+pub fn entries(list: &serde_json::Value) -> Option<&[serde_json::Value]> {
+    match list.get("data")? {
+        serde_json::Value::Null => Some(&[]),
+        data => data.as_array().map(Vec::as_slice),
+    }
 }
 
 /// The request's target that asks for `name`'s details, if it's a plain

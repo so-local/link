@@ -30,6 +30,15 @@ impl SseLines {
         data
     }
 
+    /// The payload of a last line its stream closed on with no line break,
+    /// if there's one.
+    pub fn last(&mut self) -> Option<String> {
+        match self.partial.is_empty() {
+            true => None,
+            false => self.push(b"\n").pop(),
+        }
+    }
+
     /// How many bytes wait for their line's end.
     pub fn waiting(&self) -> usize {
         self.partial.len()

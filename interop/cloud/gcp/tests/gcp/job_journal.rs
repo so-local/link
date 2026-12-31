@@ -42,7 +42,8 @@ elif args[:2]==['projects','add-iam-policy-binding']:
  state['granted']=True;reply({})
 elif args[:3]==['compute','firewall-rules','describe']:
  if state['mode']=='missing-rule' and args[3]=='lnk-box-deny':refuse('compute.firewall-rules.describe')
- reply({})
+ deny=args[3]=='lnk-box-deny'
+ reply({'network':'networks/default','direction':'INGRESS','priority':65000 if deny else 1000,'sourceRanges':['0.0.0.0/0'],'targetTags':['lnk-box'],**({'denied':[{'IPProtocol':'all'}]} if deny else {'allowed':[{'IPProtocol':'tcp','ports':['22']}]})})
 elif args[:3]==['compute','firewall-rules','delete']:state['rules'].remove(args[3]);reply({})
 elif args[:3]==['compute','instances','delete']:
  if state['mode']=='cleanup-refused':save();print('native VM removal refused',file=sys.stderr);sys.exit(1)
@@ -61,7 +62,7 @@ fn run(root: &Path, mode: &str) -> (Output, Value, Vec<Value>) {
     std::fs::write(root.join("state.json"), state.to_string()).unwrap();
     link_test_kit::write_program(&root.join("gcloud"), NATIVE).unwrap();
     let request = json!({"account":{"name":"approved-gcp","kind":"gcp","place":"us-central1-a","project":"exact-project","env":{}},
-        "spec":{"name":"qa-job","id":"k3v9q2x7m1ab","size":"e2-small","public_key":"ssh-ed25519 fixture","user_data":"#cloud-config\nruncmd: []\n","deadline":"4h","self_remove":true}});
+        "spec":{"name":"test-job","id":"k3v9q2x7m1ab","size":"e2-small","public_key":"ssh-ed25519 fixture","user_data":"#cloud-config\nruncmd: []\n","deadline":"4h","self_remove":true}});
     let output = call(root, "launch", &request);
     let state = serde_json::from_slice(&std::fs::read(root.join("state.json")).unwrap()).unwrap();
     let events = std::fs::read_to_string(root.join("job-identities.jsonl"))

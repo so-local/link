@@ -4,4 +4,4 @@ schema = 1
 enabled = false
 
 [expect]
-invalid = "enabled: only [tool.<name>] of scheduler, run, file, code, mcp, browser, desktop takes it"
+invalid = "enabled: only [tool.<name>] of notepad, scheduler, run, file, code, mcp, browser, desktop takes it"

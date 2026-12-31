@@ -11,8 +11,10 @@ pub mod declared {
 pub mod delivery;
 pub mod identity;
 pub mod question;
+mod standing;
 pub use identity::*;
 pub use question::*;
+pub use standing::{NO_TURN_HOPS, NO_TURN_NEXT, Standing};
 
 /// The interaction wire, which each envelope and question states, read
 /// before its payload ([`link_version::Protocol::read`]): an older or a

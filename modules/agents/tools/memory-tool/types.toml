@@ -1,0 +1,492 @@
+schema = 1
+
+[search-candidate]
+type = "object"
+description = "One engine's candidate before combining, for explicit search evaluation"
+required = ["path", "line", "score", "rank", "engine", "source"]
+additionalProperties = false
+properties.path = { type = "string", description = "The document's source path" }
+properties.line = { type = "integer", minimum = 1, maximum = 4294967295, description = "The supporting passage's first source line" }
+properties.score = { type = "number", description = "The engine's own score, comparable only inside that engine" }
+properties.rank = { type = "integer", minimum = 1, maximum = 4294967295, description = "One based rank within this engine" }
+properties.engine = "search-engine"
+properties.source = "search-source"
+
+[search-engine]
+enum = ["words", "meaning"]
+description = "The engine contributing this passage"
+
+[search-source]
+type = "object"
+description = "Indexed passage identity, source version, and byte range"
+required = ["kind", "document", "passage", "start", "end", "hash", "document_hash"]
+additionalProperties = false
+properties.kind = "search-source-kind"
+properties.document = { type = "integer", minimum = 1, maximum = 9223372036854775807 }
+properties.passage = { type = "integer", minimum = 1, maximum = 9223372036854775807 }
+properties.start = { type = "integer", minimum = 0 }
+properties.end = { type = "integer", minimum = 0 }
+properties.hash = { type = "string", pattern = "^[0-9a-f]{16}$", description = "The index's passage hash, in lossless hexadecimal" }
+properties.document_hash = { type = "string", pattern = "^[0-9a-f]{16}$", description = "The indexed document version that supplied the location, in hexadecimal" }
+
+[search-source-kind]
+enum = ["text", "title-only"]
+description = "Whether the indexed candidate contains source text or only a known document title"
+
+[search-contribution]
+type = "object"
+required = ["engine", "rank", "score"]
+additionalProperties = false
+properties.engine = "search-engine"
+properties.rank = { type = "integer", minimum = 1, maximum = 4294967295 }
+properties.score = { type = "number", description = "Comparable only inside this engine" }
+
+[search-passage-evidence]
+type = "object"
+description = "One retained passage with all of its engine contributions"
+required = ["path", "line", "source", "contributions"]
+additionalProperties = false
+properties.path = { type = "string" }
+properties.line = { type = "integer", minimum = 1, maximum = 4294967295 }
+properties.source = "search-source"
+properties.contributions = { type = "array", items = "search-contribution", minItems = 1, maxItems = 2 }
+
+[search-fused]
+type = "object"
+description = "A document after rank fusion, retaining both engines' passages"
+required = ["document", "score", "passages"]
+additionalProperties = false
+properties.document = { type = "integer", minimum = 1, maximum = 9223372036854775807 }
+properties.score = { type = "number" }
+properties.passages = { type = "array", items = "search-passage-evidence", minItems = 1, maxItems = 2 }
+
+[search-evidence-strategy]
+enum = ["words-first", "meaning-first", "best-rank"]
+description = "How a document's retained source passages are ordered for selection"
+
+[search-algorithm]
+type = "object"
+description = "Rank fusion and passage selection, independently of candidate retrieval"
+required = ["rank_offset", "words_weight", "meaning_weight", "evidence", "recency"]
+additionalProperties = false
+properties.recency = "search-recency"
+properties.rank_offset = { type = "number", minimum = 1 }
+properties.words_weight = { type = "number", minimum = 0 }
+properties.meaning_weight = { type = "number", minimum = 0 }
+properties.evidence = "search-evidence-strategy"
+properties.context = "search-context-settings"
+
+[search-recency]
+type = "object"
+description = "How near a document's score is to a better one's for the newer of the two to rank first, within each engine, before fusion"
+required = ["words", "meaning"]
+additionalProperties = false
+properties.words = { type = "number", minimum = 0, maximum = 1, description = "A fraction of the better word score" }
+properties.meaning = { type = "number", minimum = 0, maximum = 1, description = "A difference in cosine similarity" }
+
+[search-context-settings]
+type = "object"
+description = "Bounded contiguous context around retained source evidence"
+required = ["passages", "bytes"]
+additionalProperties = false
+properties.passages = { type = "integer", minimum = 1, maximum = 4, description = "The most unscored adjacent passages added beyond the retained engine passages" }
+properties.bytes = { type = "integer", minimum = 1, maximum = 16384, description = "The most source bytes in the anchor and added context together" }
+
+[search-support]
+type = "object"
+description = "An additional unscored source passage used as contiguous context"
+required = ["path", "line", "source"]
+additionalProperties = false
+properties.path = { type = "string" }
+properties.line = { type = "integer", minimum = 1, maximum = 4294967295 }
+properties.source = "search-source"
+
+[search-semantic-state]
+enum = ["off", "starting", "on", "failed"]
+description = "Whether meaning retrieval was available during an observed search"
+
+[search-observation]
+type = "object"
+description = "Candidate lists in engine rank order, captured only by an explicit evaluation call"
+required = ["words", "meaning", "semantic_state", "selected", "context", "stale_evidence", "stages"]
+additionalProperties = false
+properties.stages = "search-stages"
+properties.words = { type = "array", items = "search-candidate" }
+properties.meaning = { type = "array", items = "search-candidate" }
+properties.semantic_state = "search-semantic-state"
+properties.semantic_model = { type = "string", description = "The embedding model named by the engine, when configured" }
+properties.semantic_error = { type = "string", description = "Why meaning retrieval failed, when it failed" }
+properties.selected = { type = "array", items = "search-candidate", description = "The actual source passage selected for each shown result" }
+properties.context = { type = "array", items = "search-support", description = "Additional validated passages actually included in shown excerpts, without engine votes" }
+properties.stale_evidence = { type = "integer", minimum = 0, description = "Retained passages rejected because their source version changed" }
+
+[search-stages]
+type = "object"
+description = "How long each stage of one search took, in microseconds"
+required = ["words_us", "embed_us", "scan_us", "rescore_us", "show_us"]
+additionalProperties = false
+properties.words_us = { type = "integer", minimum = 0, description = "Word retrieval and ranking, bounded by the word deadline" }
+properties.embed_us = { type = "integer", minimum = 0, description = "The query's embedding by the model" }
+properties.scan_us = { type = "integer", minimum = 0, description = "The pass over every passage's binary code" }
+properties.rescore_us = { type = "integer", minimum = 0, description = "Rescoring the shortlist with small vectors, filters applied" }
+properties.show_us = { type = "integer", minimum = 0, description = "Fusion, copy filtering, source checks, and excerpts" }
+
+[evaluation-split]
+enum = ["regression", "tuning", "held-out"]
+description = "Whether a question preserves an existing guarantee, tunes an algorithm, or evaluates it independently"
+
+[evaluation-suite]
+type = "object"
+description = "A fixed, synthetic corpus with judged memory queries"
+required = ["name", "cutoff", "minimum_first", "minimum_evidence", "documents", "questions"]
+additionalProperties = false
+properties.name = { type = "string", minLength = 1 }
+properties.cutoff = { type = "integer", minimum = 1, maximum = 50 }
+properties.minimum_first = { type = "integer", minimum = 0, description = "The existing first-result regression floor" }
+properties.minimum_evidence = { type = "integer", minimum = 0, description = "Regression questions whose judged quote is shown within the cutoff" }
+properties.documents = { type = "array", items = "evaluation-document", minItems = 1 }
+properties.questions = { type = "array", items = "evaluation-question", minItems = 1 }
+
+[evaluation-document]
+type = "object"
+description = "One source document in the synthetic evaluation corpus"
+required = ["path", "modified", "text"]
+additionalProperties = false
+properties.path = { type = "string", minLength = 1 }
+properties.modified = { type = "string", description = "Its fixed modification date" }
+properties.text = { type = "string", minLength = 1 }
+
+[evaluation-question]
+type = "object"
+description = "A query and independently stated relevance judgments"
+required = ["id", "query", "category", "split", "judgments"]
+additionalProperties = false
+properties.id = { type = "string", minLength = 1 }
+properties.query = { type = "string", minLength = 1 }
+properties.category = { type = "string", minLength = 1 }
+properties.split = "evaluation-split"
+properties.kind = { type = "string", enum = ["file", "conversation"] }
+properties.under = { type = "string" }
+properties.since = { type = "string" }
+properties.judgments = { type = "array", items = "evaluation-judgment", description = "Empty for a question with no relevant document" }
+
+[evaluation-judgment]
+type = "object"
+description = "A document's relevance and an exact quote that a useful snippet shows"
+required = ["path", "grade", "evidence"]
+additionalProperties = false
+properties.path = { type = "string", minLength = 1 }
+properties.grade = { type = "integer", minimum = 1, maximum = 3 }
+properties.evidence = { type = "string", minLength = 1 }
+
+[evaluation-metrics]
+type = "object"
+description = "Ranking and retrieval quality for one judged query"
+required = ["unexpected_results"]
+additionalProperties = false
+properties.words_recall = { type = "number", minimum = 0, maximum = 1 }
+properties.meaning_recall = { type = "number", minimum = 0, maximum = 1, description = "Absent when the meaning engine was unavailable" }
+properties.union_recall = { type = "number", minimum = 0, maximum = 1 }
+properties.candidate_evidence_recall = { type = "number", minimum = 0, maximum = 1, description = "Judged answer quotes contained in the engines' original source passages" }
+properties.expanded_evidence_recall = { type = "number", minimum = 0, maximum = 1, description = "Judged answer quotes reached by original candidates or validated added context" }
+properties.result_recall = { type = "number", minimum = 0, maximum = 1 }
+properties.ndcg = { type = "number", minimum = 0, maximum = 1 }
+properties.reciprocal_rank = { type = "number", minimum = 0, maximum = 1 }
+properties.evidence_recall = { type = "number", minimum = 0, maximum = 1 }
+properties.unexpected_results = { type = "integer", minimum = 0, description = "Returned results when no document was judged relevant" }
+
+[evaluation-result]
+type = "object"
+description = "The selected evidence shown by the ordinary search result"
+required = ["path", "line", "snippet", "matched"]
+additionalProperties = false
+properties.path = { type = "string" }
+properties.line = { type = "integer", minimum = 1, maximum = 4294967295 }
+properties.snippet = { type = "string" }
+properties.matched = { type = "string", enum = ["words", "meaning", "both"] }
+
+[evaluation-query-report]
+type = "object"
+description = "An evaluated query with raw evidence and observational elapsed time"
+required = ["id", "category", "split", "elapsed_us", "stopped", "beyond", "observation", "results", "metrics"]
+additionalProperties = false
+properties.id = { type = "string" }
+properties.category = { type = "string" }
+properties.split = "evaluation-split"
+properties.elapsed_us = { type = "integer", minimum = 0 }
+properties.stopped = { type = "boolean", description = "Word ranking stopped at its deadline" }
+properties.beyond = { type = "boolean", description = "More documents match than the bounded engines rank" }
+properties.observation = "search-observation"
+properties.results = { type = "array", items = "evaluation-result" }
+properties.metrics = "evaluation-metrics"
+
+[evaluation-report]
+type = "object"
+description = "A repeatable quality report; elapsed times include observation overhead and are not a scale benchmark"
+required = ["suite", "cutoff", "questions"]
+additionalProperties = false
+properties.suite = { type = "string" }
+properties.cutoff = { type = "integer", minimum = 1, maximum = 50 }
+properties.questions = { type = "array", items = "evaluation-query-report" }
+
+[evaluation-model]
+type = "object"
+description = "Pinned provenance and inference settings for real model recordings"
+required = ["model", "revision", "source_url", "runtime", "dtype", "pooling", "max_tokens", "dimensions", "query_prefix", "document_prefix", "normalized"]
+additionalProperties = false
+properties.index_model = { type = "string", minLength = 1, description = "The index model name controlling dimension reduction, when different from the inference model name" }
+properties.model = { type = "string", minLength = 1 }
+properties.revision = { type = "string", pattern = "^[0-9a-f]{40}$" }
+properties.source_url = { type = "string", minLength = 1 }
+properties.runtime = { type = "string", minLength = 1 }
+properties.dtype = { type = "string", minLength = 1 }
+properties.pooling = { type = "string", minLength = 1 }
+properties.max_tokens = { type = "integer", minimum = 1, maximum = 32768 }
+properties.dimensions = { type = "integer", minimum = 1, maximum = 8192 }
+properties.query_prefix = { type = "string" }
+properties.document_prefix = { type = "string" }
+properties.normalized = { type = "boolean" }
+
+[evaluation-model-call]
+type = "object"
+description = "Observed local inference time; batches are not individual query timings"
+required = ["kind", "inputs", "elapsed_us"]
+additionalProperties = false
+properties.kind = { type = "string", enum = ["documents", "query"] }
+properties.inputs = { type = "integer", minimum = 1, description = "How many inputs the call embedded" }
+properties.elapsed_us = { type = "integer", minimum = 0 }
+
+[evaluation-recording]
+type = "object"
+description = "Real model outputs for exact engine inputs, replayable without inference. Its vectors are a file beside it, of the same name with `.f32`: one row of `kept` little-endian 32-bit floats an input, in `inputs` order"
+required = ["provenance", "kept", "inputs", "calls"]
+additionalProperties = false
+properties.provenance = "evaluation-model"
+properties.kept = { type = "integer", minimum = 1, maximum = 8192, description = "The model's first dimensions kept of each vector: the index keeps no more" }
+properties.inputs = { type = "array", items = { type = "string" }, minItems = 1 }
+properties.calls = { type = "array", items = "evaluation-model-call", minItems = 1 }
+
+[evaluation-capture]
+type = "object"
+description = "An explicitly invoked local model capture; no model download runs in a test"
+required = ["endpoint", "output", "provenance"]
+additionalProperties = false
+properties.endpoint = { type = "string", minLength = 1 }
+properties.output = { type = "string", minLength = 1 }
+properties.provenance = "evaluation-model"
+properties.reuse_recording = { type = "string", minLength = 1, description = "An explicit recording with identical provenance whose real outputs can be reused during capture" }
+
+[evaluation-algorithm]
+type = "object"
+required = ["name", "algorithm"]
+additionalProperties = false
+properties.name = { type = "string", minLength = 1 }
+properties.algorithm = "search-algorithm"
+
+[evaluation-algorithms]
+type = "object"
+required = ["timing_repetitions", "algorithms"]
+additionalProperties = false
+properties.timing_repetitions = { type = "integer", minimum = 1, maximum = 1024 }
+properties.algorithms = { type = "array", items = "evaluation-algorithm", minItems = 1 }
+
+[evaluation-comparison-result]
+type = "object"
+required = ["name", "algorithm", "quality", "combine_ns"]
+additionalProperties = false
+properties.name = { type = "string" }
+properties.algorithm = "search-algorithm"
+properties.quality = "evaluation-report"
+properties.combine_ns = { type = "array", items = { type = "integer", minimum = 0 }, description = "Algorithm only observations over recorded candidates; no inference or source reads" }
+
+[evaluation-comparison]
+type = "object"
+description = "A fixed candidate comparison using recorded real model outputs"
+required = ["provenance", "inference", "results"]
+additionalProperties = false
+properties.provenance = "evaluation-model"
+properties.inference = { type = "string", enum = ["recorded"] }
+properties.results = { type = "array", items = "evaluation-comparison-result", minItems = 1 }
+
+[evaluation-scale-settings]
+type = "object"
+required = ["seed", "reserve_bytes", "available_fraction", "index_allowance", "index_margin", "files_per_group", "passages_per_file", "vocabulary", "long_files", "long_lines", "repetitions", "embedding_batch", "checkpoints", "title", "modified", "paragraphs", "long_anchor", "long_query", "long_quote"]
+additionalProperties = false
+properties.seed = { type = "integer", minimum = 1 }
+properties.reserve_bytes = { type = "integer", minimum = 1 }
+properties.available_fraction = { type = "number", minimum = 0.000001, maximum = 0.9 }
+properties.index_allowance = { type = "number", minimum = 1, maximum = 8, description = "Initial index-to-source allowance before a measured pilot" }
+properties.index_margin = { type = "number", minimum = 1, maximum = 4, description = "Safety multiplier on the measured index allocation ratio" }
+properties.maximum_source_bytes = { type = "integer", minimum = 1 }
+properties.files_per_group = { type = "integer", minimum = 1, maximum = 10000 }
+properties.passages_per_file = { type = "integer", minimum = 2, maximum = 32 }
+properties.vocabulary = { type = "integer", minimum = 8, maximum = 1024 }
+properties.long_files = { type = "integer", minimum = 1, maximum = 16 }
+properties.long_lines = { type = "integer", minimum = 1000, maximum = 1000000 }
+properties.repetitions = { type = "integer", minimum = 1, maximum = 32 }
+properties.embedding_batch = { type = "integer", minimum = 8, maximum = 1024 }
+properties.checkpoints = { type = "array", minItems = 1, maxItems = 8, items = { type = "number", minimum = 0.000001, maximum = 1 } }
+properties.title = { type = "string", minLength = 1 }
+properties.modified = { type = "string", minLength = 1 }
+properties.paragraphs = { type = "array", minItems = 3, maxItems = 128, items = { type = "string", minLength = 1 } }
+properties.long_anchor = { type = "string", minLength = 1 }
+properties.long_query = { type = "string", minLength = 1 }
+properties.long_quote = { type = "string", minLength = 1 }
+properties.endpoint = { type = "string", minLength = 1 }
+properties.output = { type = "string", minLength = 1 }
+
+[evaluation-scale-inference]
+enum = ["recorded", "live-query-recorded-documents"]
+
+[evaluation-scale-latency]
+type = "object"
+required = ["operation", "count", "median_us", "p95_us"]
+additionalProperties = false
+properties.operation = { type = "string" }
+properties.count = { type = "integer", minimum = 1 }
+properties.median_us = { type = "integer", minimum = 0 }
+properties.p95_us = { type = "integer", minimum = 0 }
+
+[evaluation-scale-stage]
+type = "object"
+required = ["files", "budget_source_bytes", "source_bytes", "source_allocated_bytes", "longest_lines", "documents_indexed", "unique_documents", "unique_passage_texts", "passages_indexed", "passages_embedded", "index_bytes", "index_allocated_bytes", "vector_bytes", "available_bytes", "create_us", "index_us", "embed_us", "peak_rss_bytes", "small_vector_read_bytes", "word_passages_scored", "latencies", "quality"]
+additionalProperties = false
+properties.files = { type = "integer", minimum = 0 }
+properties.budget_source_bytes = { type = "integer", minimum = 0 }
+properties.source_bytes = { type = "integer", minimum = 0 }
+properties.source_allocated_bytes = { type = "integer", minimum = 0 }
+properties.longest_lines = { type = "integer", minimum = 0 }
+properties.documents_indexed = { type = "integer", minimum = 0 }
+properties.unique_documents = { type = "integer", minimum = 0 }
+properties.unique_passage_texts = { type = "integer", minimum = 0 }
+properties.passages_indexed = { type = "integer", minimum = 0 }
+properties.passages_embedded = { type = "integer", minimum = 0 }
+properties.index_bytes = { type = "integer", minimum = 0 }
+properties.index_allocated_bytes = { type = "integer", minimum = 0 }
+properties.vector_bytes = { type = "integer", minimum = 0 }
+properties.available_bytes = { type = "integer", minimum = 0 }
+properties.create_us = { type = "integer", minimum = 0 }
+properties.index_us = { type = "integer", minimum = 0 }
+properties.embed_us = { type = "integer", minimum = 0 }
+properties.peak_rss_bytes = { type = "integer", minimum = 0 }
+properties.small_vector_read_bytes = { type = "integer", minimum = 0 }
+properties.word_passages_scored = { type = "integer", minimum = 0 }
+properties.process_read_bytes = { type = "integer", minimum = 0, description = "Logical bytes returned by process read calls during measured operations; absent without procfs" }
+properties.latencies = { type = "array", items = "evaluation-scale-latency" }
+properties.quality = { type = "array", items = "evaluation-report" }
+
+[evaluation-scale-report]
+type = "object"
+required = ["os", "arch", "cpus", "debug_assertions", "disk_capacity_bytes", "disk_available_before_bytes", "reserve_bytes", "target_source_allocated_bytes", "index_allowance_used", "unique_recorded_inputs", "inference", "provenance", "settings", "algorithm", "stages"]
+additionalProperties = false
+properties.debug_assertions = { type = "boolean" }
+properties.os = { type = "string" }
+properties.arch = { type = "string" }
+properties.cpus = { type = "integer", minimum = 1 }
+properties.disk_capacity_bytes = { type = "integer", minimum = 0 }
+properties.disk_available_before_bytes = { type = "integer", minimum = 0 }
+properties.reserve_bytes = { type = "integer", minimum = 0 }
+properties.target_source_allocated_bytes = { type = "integer", minimum = 0 }
+properties.index_allowance_used = { type = "number", minimum = 0 }
+properties.unique_recorded_inputs = { type = "integer", minimum = 1 }
+properties.inference = "evaluation-scale-inference"
+properties.provenance = "evaluation-model"
+properties.settings = "evaluation-scale-settings"
+properties.algorithm = "search-algorithm"
+properties.stages = { type = "array", minItems = 1, items = "evaluation-scale-stage" }
+
+[evaluation-benchmark-settings]
+type = "object"
+description = "A standard retrieval benchmark run by hand: its data, downloaded at run time from a pinned revision, and the live embedding model it measures"
+required = ["dataset", "endpoint", "inference", "cutoffs", "download_max_bytes"]
+additionalProperties = false
+properties.dataset = "evaluation-dataset"
+properties.inference = { type = "string", minLength = 1, description = "What the endpoint runs: the model, its revision, runtime, number type and threads" }
+properties.endpoint = { type = "string", minLength = 1, description = "A loopback embedding endpoint serving the recording's model and inference settings" }
+properties.query_prefix = { type = "string", description = "Text put before each query before it's embedded, empty for none; memory's own instruction for its model when left out" }
+properties.cutoffs = { type = "array", minItems = 1, maxItems = 8, items = { type = "integer", minimum = 1, maximum = 50 } }
+properties.questions = { type = "integer", minimum = 1, description = "The first questions alone, for a quick run" }
+properties.read_dates = { type = "boolean", description = "Search each time question only in the span of time it names back from when it's asked ('two weeks ago'), as an agent passes since and until" }
+properties.algorithm = "search-algorithm"
+properties.download_max_bytes = { type = "integer", minimum = 1 }
+properties.output = { type = "string", minLength = 1 }
+
+[evaluation-dataset]
+type = "object"
+description = "A dataset, by its kind and where its files are"
+required = ["kind", "name", "files"]
+additionalProperties = false
+properties.kind = "evaluation-dataset-kind"
+properties.name = { type = "string", minLength = 1 }
+properties.files = { type = "array", minItems = 1, maxItems = 4, items = "evaluation-dataset-file" }
+
+[evaluation-dataset-kind]
+enum = ["longmemeval", "beir"]
+
+[evaluation-dataset-file]
+type = "object"
+required = ["role", "url"]
+additionalProperties = false
+properties.role = { type = "string", enum = ["instances", "corpus", "queries", "judgments"] }
+properties.url = { type = "string", minLength = 1 }
+
+[evaluation-benchmark-metric]
+type = "object"
+required = ["name", "cutoff", "value"]
+additionalProperties = false
+properties.name = { type = "string", enum = ["recall_any", "recall_all", "ndcg_any", "ndcg"] }
+properties.cutoff = { type = "integer", minimum = 1 }
+properties.value = { type = "number", minimum = 0, maximum = 1 }
+
+[evaluation-benchmark-group]
+type = "object"
+required = ["group", "questions", "metrics"]
+additionalProperties = false
+properties.group = { type = "string" }
+properties.questions = { type = "integer", minimum = 0 }
+properties.metrics = { type = "array", items = "evaluation-benchmark-metric" }
+
+[evaluation-benchmark-embedding]
+type = "object"
+description = "The documents' embedding by the live model: what ingestion costs"
+required = ["inputs", "characters", "seconds", "cached"]
+additionalProperties = false
+properties.inputs = { type = "integer", minimum = 0, description = "Texts the model embedded in this run" }
+properties.characters = { type = "integer", minimum = 0 }
+properties.seconds = { type = "number", minimum = 0 }
+properties.cached = { type = "integer", minimum = 0, description = "Texts read from an earlier run's cache instead" }
+
+[evaluation-benchmark-report]
+type = "object"
+required = ["dataset", "files", "os", "arch", "cpus", "debug_assertions", "inference", "algorithm", "query_prefix", "questions", "skipped", "documents", "passages", "overall", "groups", "embedding", "latencies"]
+additionalProperties = false
+properties.dataset = { type = "string" }
+properties.files = { type = "array", items = "evaluation-dataset-file" }
+properties.os = { type = "string" }
+properties.arch = { type = "string" }
+properties.cpus = { type = "integer", minimum = 1 }
+properties.debug_assertions = { type = "boolean" }
+properties.inference = { type = "string" }
+properties.algorithm = "search-algorithm"
+properties.query_prefix = { type = "string" }
+properties.read_dates = { type = "boolean", description = "Each time question searched only the span of time it names" }
+properties.spans = { type = "integer", minimum = 0, description = "How many questions named a span read_dates read" }
+properties.questions = { type = "integer", minimum = 0 }
+properties.skipped = { type = "integer", minimum = 0, description = "Questions the dataset's own protocol leaves out of retrieval scoring" }
+properties.documents = { type = "integer", minimum = 0 }
+properties.passages = { type = "integer", minimum = 0 }
+properties.overall = { type = "array", items = "evaluation-benchmark-metric" }
+properties.groups = { type = "array", items = "evaluation-benchmark-group" }
+properties.embedding = "evaluation-benchmark-embedding"
+properties.latencies = { type = "array", items = "evaluation-scale-latency" }
+properties.confidence = { type = "array", items = "evaluation-confidence" }
+
+[evaluation-confidence]
+type = "object"
+description = "How sure a question's top result looked, and whether its history holds an answer"
+required = ["id", "answerable", "top_meaning_score", "found"]
+additionalProperties = false
+properties.id = { type = "string" }
+properties.answerable = { type = "boolean" }
+properties.top_meaning_score = { type = "number" }
+properties.found = { type = "boolean", description = "A correct session ranked first" }

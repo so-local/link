@@ -6,15 +6,15 @@ shared settings, the opinions every member shares in `[settings.agent]`.
 
 A team Local Link makes, such as Newsroom, or one a friend shared,
 comes as an archive file: `lnk archive import <file>` brings it in, and
-`lnk agent team start <team>` starts it. The `team` specification is TOML, given to a command that reads it as a file, and a field flag sets the field it names, overriding the file. Its JSON Schema is [`team.schema.json`](team.schema.json).
+`lnk agent team start <team>` starts it. Write it as a TOML file, or set one field at a time with a flag. An editor can check the file against [`team.schema.json`](team.schema.json).
 
 ## Use It
 
-Give `lnk agent team create` a `team` specification as a file, and set any field below with its field flag, which overrides the file. `lnk agent team spec show` prints the specification as it is read.
+You can give `lnk agent team create` this specification as a file. A field's flag sets that field alone, and wins over the file. `lnk agent team spec show` prints the result, with every setting filled in.
 
 ## Every Option
 
-Every field the reader takes, with an example value.
+Every field, to look up rather than copy. Each value only shows what the field takes, so write just the fields you need.
 
 ```toml
 kind = "team"
@@ -28,7 +28,7 @@ version = 1
 member = ["service:k3m4n5p6q7r8"]
 
 [files]
-shared = "~/Link/Teams/research"
+shared = "~/Link/Teams/research/shared"
 
 [member.reviewer]
 id = "k3m4n5p6q7r8"
@@ -60,196 +60,196 @@ kind = "owner"
 
 ## `access`
 
-> **Type** a table · **Flag** `--access`
-
 A team file's `[access]`: which agents of other accounts may be on
 it. It takes members alone, so an agent's `message` isn't one of its
 keys.
 
-### `member`
+These settings go under `[access]`.
 
-> **Type** a list, each text · **Flag** `--access.member`
+### `member`
 
 Which agents of other accounts may be on the team, each the
 service it acts as, `service:<agent id>`: the team owner's yes; the
 agent's owner says the other, by joining.
 
-## `files`
+Write a list of text. The flag is `--access.member`.
 
-> **Type** a table · **Flag** `--files`
+## `files`
 
 `[files]`: the folder the team's members share.
 
+These settings go under `[files]`.
+
 ### `shared`
 
-> **Type** text · **Flag** `--files.shared`
+The shared folder, from the home folder (`~/Link/Teams/research/shared`). No other folder in `~/Link/Teams` can be one.
 
-The shared folder, from the home folder (`~/Link/Teams/research`).
+Write text, such as `"~/Link/Teams/research/shared"`. The flag is `--files.shared`.
 
 ## `id`
-
-> **Type** text · **Flag** `--id`
 
 The team's permanent ID, which keeps it the same team through
 renames, restarts and moves; left out, the first apply assigns it.
 
-## `lead`
+Write text, such as `"k3m4n5p6q7r8"`. The flag is `--id`.
 
-> **Type** text · **Flag** `--lead`
+## `lead`
 
 The member a message addressed to the team reaches, by its name;
 left out, the team takes none until you name one.
 
-## `member`
+Write text, such as `"scout"`. The flag is `--lead`.
 
-> **Type** a table by name, each a table · **Flag** `--member`
+## `member`
 
 Its members, by their names in the team: each an existing agent by
 its ID, or an agent definition the team makes and manages.
 
-### `<name>`
+Each one is a table of its own, `[member.<name>]`.
 
-> **Type** a table · **Flag** `--member.<name>`
+### `<name>`
 
 A team's member, by its name in the file.
 
-#### `agent`
+These settings go under `[member.<name>]`.
 
-> **Type** a table · **Flag** `--member.<name>.agent`
+#### `agent`
 
 An agent, written down: the file `lnk agent start --spec` reads and
 `lnk agent spec show` prints.
+
+These settings go under `[member.<name>.agent]`.
 
 Its fields are the [Agent Specification](agent.md)'s, each a key below this one.
 
 #### `id`
 
-> **Type** text · **Flag** `--member.<name>.id`
-
 The agent's ID.
 
-#### `owner`
+Write text, such as `"a1b2c3d4e5f6"`. The flag is `--member.<name>.id`.
 
-> **Type** text · **Flag** `--member.<name>.owner`
+#### `owner`
 
 Its account, for another account's agent, which the team's
 `[access] member` names: none, the team owner's own.
 
-#### `purpose`
+Write text. The flag is `--member.<name>.owner`.
 
-> **Type** text · **Flag** `--member.<name>.purpose`
+#### `purpose`
 
 What it's for on the team, for people and its teammates.
 
-#### `read`
+Write text. The flag is `--member.<name>.purpose`.
 
-> **Type** a list, each text · **Flag** `--member.<name>.read`
+#### `read`
 
 For another account's agent, the folders of the team's folder it
 may only read.
 
-#### `service`
+Write a list of text. The flag is `--member.<name>.read`.
 
-> **Type** text · **Flag** `--member.<name>.service`
+#### `service`
 
 The service the agent acts as, written service:<id>: the role holder
 a teammate's check names. An own agent's is read from its settings
 as the team is loaded; another account's is named in the file.
 
-#### `write`
+Write text. The flag is `--member.<name>.service`.
 
-> **Type** a list, each text · **Flag** `--member.<name>.write`
+#### `write`
 
 For another account's agent, the folders of the team's folder it
 may write, and those it may only read, as `[teams.<team>]`
 names them: the most it reaches, the team owner's to say. An own
 agent's are in its sandbox file.
 
-## `name`
+Write a list of text. The flag is `--member.<name>.write`.
 
-> **Type** text · **Flag** `--spec.name`
+## `name`
 
 The team's name: lowercase letters, digits and dashes.
 
+Write text, such as `"research"`. The flag is `--spec.name`.
+
 ## `settings`
 
-> **Type** a table · **Default** `{}` · **Flag** `--settings`
+These settings go under `[settings]`.
 
 ### `agent`
 
-> **Type** a table · **Default** `{}` · **Flag** `--settings.agent`
-
 An agent, written down: the file `lnk agent start --spec` reads and
 `lnk agent spec show` prints.
+
+These settings go under `[settings.agent]`.
 
 Its fields are the [Agent Specification](agent.md)'s, each a key below this one.
 
 ### `memory`
 
-> **Type** a table · **Default** `{}` · **Flag** `--settings.memory`
-
 A team's memory: one memory over its shared folder, handed to the members granted all of it
 
-#### `daily_credits`
+These settings go under `[settings.memory]`.
 
-> **Type** a whole number from 0 · **Flag** `--settings.memory.daily_credits`
+#### `daily_credits`
 
 Shared daily memory spending in credits; required when enabling
 semantic search. All callers debit the same team budget.
 
-#### `enabled`
+Write a whole number from 0. The flag is `--settings.memory.daily_credits`.
 
-> **Type** `true` or `false` · **Default** `false` · **Flag** `--settings.memory.enabled`
+#### `enabled`
 
 Whether the team has a memory over its shared folder, handed to the
 members granted all of it: off until the owner turns it on (`lnk agent
 team-memory start`).
 
-#### `indexer`
+Write `true` or `false`. The default is `false`. The flag is `--settings.memory.enabled`.
 
-> **Type** a table · **Default** `{ kind = "auto" }` · **Flag** `--settings.memory.indexer`
+#### `indexer`
 
 One eligible whole-folder writer, elected outside the runtime.
 
-##### `settings.memory.indexer.kind`
+These settings go under `[settings.memory.indexer]`.
 
-> **Type** one of `auto`, `member` · **Flag** `--settings.memory.indexer.kind`
+##### `settings.memory.indexer.kind`
 
 Which keeper it is: auto, elected, or a named member.
 
+Write one of `auto`, `member`. The flag is `--settings.memory.indexer.kind`.
+
 ##### `settings.memory.indexer.member`
 
-> **Type** text · **Flag** `--settings.memory.indexer.member`
-
 The member, by its name in the team's file.
+
+Write text. The flag is `--settings.memory.indexer.member`.
 
 #### `payer`
 
-> **Type** a table · **Default** `{ kind = "owner" }` · **Flag** `--settings.memory.payer`
-
 The team's owner.
+
+These settings go under `[settings.memory.payer]`.
 
 ##### `settings.memory.payer.kind`
 
-> **Type** one of `owner`, `member` · **Flag** `--settings.memory.payer.kind`
-
 Who pays: the team's owner, or a named member.
+
+Write one of `owner`, `member`. The flag is `--settings.memory.payer.kind`.
 
 ##### `settings.memory.payer.member`
 
-> **Type** text · **Flag** `--settings.memory.payer.member`
-
 The member, by its name in the team's file.
+
+Write text. The flag is `--settings.memory.payer.member`.
 
 #### `semantic`
 
-> **Type** `true` or `false` · **Default** `false` · **Flag** `--settings.memory.semantic`
-
 Non-indexers use words until the owner enables semantic queries.
+
+Write `true` or `false`. The default is `false`. The flag is `--settings.memory.semantic`.
 
 ## `version`
 
-> **Type** a whole number from 0 · **Flag** `--spec.version`
-
 A whole number of yours, to say which revision of the file this
 is; Link reads nothing from it.
+
+Write a whole number from 0. The flag is `--spec.version`.

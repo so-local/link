@@ -166,7 +166,10 @@ async fn call(
                 if !ready.is_empty() || left.is_zero() {
                     return Json(json!({"messages": ready}));
                 }
-                let _ = tokio::time::timeout(left, arrived).await;
+                link_format::Reported::reported(
+                    tokio::time::timeout(left, arrived).await,
+                    "wait for the connection's message",
+                );
             }
         }
         "send" => {

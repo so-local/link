@@ -4,6 +4,12 @@
 # call away (`start`), the call's notes counted in it.
 read_bytes = 24576
 
+# How many lines holding the words a find answers, and the most bytes
+# of each line, kept around the words, so one long block of the page
+# can't fill the answer.
+find_lines = 20
+find_line_bytes = 400
+
 # How long a call to the browser may take, and the browser to start, in
 # milliseconds.
 call_ms = 30000
@@ -20,6 +26,39 @@ settle_ms = 500
 # browser to tell of a download, in milliseconds.
 load_poll_ms = 200
 download_ms = 500
+
+# Where a click looks for its part, in order: these shares of each box's
+# width and height, on at most `click_boxes` of the boxes of the part, of
+# the first `click_inside` parts in it, and of its labels.
+click_points = [0.5, 0.25, 0.75, 0.08, 0.92]
+click_boxes = 24
+click_inside = 12
+
+# The most points one look for a part tries.
+click_tries = 100
+
+# How many times a click looks for its part, which may move from under the
+# pointer as it comes.
+click_looks = 3
+
+# Where in the window, by these shares of its width and height, a page is
+# looked at for a place of its own to move the pointer over, to tell
+# whether the browser sends it any.
+hears_points = [0.02, 0.98, 0.5]
+
+# The most characters of a part's name in what whoever allows a click or
+# typing is asked.
+asked_name_chars = 100
+
+# The most characters of what a conversation copied that are kept for it
+# to paste, how many of them a page tells of as they're copied, before
+# it's asked, how long it has to say what was copied, and how long after
+# it began a watch the page never heard the end of undoes itself, in
+# milliseconds.
+copied_chars = 262144
+told_chars = 65536
+copied_ms = 1000
+watched_ms = 120000
 
 # How far a scroll moves the page, as a share of the window's height,
 # and how long it waits for the page to draw before saying where it is,
@@ -49,9 +88,17 @@ height = 800
 # macOS without Link's, so its own is.
 minimum_major = 120
 
+# The most characters of a page's text a read collects, the rest cut and
+# said: far more than anyone reads, and far below `message_bytes`, which
+# would lose the read.
+page_chars = 4194304
+
 # The most bytes of what a page wrote that one note holds: a dialog's
 # words, a title, an address, a download's name, or a choice's options.
 note_bytes = 2048
+
+# The most characters of one option's text said of a drop-down.
+option_chars = 200
 
 # The most bytes of notes one answer holds; those past it are cut, and
 # the answer says how many. They count against a read's 24 KB.
@@ -63,7 +110,8 @@ notes_bytes = 8192
 events_bytes = 1048576
 
 # The most bytes one DevTools message may hold: a screenshot of a large
-# page is several megabytes as base64. A larger one ends the browser.
+# page is several megabytes as base64. A larger one is passed over, and
+# the call it answers fails.
 message_bytes = 67108864
 
 # The DevTools events the browser reads; any other is dropped as it
@@ -75,14 +123,35 @@ events = [
   "Page.javascriptDialogOpening",
   "Page.fileChooserOpened",
   "Browser.downloadWillBegin",
+  "Runtime.bindingCalled",
   "Target.targetCreated",
 ]
 
 # The most conversations' pages kept open at once: past it, the one used
-# least recently is closed, with its browser context. A page unused for
-# `idle_ms` milliseconds is closed too. A conversation whose page was
-# closed opens a new one at its next call.
+# least recently is closed, with its browser context.
 pages_max = 16
+
+# How long a page only opened and read stays open unused, in milliseconds,
+# unless the agent's `[tool.browser] idle` says: then it's closed, and the
+# browser, hundreds of megabytes, with the last. Its conversation's next
+# call opens it again at its address. Long enough for a model to think
+# between two calls.
+idle_ms = 90000
+
+# How long one stays instead that was clicked, typed or chosen on since it
+# loaded, or that a sent form led to, unless `idle` says: what it holds
+# isn't in its address, and its agent may be waiting for an answer in chat.
+touched_idle_ms = 1800000
+
+# How long it stays instead while a person is asked about a call on it,
+# since what the answer allows is gone with the page: at least, as the
+# agent's `[connections] ask_wait` may say longer.
+asked_idle_ms = 600000
+
+# How many pages closed so have their address and cookies kept, the oldest
+# let go past it, and the longest address kept.
+left_max = 64
+left_address_bytes = 8192
 
 # Chromium's flags that keep it from calling Google's services by itself:
 # component updates, autofill's server, search preconnects, metrics, sync
@@ -142,7 +211,7 @@ kept = ["PATH", "HOME"]
 # its log and its pauses name it (`lnk sandbox list --paused`, `lnk
 # sandbox start <name>`): `{pid}` is the tool's process, so each running
 # tool's browser has its own. In Link's sandbox the proxy is `lnk sandbox
-# run`'s, `run-<pid>`.
+# run`'s, `run-<pid>-<word>`.
 proxy_name = "browser-{pid}"
 
 # Beside Chromium's own sandbox, its proxy asks for the run's password,
@@ -160,7 +229,9 @@ causes = ["FATAL:", "Check failed", "Received signal", "ERROR:"]
 # agent's `[commands] allow` never reaches, so a startup failure drops
 # that fix and names the browser's program setting instead.
 refused = "lnk sandbox: refused "
-idle_ms = 1800000
+
+# The most bytes of a profile's preferences the tool reads.
+preferences_bytes = 16777216
 
 # Where browsers keep your own profiles, under your home: never one for
 # this tool, which would open with your sign-ins.
@@ -192,6 +263,14 @@ own_profiles = [
   "Library/Application Support/Microsoft Edge Canary",
   "Library/Application Support/BraveSoftware",
 ]
+
+# The preferences the profile is given before the browser starts, for what
+# Chromium has no flag for: its preferences file's own names. Chromium
+# asks Google whether a password sent with a form is known to be stolen,
+# and where it is, opens a warning over the page that takes its every click
+# and key, which no page can close.
+[preferences.profile]
+password_manager_leak_detection = false
 
 # The keys `key` presses by name, as Playwright's `press` names them; a
 # single character it types as it is: each one's DevTools `code`, its

@@ -10,8 +10,9 @@
 //! place and started there. Once it answers there with its ID, the
 //! machine it left deletes its copy (`left`) and keeps a note of where it
 //! went. A switch that fails leaves the agent answering where it was
-//! (`lnk agent resume`), and the other end with nothing. One place runs
-//! each agent at a time; the others stay where they are.
+//! (`lnk agent resume`), and the other end with only the files copied
+//! there, so the next try sends what's missing. One place runs each agent
+//! at a time; the others stay where they are.
 //!
 //! To or from a cloud account that hosts agents
 //! ([`hosted`](link_agent::hosted)), the account's adapter takes
@@ -26,6 +27,7 @@ use link_agent::adapter::Adapter;
 use link_agent::grants::Grants;
 use link_agent::sandbox_file::Sandbox;
 use link_agent::settings::{self, Settings};
+use link_format::{Exit, Foreign, Name, cmd, prose, sentence};
 use link_secretive::Duplicate;
 use link_secretive::Secret;
 use serde::{Deserialize, Serialize};
@@ -36,11 +38,39 @@ pub(crate) mod buckets;
 pub(crate) mod claim;
 pub(crate) mod delivering;
 pub(crate) mod journal;
+pub(crate) mod lock;
 pub(crate) mod machines;
 pub(crate) mod receiving;
 pub(crate) mod said;
 pub(crate) mod sending;
 pub(crate) mod teams;
+pub(crate) mod there;
+
+/// Refuses agent `name` of box `box_name` where the box lists it by `id`,
+/// the ID of an agent here: an ID is one agent's, and what's made for it
+/// (its buckets' key) would open the other's.
+fn refuse_borrowed(box_name: &str, name: &str, id: &str) -> Result<(), link_format::Report> {
+    let here = settings::names()?
+        .into_iter()
+        .find(|here| settings::key_of(here) == id);
+    let Some(here) = here else {
+        return Ok(());
+    };
+    let here = Name::new("agent", &here);
+    Err(link_format::Report::error(sentence!(
+        "{} says its agent {} is {}, which is {} on this computer.",
+        Name::new("box", box_name),
+        Name::new("agent", name),
+        Foreign::new(id),
+        &here
+    ))
+    .why(prose!(
+        "Not moving it: two agents never have one ID, and it would be given what's {}'s.",
+        &here
+    ))
+    .exit(Exit::Usage)
+    .next(cmd!("lnk agent list"), "see where each agent is"))
+}
 
 /// Asks before agent `name` is made in `account`, a cloud that hosts
 /// agents (`lnk agent create --cloud`, `lnk agent move --cloud`): the
@@ -102,12 +132,10 @@ pub(crate) struct Header {
     /// Link's defaults is allowed.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     yes: bool,
-    /// Each team a cloud hosting agents keeps that the agent is on, as the
-    /// machine running the move read it from that cloud: its file and
-    /// where its relay and folder service are, kept where it goes, which
-    /// may have no account of its own to ask.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    teams: Vec<link_agent::hosted_teams::Carried>,
+    /// The box it's put in place on, by the name of the computer running
+    /// the move: what's said there is read here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    on: Option<String>,
 }
 
 /// What of a [`Header`] is secret, as it's sealed.
@@ -131,8 +159,8 @@ impl Header {
         }
     }
 
-    /// As its line, its secrets sealed to `to`.
-    fn sealed_to(&self, to: &link_secretive::SealTo) -> anyhow::Result<String> {
+    /// As its line, its secrets sealed to `to`, for box `on` when it's one.
+    fn sealed_to(&self, to: &link_secretive::SealTo, on: Option<&str>) -> anyhow::Result<String> {
         let sent = Sent {
             key: self.key.duplicate(),
             bucket_credentials: self.bucket_credentials.duplicate(),
@@ -145,7 +173,7 @@ impl Header {
             sandbox: self.sandbox.clone(),
             grants: self.grants.clone(),
             yes: self.yes,
-            teams: self.teams.clone(),
+            on: on.map(str::to_string),
             ..Header::default()
         };
         Ok(serde_json::to_string(&line)?)
@@ -175,7 +203,7 @@ fn place(at: &Option<String>) -> String {
 }
 
 /// Where, for a cloud account that hosts agents.
-fn hosted_place(account: &str) -> String {
+pub(crate) fn hosted_place(account: &str) -> String {
     format!("your cloud account {}", link_format::clean(account))
 }
 
@@ -185,18 +213,22 @@ pub fn naming(agent: &str) -> [&str; 2] {
 }
 
 /// `lnk agent <args>` about agent `agent`, where it is: here, or on a box
-/// through `lnk box run`. It names the agent on the machine it runs on
+/// through `lnk box run`. A name is the agent on the machine it runs on
 /// (`<agent>@here`), so a machine without it refuses: a note there of
 /// where the agent went never hands the move's own stop, left or pause on
-/// to that place, which would act on the agent the move is to keep.
+/// to that place, which would act on the agent the move is to keep. An ID
+/// (`agent:<id>`) already names one agent, refused where it isn't, and
+/// takes no place.
 fn lnk_at(at: &Option<String>, agent: &str, args: &[&str]) -> Command {
     let mut command = link_core::lnk();
     if let Some(name) = at {
         command.args(["box", "run", name, "--"]);
     }
-    command
-        .args(["agent", "-a", &format!("{agent}@here")])
-        .args(args);
+    let named = match link_agent::settings::ids::parse(agent) {
+        Ok(_) => agent.to_string(),
+        Err(_) => format!("{agent}@here"),
+    };
+    command.args(["agent", "-a", &named]).args(args);
     command
 }
 
@@ -253,6 +285,14 @@ pub fn find(named: Option<&str>) -> anyhow::Result<Found> {
     } else if let [one] = settings::names()?.as_slice() {
         return local(one);
     }
+    // Only a box that runs is asked: a guest here that has it wakes first,
+    // unless the agent meant is on another machine.
+    if let Some(name) = name
+        && machine.map_or(Ok(true), |on| crate::machine::may_be_on(name, on))?
+        && let Some(guest) = crate::machine::captured(name)?
+    {
+        crate::machine::wake(&guest)?;
+    }
     let agents = crate::listing::gather(false, true)?.agents;
     let matches: Vec<&serde_json::Value> = agents
         .iter()
@@ -297,7 +337,9 @@ pub fn find(named: Option<&str>) -> anyhow::Result<Found> {
                     note.place()
                 ))),
                 None => Err(link_format::refused(anyhow!(
-                    "no agent named {name} here or on your boxes: lnk agent list"
+                    link_core::owner::with_logged_out(format!(
+                        "{NO_AGENT} {name} here or on your boxes: lnk agent list"
+                    ))
                 ))),
             },
             None => Err(link_format::refused(anyhow!(
@@ -464,58 +506,47 @@ impl Which {
 /// with what each connection the harness speaks keeps there of its own: a
 /// connection whose module installs its program in the home (`describe`'s
 /// `cli`, as Signal's `signal-cli`) says it (`lnk-<connection> cli state
-/// --json`, `{"state": ["~/..."]}`). One that doesn't answer adds none.
+/// --json`, `{"state": ["~/..."]}`). Where one doesn't answer, that's said and
+/// none is added.
 pub fn state_of(
     adapter: &Adapter,
     settings: &Settings,
 ) -> anyhow::Result<link_harness_contract::harness::State> {
     let mut state = adapter.state()?;
-    let speaks = adapter.connections();
-    for (name, connection) in &settings.connections {
-        if !connection.about.cli || !speaks.contains(name) {
-            continue;
-        }
-        state.include.extend(connection_state(name));
+    match link_agent::adapter::logins_of(adapter, settings) {
+        Ok(logins) => state.include.extend(logins),
+        Err(err) => link_format::aside_failed("carry a connection's sign-in", &err),
     }
     Ok(state)
 }
 
-/// What connection `connection`'s module keeps in a harness's home (`lnk-<connection>
-/// cli state --json`): `~/`-relative paths, none that leaves the home.
-fn connection_state(connection: &str) -> Vec<String> {
-    #[derive(serde::Deserialize)]
-    struct Said {
-        state: Vec<String>,
-    }
-    let Some(program) = link_core::find_module(connection) else {
-        return Vec::new();
-    };
-    link_secretive::process::ours(program)
-        .args(["cli", "state", "--json"])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())
-        .and_then(|o| serde_json::from_slice::<Said>(&o.stdout).ok())
-        .map_or_else(Vec::new, |said| {
-            said.state
-                .into_iter()
-                .filter(|path| {
-                    path.strip_prefix("~/").is_some_and(|rest| {
-                        !rest.is_empty()
-                            && rest
-                                .split('/')
-                                .all(|part| !part.is_empty() && part != "." && part != "..")
-                    })
-                })
-                .collect()
-        })
-}
+/// How a lookup that found no agent of a name opens.
+pub(crate) const NO_AGENT: &str = "no agent named";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `lnk_at`'s agent as its command names it, after `-a`.
+    fn named_by(agent: &str) -> String {
+        let command = lnk_at(&None, agent, &["show"]);
+        let args: Vec<_> = command
+            .get_args()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect();
+        let at = args.iter().position(|a| a == "-a").expect("-a");
+        args[at + 1].clone()
+    }
+
+    /// A name is the one on the machine the command runs on; an ID, which
+    /// already names one agent anywhere, is passed as it is, never with a
+    /// place no ID takes.
+    #[test]
+    fn a_command_about_an_agent_names_a_name_here_and_an_id_as_it_is() {
+        assert_eq!(named_by("bob"), "bob@here");
+        let id = link_agent::settings::ids::written("3576odw55v03");
+        assert_eq!(named_by(&id), id);
+    }
     use link_format::render::{Ctx, Footer, report};
     use link_workplace::Target;
 

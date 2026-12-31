@@ -67,7 +67,12 @@ impl BoxSpec {
         let own = toml::Table::try_from(table).unwrap_or_default();
         Fields::NAMES
             .iter()
-            .filter(|field| flags.get(&["machine", field]).is_some())
+            .filter(|field| {
+                // A flag the command's cloud took is that table's own.
+                let flag = flags.get(&["machine", field]);
+                let held = own.get(**field);
+                flag.is_some() && flag != held
+            })
             .filter_map(|field| match (&table.size, own.contains_key(*field)) {
                 (_, true) => Some(format!(
                     "[machine.{kind}] {field} outranks --machine.{field} there: \
@@ -283,7 +288,7 @@ mod tests {
         let away = fit(&found_image("eu-west-2", 8, "x86_64"), &mut want).unwrap_err();
         assert!(away.to_string().contains("is in eu-west-2"), "{away}");
         let mut pending = found_image("", 8, "x86_64");
-        pending.state = "pending".into();
+        pending.state = "starting".into();
         assert!(fit(&pending, &mut want).is_err());
     }
 }

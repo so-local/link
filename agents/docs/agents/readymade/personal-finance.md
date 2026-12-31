@@ -1,6 +1,6 @@
 # Personal Finance
 
-Personal Finance is a readymade agent that reads your bank and card statements, sorts your spending, and checks it against your budget. Investor is where you put your money, and Personal Finance is how you spend it.
+**Personal Finance is a readymade agent that reads your bank and card statements and sorts your spending.** Personal Finance checks the spending against your budget. Investor is where you put your money, and Personal Finance is how you spend it.
 
 ## Who Personal Finance Is For
 
@@ -48,8 +48,8 @@ reads a bank's, so one export covers every account.
 ## What Personal Finance Comes With
 
 Personal Finance runs on Link Harness and stays awake, so its weekly
-check and monthly review fire without you. Its settings name
-`claude-haiku-5-5` on Anthropic, the current Haiku. Its tools are file,
+check and monthly review fire without you. It recommends a low intelligence model.
+You choose its model service at the first start. Its tools are file,
 scheduler, and run, for Python that totals spending exactly, in the
 shell and Python its sandbox file allows.
 
@@ -81,7 +81,7 @@ password, or code.
 **One instruction makes the budget yours.** A savings goal, a rule such
 as paying yourself first, or the categories your household uses goes in
 Personal Finance's instructions, and every check follows it.
-[Make an Agent Worth Sharing](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md)
+[Prepare an Agent](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md)
 shows how to change each part.
 
 ## Contribute Here

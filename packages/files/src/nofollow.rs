@@ -12,9 +12,20 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 
-/// The deepest [`Dir::remove_all`] and [`Dir::copy_into`] go: a folder
-/// past it is refused.
-pub const DEEPEST: usize = 32;
+mod copying;
+mod remove;
+mod renaming;
+mod sockets;
+pub use copying::{Copied, Copying, Limit, Links};
+use renaming::rename_new;
+#[cfg(target_os = "linux")]
+pub use sockets::open_path;
+pub use sockets::{Socket, connect, socket};
+
+/// The deepest a walk goes:
+/// [`Dir::copy_into`] refuses a folder past it, and [`Dir::remove_all`]
+/// raises it to be removed from higher up.
+pub const DEEPEST: usize = 100;
 
 /// An open folder.
 #[derive(Debug)]
@@ -108,6 +119,20 @@ impl Dir {
         )
         .map(File::from)
         .map(Dir)
+    }
+
+    /// The folder at `path` below this one (this one for `""`), each step
+    /// opened from the one before and never through a link, and none held
+    /// but the last: a walk that reopens by it holds no handle per level.
+    pub fn below(&self, path: &Path) -> io::Result<Dir> {
+        // Opened anew, not shared: a listing moves its place.
+        let flags = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC;
+        // SAFETY: a valid folder handle and C string; the result is checked.
+        let here = owned(unsafe { libc::openat(self.fd(), c".".as_ptr(), flags) })?;
+        path.components()
+            .try_fold(Dir(File::from(here)), |at, part| {
+                at.folder(part.as_os_str())
+            })
     }
 
     /// The folder `name` in this one, a link there followed: only for a
@@ -218,7 +243,7 @@ impl Dir {
             ));
         }
         if flags & libc::O_ACCMODE != libc::O_RDONLY
-            && std::os::unix::fs::MetadataExt::nlink(&meta) != 1
+            && std::os::unix::fs::MetadataExt::nlink(&meta) > 1
         {
             return Err(io::Error::other(
                 "a file with another name too (a hard link): never written through",
@@ -250,6 +275,51 @@ impl Dir {
         owned(fd).map(File::from)
     }
 
+    /// The file `name` in this one written whole with `contents` and
+    /// `mode`: staged beside it under a random name, then put in its place,
+    /// whatever is there, a link included, replaced and never followed. A
+    /// success is on disk. A failure leaves a whole file there: what was
+    /// there, or the new one when only the folder's flush to disk failed.
+    pub fn write_whole(&self, name: &OsStr, contents: &[u8], mode: u32) -> io::Result<()> {
+        self.copy_whole(name, &mut &contents[..], mode)
+    }
+
+    /// [`Dir::write_whole`], of all `contents` reads, never held whole in
+    /// memory.
+    pub fn copy_whole(
+        &self,
+        name: &OsStr,
+        contents: &mut dyn io::Read,
+        mode: u32,
+    ) -> io::Result<()> {
+        let tmp = OsString::from(crate::layout::temporary_name());
+        let written = (|| {
+            let mut staged = self.create_new(&tmp, 0o600)?;
+            // Lock this transaction, independently of any caller's directory lock.
+            crate::fs::lock(&staged)?;
+            io::copy(contents, &mut staged)?;
+            if mode != 0o600 {
+                staged.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(mode))?;
+            }
+            staged.sync_all()?;
+            self.rename(&tmp, name)?;
+            self.sync_all()
+        })();
+        match written {
+            Err(error) => Err(match self.remove_file(&tmp) {
+                Err(also) if also.kind() != io::ErrorKind::NotFound => io::Error::new(
+                    error.kind(),
+                    format!(
+                        "{error}; and removing its staged file {} failed: {also}",
+                        tmp.to_string_lossy()
+                    ),
+                ),
+                _ => error,
+            }),
+            written => written,
+        }
+    }
+
     /// Renames `from` to `to`, both in this folder: whatever is at `to`, a
     /// link included, is replaced, never followed.
     pub fn rename(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
@@ -268,12 +338,63 @@ impl Dir {
         check(done)
     }
 
+    /// [`Dir::rename_to`], refused (`AlreadyExists`) if anything, a link
+    /// included, is at `to`. On a file system that can't rename so, `to`
+    /// is checked first.
+    pub fn rename_new_to(&self, from: &OsStr, into: &Dir, to: &OsStr) -> io::Result<()> {
+        let done = {
+            let (from, to) = (c_name(from)?, c_name(to)?);
+            rename_new(self.fd(), &from, into.fd(), &to)
+        };
+        match done {
+            Err(err)
+                if matches!(
+                    err.raw_os_error(),
+                    Some(libc::ENOSYS | libc::EINVAL | libc::ENOTSUP)
+                ) =>
+            {
+                match into.kind(to) {
+                    Ok(_) => Err(io::Error::from(io::ErrorKind::AlreadyExists)),
+                    Err(err) if err.kind() == io::ErrorKind::NotFound => {
+                        self.rename_to(from, into, to)
+                    }
+                    Err(err) => Err(err),
+                }
+            }
+            done => done,
+        }
+    }
+
+    /// Puts `one` and `other`, both in this folder, each in the other's
+    /// place at once, a link itself: false where this file system can't.
+    pub fn exchange(&self, one: &OsStr, other: &OsStr) -> io::Result<bool> {
+        let (one, other) = (c_name(one)?, c_name(other)?);
+        match renaming::exchange(self.fd(), &one, self.fd(), &other) {
+            Err(err)
+                if matches!(
+                    err.raw_os_error(),
+                    Some(libc::ENOSYS | libc::EINVAL | libc::ENOTSUP)
+                ) =>
+            {
+                Ok(false)
+            }
+            done => done.map(|()| true),
+        }
+    }
+
     /// A second name `to` in this folder for the file `from`: refused
     /// (`AlreadyExists`) if anything is at `to`.
     pub fn link(&self, from: &OsStr, to: &OsStr) -> io::Result<()> {
+        self.link_to(from, self, to)
+    }
+
+    /// A second name `to` in folder `into` for the file `from` in this
+    /// one, as [`Dir::link`]: of a link, the link itself, never what it
+    /// leads to.
+    pub fn link_to(&self, from: &OsStr, into: &Dir, to: &OsStr) -> io::Result<()> {
         let (from, to) = (c_name(from)?, c_name(to)?);
-        // SAFETY: a valid folder handle and C strings.
-        check(unsafe { libc::linkat(self.fd(), from.as_ptr(), self.fd(), to.as_ptr(), 0) })
+        // SAFETY: valid folder handles and C strings.
+        check(unsafe { libc::linkat(self.fd(), from.as_ptr(), into.fd(), to.as_ptr(), 0) })
     }
 
     /// This folder locked, `LOCK_EX` or `LOCK_SH`, waited for, until the
@@ -310,62 +431,6 @@ impl Dir {
         let c = c_name(name)?;
         // SAFETY: a valid folder handle and C string.
         check(unsafe { libc::unlinkat(self.fd(), c.as_ptr(), libc::AT_REMOVEDIR) })
-    }
-
-    /// Removes `name` in this folder and all it holds: each name reached
-    /// from its folder's handle, a link removed itself, never followed.
-    /// Each folder of this user's that its owner may not write or search
-    /// (a Go module cache's, `0555`) is given them first, on its handle,
-    /// so its names can go. A tree past [`DEEPEST`] folders deep is
-    /// refused there, never walked further (each level a handle). What
-    /// can go goes, past a name that can't: the error names the first
-    /// left, by its path from `name`, with the kind of its cause.
-    pub fn remove_all(&self, name: &OsStr) -> io::Result<()> {
-        self.remove_under(name, 1)
-    }
-
-    fn remove_under(&self, name: &OsStr, depth: usize) -> io::Result<()> {
-        let at = |err: io::Error| left_at(name, err);
-        if self.kind(name).map_err(at)? != Kind::Folder {
-            return self.remove_file(name).map_err(at);
-        }
-        if depth > DEEPEST {
-            return Err(at(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("folders more than {DEEPEST} deep: not removed past that"),
-            )));
-        }
-        let inside = self.folder(name).map_err(at)?;
-        inside.owner_may_empty().map_err(at)?;
-        let mut first = None;
-        for entry in inside.names().map_err(at)? {
-            // A name gone meanwhile is as good as removed.
-            if let Err(err) = inside.remove_under(&entry, depth + 1)
-                && err.kind() != io::ErrorKind::NotFound
-            {
-                first.get_or_insert(io::Error::new(
-                    err.kind(),
-                    format!("{}/{err}", Path::new(name).display()),
-                ));
-            }
-        }
-        match first {
-            Some(err) => Err(err),
-            None => self.remove_folder(name).map_err(at),
-        }
-    }
-
-    /// Gives this folder's owner the right to list, search and write it
-    /// (`u+rwx`, on the handle), where this user owns it and lacks one:
-    /// the folder is going, and its names with it.
-    fn owner_may_empty(&self) -> io::Result<()> {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = self.metadata()?;
-        // SAFETY: geteuid has no failure.
-        if metadata.uid() == unsafe { libc::geteuid() } && metadata.mode() & 0o700 != 0o700 {
-            self.set_mode((metadata.mode() | 0o700) & 0o7777)?;
-        }
-        Ok(())
     }
 
     /// Sets this folder's permissions, on the handle (`fchmod`).
@@ -433,25 +498,38 @@ impl Dir {
 
     /// The names in this folder, sorted, but `.` and `..`.
     pub fn names(&self) -> io::Result<Vec<OsString>> {
-        // SAFETY: fdopendir takes ownership of the duplicate, closedir
+        // Through a handle of its own: a duplicate would share this one's
+        // place in the folder, so two threads listing it at once would
+        // each miss names.
+        // SAFETY: fdopendir takes ownership of the new handle, closedir
         // closes it; readdir's entries are copied before the next call.
         let mut names = unsafe {
-            let dup = libc::fcntl(self.fd(), libc::F_DUPFD_CLOEXEC, 0);
-            if dup < 0 {
+            let own = libc::openat(
+                self.fd(),
+                c".".as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            );
+            if own < 0 {
                 return Err(io::Error::last_os_error());
             }
-            let dir = libc::fdopendir(dup);
+            let dir = libc::fdopendir(own);
             if dir.is_null() {
                 let err = io::Error::last_os_error();
-                libc::close(dup);
+                libc::close(own);
                 return Err(err);
             }
-            // From the start, whoever read this handle before.
-            libc::rewinddir(dir);
             let mut names = Vec::new();
             loop {
+                // It gives nothing at the end and on an error, which only
+                // the error's number tells apart.
+                clear_errno();
                 let entry = libc::readdir(dir);
                 if entry.is_null() {
+                    let err = io::Error::last_os_error();
+                    if err.raw_os_error() != Some(0) {
+                        libc::closedir(dir);
+                        return Err(err);
+                    }
                     break;
                 }
                 let name = CStr::from_ptr((*entry).d_name.as_ptr()).to_bytes();
@@ -476,126 +554,6 @@ impl Dir {
         );
         // SAFETY: a valid folder handle and C strings.
         check(unsafe { libc::symlinkat(target.as_ptr(), self.fd(), c.as_ptr()) })
-    }
-
-    /// What this folder holds, copied into folder `to`, as `copying`
-    /// says: each name opened from its folder's handle and never through
-    /// a link, on either side (one swapped in meanwhile is refused), and
-    /// each file a copy of its own, never a hard link that a later write
-    /// to either would change in both. Files and folders are copied,
-    /// links as [`Copying::links`] says, anything else (a pipe, a device)
-    /// left out. An error past [`Copying::limit`].
-    pub fn copy_into(&self, to: &Dir, copying: &Copying) -> anyhow::Result<Copied> {
-        let mut copied = Copied::default();
-        self.copy_under(to, Path::new(""), copying, &mut copied)?;
-        Ok(copied)
-    }
-
-    fn copy_under(
-        &self,
-        to: &Dir,
-        under: &Path,
-        copying: &Copying,
-        copied: &mut Copied,
-    ) -> anyhow::Result<()> {
-        use anyhow::Context;
-        use std::io::Read;
-        use std::os::unix::fs::PermissionsExt;
-        let names = self
-            .names()
-            .with_context(|| format!("reading {}", under.display()))?;
-        for name in names {
-            let inside = under.join(&name);
-            if (copying.skip)(&inside) {
-                continue;
-            }
-            let kind = self
-                .kind(&name)
-                .with_context(|| format!("reading {}", inside.display()))?;
-            match kind {
-                Kind::Folder => {
-                    copied.folders += 1;
-                    // However it's limited, never deeper than a walk
-                    // holds handles for.
-                    anyhow::ensure!(
-                        inside.components().count() <= DEEPEST,
-                        "{} is more than {DEEPEST} folders deep: not copied",
-                        inside.display()
-                    );
-                    if let Some(limit) = &copying.limit {
-                        anyhow::ensure!(
-                            copied.folders <= limit.folders,
-                            "{} holds more than {} folders",
-                            limit.what,
-                            limit.folders
-                        );
-                        anyhow::ensure!(
-                            inside.components().count() <= limit.depth,
-                            "{} holds folders more than {} deep",
-                            limit.what,
-                            limit.depth
-                        );
-                    }
-                    let source = self
-                        .folder(&name)
-                        .with_context(|| format!("opening {}", inside.display()))?;
-                    let made = to
-                        .create_new_folder(&name, copying.folder_mode())
-                        .with_context(|| format!("creating {}", inside.display()))?;
-                    source.copy_under(&made, &inside, copying, copied)?;
-                }
-                Kind::File => {
-                    let mut source = self
-                        .open_entry(&name)
-                        .with_context(|| format!("opening {}", inside.display()))?;
-                    let meta = source.metadata()?;
-                    anyhow::ensure!(
-                        meta.is_file(),
-                        "{} changed as it was read",
-                        inside.display()
-                    );
-                    copied.files += 1;
-                    copied.bytes += meta.len();
-                    if let Some(limit) = &copying.limit {
-                        anyhow::ensure!(
-                            copied.files <= limit.files,
-                            "{} holds more than {} files",
-                            limit.what,
-                            limit.files
-                        );
-                        anyhow::ensure!(
-                            copied.bytes <= limit.bytes,
-                            "{} holds more than {} MB",
-                            limit.what,
-                            limit.bytes >> 20
-                        );
-                    }
-                    let mut copy = to
-                        .create_new(&name, copying.file_mode(meta.permissions().mode()))
-                        .with_context(|| format!("writing {}", inside.display()))?;
-                    let done = io::copy(&mut (&mut source).take(meta.len()), &mut copy)
-                        .with_context(|| format!("copying {}", inside.display()))?;
-                    anyhow::ensure!(
-                        done == meta.len(),
-                        "{} changed as it was read",
-                        inside.display()
-                    );
-                }
-                Kind::Link => match copying.links {
-                    Links::Keep => {
-                        let target = self
-                            .read_link(&name)
-                            .with_context(|| format!("reading {}", inside.display()))?;
-                        to.symlink(&target, &name)
-                            .with_context(|| format!("writing {}", inside.display()))?;
-                    }
-                    Links::LeaveOut => copied.left_out.push(inside),
-                    Links::Refuse => anyhow::bail!("{} is a link", inside.display()),
-                },
-                Kind::Other => copied.left_out.push(inside),
-            }
-        }
-        Ok(())
     }
 
     /// Its metadata (`fstat`).
@@ -701,79 +659,6 @@ pub fn read_open(file: File, max: u64) -> io::Result<Vec<u8>> {
     Ok(bytes)
 }
 
-/// What's done with a link in what's copied ([`Dir::copy_into`]) or
-/// unpacked: made again as the same link, left out, or refused, nothing
-/// of it written.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Links {
-    Keep,
-    LeaveOut,
-    Refuse,
-}
-
-/// How [`Dir::copy_into`] copies.
-pub struct Copying<'a> {
-    /// Whether a path in what's copied is left out, unsaid (a skill's
-    /// `.git`).
-    pub skip: &'a dyn Fn(&Path) -> bool,
-    pub links: Links,
-    /// At most so many files, bytes and folders, and folders so deep,
-    /// else an error; none, no limit but [`DEEPEST`] folders deep.
-    pub limit: Option<Limit<'a>>,
-    /// Folders made `0o700` and files `0o600`, the user's alone; else
-    /// folders `0o755`, and files their permissions, but anyone's but
-    /// the user's write, and the user's read and write.
-    pub private: bool,
-}
-
-impl Copying<'_> {
-    /// Every file and folder, the user's alone, links as `links` says.
-    pub fn private(links: Links) -> Copying<'static> {
-        Copying {
-            skip: &|_| false,
-            links,
-            limit: None,
-            private: true,
-        }
-    }
-
-    fn folder_mode(&self) -> u32 {
-        match self.private {
-            true => 0o700,
-            false => 0o755,
-        }
-    }
-
-    fn file_mode(&self, mode: u32) -> u32 {
-        match self.private {
-            true => 0o600,
-            false => (mode & 0o755) | 0o600,
-        }
-    }
-}
-
-/// The most [`Dir::copy_into`] copies, and what's said of it past that
-/// (`the skill`).
-pub struct Limit<'a> {
-    pub files: usize,
-    pub bytes: u64,
-    /// Folders in all, and how deep in it one may be: a tree very wide or
-    /// very deep, of folders alone, costs a walk and handles all the same.
-    pub folders: usize,
-    pub depth: usize,
-    pub what: &'a str,
-}
-
-/// What [`Dir::copy_into`] copied: so many files, bytes and folders, and what it
-/// left out by its path in the copy (a link, a pipe).
-#[derive(Debug, Default)]
-pub struct Copied {
-    pub files: usize,
-    pub folders: usize,
-    pub bytes: u64,
-    pub left_out: Vec<PathBuf>,
-}
-
 /// What a name in a folder is, as it is: a link is a link.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -784,6 +669,44 @@ pub enum Kind {
     Other,
 }
 
+/// The folder `relative` in the folder at `top`, which another may write:
+/// each on the way opened from the one holding it, made first with mode
+/// `make` where that's given. Anything else in one's place is refused, a
+/// link never followed, and the error names that one, by its path, never
+/// what's past it: a person who removes what it names removes the link.
+/// Its kind is its cause's: `NotFound` for a folder that isn't there. A
+/// `relative` that leaves `top` (`..`, or an absolute path) is refused.
+pub fn step_down(top: &Path, relative: &Path, make: Option<u32>) -> io::Result<Dir> {
+    let opening = |at: &Path, err: io::Error| {
+        io::Error::new(err.kind(), format!("opening {}: {err}", at.display()))
+    };
+    let mut at = top.to_path_buf();
+    let mut dir = Dir::open(top).map_err(|err| opening(&at, err))?;
+    for part in relative.components() {
+        let name = part.as_os_str();
+        at.push(name);
+        let next = match make {
+            Some(mode) => dir.create_folder(name, mode),
+            None => dir.folder(name),
+        };
+        dir = next.map_err(|err| match dir.kind(name) {
+            Ok(Kind::Link) => io::Error::new(
+                err.kind(),
+                format!(
+                    "{} is a link: not following it (remove it to go on)",
+                    at.display()
+                ),
+            ),
+            Ok(Kind::File | Kind::Other) => io::Error::new(
+                err.kind(),
+                format!("{} isn't a folder: move it away to go on", at.display()),
+            ),
+            _ => opening(&at, err),
+        })?;
+    }
+    Ok(dir)
+}
+
 /// Whether `err` is a link refused where a file or folder was
 /// (`O_NOFOLLOW`: `ELOOP`, or `ENOTDIR` with `O_DIRECTORY` on some
 /// systems).
@@ -791,8 +714,6 @@ pub fn is_link(err: &io::Error) -> bool {
     matches!(err.raw_os_error(), Some(libc::ELOOP | libc::EMLINK))
 }
 
-/// `name` for the system, refused unless it's one name in a folder: not
-/// empty, `.`, `..`, nor with a `/`.
 /// How [`Dir::passing`] opens a folder: to pass through, never to read.
 #[cfg(target_os = "linux")]
 const PASS: libc::c_int = libc::O_PATH;
@@ -806,6 +727,26 @@ fn left_at(name: &OsStr, err: io::Error) -> io::Error {
     io::Error::new(err.kind(), format!("{}: {err}", Path::new(name).display()))
 }
 
+fn clear_errno() {
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    // SAFETY: this thread's own number, always there.
+    unsafe {
+        *libc::__error() = 0;
+    }
+    #[cfg(target_os = "android")]
+    // SAFETY: as above.
+    unsafe {
+        *libc::__errno() = 0;
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
+    // SAFETY: as above.
+    unsafe {
+        *libc::__errno_location() = 0;
+    }
+}
+
+/// `name` for the system, refused unless it's one name in a folder: not
+/// empty, `.`, `..`, nor with a `/`.
 fn c_name(name: &OsStr) -> io::Result<CString> {
     let bytes = name.as_bytes();
     if matches!(bytes, b"" | b"." | b"..") || bytes.contains(&b'/') {
@@ -827,83 +768,6 @@ fn check(done: libc::c_int) -> io::Result<()> {
         0 => Ok(()),
         _ => Err(io::Error::last_os_error()),
     }
-}
-
-/// `path` opened with `O_PATH` and `flags`: a handle on it, read by no
-/// one. Not through `OpenOptions::custom_flags`, which masks out
-/// `O_ACCMODE`, and musl's (the Linux release's) includes `O_PATH`: the
-/// file would be opened for reading instead, and a socket not at all.
-#[cfg(target_os = "linux")]
-pub fn open_path(path: &Path, flags: libc::c_int) -> io::Result<File> {
-    let path = CString::new(path.as_os_str().as_bytes())?;
-    // SAFETY: a NUL-terminated path, and flags that need no mode.
-    let fd = unsafe { libc::open(path.as_ptr(), libc::O_PATH | libc::O_CLOEXEC | flags) };
-    if fd < 0 {
-        return Err(io::Error::last_os_error());
-    }
-    // SAFETY: a file descriptor just opened, owned by nothing else.
-    Ok(unsafe { File::from_raw_fd(fd) })
-}
-
-/// A unix socket at `path`, checked the one safe way for a path a sandbox
-/// or another agent may write: never through a link (`O_PATH |
-/// O_NOFOLLOW`), and only a socket whose owner `owned` takes, so a
-/// program that swapped it for a link or another user's socket can't
-/// redirect a connection. Connect to [`Socket::at`] while it's held: on
-/// Linux that's the opened handle (`/proc/self/fd/<n>`), so nothing
-/// swapped between the check and the connect is reached; elsewhere,
-/// where a socket has no `O_PATH`, the path it named. Every connect to
-/// such a path, blocking or async, is checked here.
-pub fn socket(path: &Path, owned: impl Fn(u32) -> bool) -> io::Result<Socket> {
-    use std::os::unix::fs::{FileTypeExt, MetadataExt};
-    let not_its = || {
-        io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "{} isn't a unix socket of an owner it may be",
-                path.display()
-            ),
-        )
-    };
-    #[cfg(target_os = "linux")]
-    {
-        let file = open_path(path, libc::O_NOFOLLOW)?;
-        let meta = file.metadata()?;
-        if !meta.file_type().is_socket() || !owned(meta.uid()) {
-            return Err(not_its());
-        }
-        let at = PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()));
-        Ok(Socket { _held: file, at })
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let meta = std::fs::symlink_metadata(path)?;
-        if !meta.file_type().is_socket() || !owned(meta.uid()) {
-            return Err(not_its());
-        }
-        Ok(Socket {
-            at: path.to_path_buf(),
-        })
-    }
-}
-
-/// A socket [`socket`] checked: what to connect to while it's held.
-pub struct Socket {
-    #[cfg(target_os = "linux")]
-    _held: File,
-    /// Where to connect.
-    pub at: PathBuf,
-}
-
-/// A connection to the unix socket at `path`, a socket this user owns,
-/// reached as [`socket`] checks it. A raw
-/// [`std::os::unix::net::UnixStream::connect`] of such a path would follow
-/// a planted link.
-pub fn connect(path: &Path) -> io::Result<std::os::unix::net::UnixStream> {
-    // SAFETY: geteuid has no preconditions.
-    let me = unsafe { libc::geteuid() };
-    let socket = socket(path, |uid| uid == me)?;
-    std::os::unix::net::UnixStream::connect(&socket.at)
 }
 
 /// A private file unlinked immediately after opening. It disappears on close.

@@ -49,6 +49,24 @@ impl Here<'_> {
         prefix: bool,
     ) -> anyhow::Result<Ran> {
         let started = Instant::now();
+        // The Safe, where the environment's files are, is closed to every
+        // sandbox: one reads copies of the inputs its stage names.
+        let inputs = match (&stage.sandbox, whose(stage.user.as_ref())) {
+            (Some(spec), Whose::Own)
+                if !self.direct && self.protected.is_none() && !stage.inputs().is_empty() =>
+            {
+                Some(Inputs::copied(self.dir, spec, stage)?)
+            }
+            _ => None,
+        };
+        let given = Here {
+            dir: inputs.as_ref().map_or(self.dir, |inputs| &inputs.folder),
+            ..self.clone()
+        };
+        let sandbox = match &inputs {
+            Some(inputs) => Some(inputs.spec.as_path()),
+            None => stage.sandbox.as_deref(),
+        };
         // As root, what it starts is root's, which this can't signal: its
         // timeout is `timeout`'s, under sudo, which kills its group.
         let argv = match (stage.root(), stage.timeout) {
@@ -64,9 +82,9 @@ impl Here<'_> {
             .concat(),
             _ => sh(&stage.run),
         };
-        let mut child = self
+        let mut child = given
             .confined_in(
-                stage.sandbox.as_deref(),
+                sandbox,
                 stage.user.as_ref(),
                 &argv,
                 write,
@@ -110,9 +128,14 @@ impl Here<'_> {
                         );
                         stop_group(child.id());
                         untrack(&child);
-                        let _ = child.wait();
+                        link_format::Reported::reported(child.wait(), "wait for a child program");
                         for thread in output {
-                            let _ = thread.join();
+                            if thread.join().is_err() {
+                                link_format::aside_failed(
+                                    "wait for a thread in run stage",
+                                    &"it panicked",
+                                );
+                            }
                         }
                         return Ok(Ran::TimedOut(timeout));
                     }
@@ -125,7 +148,9 @@ impl Here<'_> {
         }
         untrack(&child);
         for thread in output {
-            let _ = thread.join();
+            if thread.join().is_err() {
+                link_format::aside_failed("wait for a thread in run stage", &"it panicked");
+            }
         }
         let status = status?;
         if !status.success() {
@@ -188,6 +213,7 @@ impl Here<'_> {
         }
         let cwd = self.workdir()?;
         let here = Here {
+            key: self.key,
             upstream: None,
             protected: None,
             file: &values,
@@ -225,7 +251,7 @@ impl Here<'_> {
                 };
                 let ran = here.run_stage(&stage, Values::All, write.clone(), &cwd, prefix);
                 if let Some(spec) = &spec {
-                    let _ = std::fs::remove_file(spec);
+                    link_format::aside_unless_missing(spec, std::fs::remove_file(spec));
                 }
                 ran
             })?;
@@ -246,6 +272,53 @@ impl Here<'_> {
             }
         }
         Ok(0)
+    }
+}
+
+/// A sandboxed stage's named inputs, copied for its run to a folder its
+/// sandbox may read, and its specification with that folder among what it
+/// reads. Both go when it's dropped, or this is stopped.
+struct Inputs {
+    /// Says they're in use, for as long as it's held.
+    _held: std::fs::File,
+    folder: PathBuf,
+    spec: PathBuf,
+}
+
+impl Inputs {
+    /// `stage`'s, from the environment's files in `dir`, its sandbox
+    /// specification there `spec`.
+    fn copied(dir: &Path, spec: &Path, stage: &file::Stage) -> anyhow::Result<Self> {
+        let (held, folder, spec_file) = copies::new()?;
+        let inputs = Self {
+            _held: held,
+            folder,
+            spec: spec_file,
+        };
+        for input in stage.inputs() {
+            let to = inputs.folder.join(input);
+            link_files::create_private_dir(to.parent().within("the input's folder")?)?;
+            std::fs::copy(dir.join(input), &to)
+                .within(format!("copying the input {}", input.display()))?;
+        }
+        let text = std::fs::read_to_string(dir.join(spec))
+            .within(format!("reading {}", spec.display()))?;
+        let mut opened = link_spec::parse_spec::<link_sandbox_client::Spec>(&text)?
+            .on(link_sandbox_contract::spec::Os::here())?;
+        let read = opened
+            .files
+            .get_or_insert_with(Default::default)
+            .read
+            .get_or_insert_with(Vec::new);
+        read.push(inputs.folder.display().to_string());
+        write_new(&inputs.spec, &link_spec::print_spec(&opened)?)?;
+        Ok(inputs)
+    }
+}
+
+impl Drop for Inputs {
+    fn drop(&mut self) {
+        copies::remove(&self.folder);
     }
 }
 
@@ -272,7 +345,10 @@ fn run_step<T: crate::stage::Member + Sync>(
                         (Some(a), Some(b)) => Some(file::Timeout::from_std(a.get().min(b.get()))),
                         (a, b) => a.or(b),
                     };
-                    let _ = send.send(run(member, timeout, true));
+                    // `receive` reads until every member's sender is
+                    // dropped, so it outlives this send.
+                    send.send(run(member, timeout, true))
+                        .expect("the stage reads every member's result");
                 });
             }
             drop(send);
@@ -302,8 +378,8 @@ fn prefix_output(
             if n == 0 {
                 break;
             }
-            let _ = out.write_all(&buffer[..n]);
-            let _ = out.flush();
+            link_format::Reported::reported(out.write_all(&buffer[..n]), "write to a stream");
+            link_format::Reported::reported(out.flush(), "flush a stream");
         }
     })
 }

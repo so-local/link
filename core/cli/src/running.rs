@@ -176,17 +176,20 @@ fn module_reads_control(module: &str) -> bool {
 /// handed what core holds for it: its secrets and its artifact cache. One
 /// declaring it reads none is handed none of it, so the declaration that
 /// spares it core's folders check can't also bring it control.
-fn module_command(program: &Path, reads_control: bool) -> std::process::Command {
+fn module_command(program: &Path, reads_control: bool) -> anyhow::Result<std::process::Command> {
     if !reads_control {
         let mut child = link_secretive::process::command(program);
         child.env_remove(ARTIFACT_CACHE);
-        return child;
+        return Ok(child);
     }
     let mut child = link_secretive::process::ours(program);
     if std::env::var_os(ARTIFACT_CACHE).is_none() {
-        child.env(ARTIFACT_CACHE, link_files::layout::Hidden::Artifacts.path());
+        child.env(
+            ARTIFACT_CACHE,
+            link_files::layout::Hidden::Artifacts.try_path()?,
+        );
     }
-    child
+    Ok(child)
 }
 
 /// The variable a module finds core's artifact cache in.
@@ -276,29 +279,47 @@ pub(super) fn run_module(out: &mut Out, group: &str, args: &[OsString]) -> Resul
     {
         out.block(Report::warning(err.headline.clone()));
     }
-    let mut child = module_command(&program, reads_control);
+    let mut child = module_command(&program, reads_control)?;
     // A module's program never reads its own namespace.
     child.args(args);
-    if let Ok(exe) = std::env::current_exe() {
-        child.env(link_core::LNK_EXE, exe);
+    match link_secretive::process::program() {
+        Ok(exe) => {
+            child.env(link_core::LNK_EXE, exe);
+        }
+        Err(why) => link_format::aside_failed("tell the module where lnk is", &why),
+    }
+    // A build from source compares the commits instead, in `locate`.
+    if link_core::RELEASED && registry::REGISTRY.contains_key(module) {
+        child.env(link_core::matching::CORE, link_core::matching::handed());
     }
     // The module has the terminal now.
     let _terminal = out.hand_over();
     #[cfg(unix)]
     {
-        use std::os::unix::process::CommandExt;
         // It becomes this process, so it's handed the listing its
         // questions would otherwise start another lnk for.
-        if reads_control && let Ok(modules) = modules_json() {
-            let handed = link_core::modules::Handed {
-                to: std::process::id(),
-                modules,
-            };
-            if let Ok(handed) = serde_json::to_string(&handed) {
-                child.env(link_core::modules::LNK_MODULES, handed);
+        if reads_control {
+            // The module asks `lnk` itself for what it isn't handed.
+            match modules_json() {
+                Ok(modules) => {
+                    let handed = link_core::modules::Handed {
+                        to: std::process::id(),
+                        modules,
+                    };
+                    match serde_json::to_string(&handed) {
+                        Ok(handed) => {
+                            child.env(link_core::modules::LNK_MODULES, handed);
+                        }
+                        Err(why) => link_format::aside_failed("hand the module its listing", &why),
+                    }
+                }
+                Err(why) => link_format::aside_failed(
+                    "list the modules to hand the module",
+                    &format!("{why:#}"),
+                ),
             }
         }
-        let err = child.exec();
+        let err = link_secretive::process::become_program(&mut child);
         Err(err)
             .within(format!("running {}", program.display()))
             .map(|()| Done::shown())
@@ -395,6 +416,40 @@ mod tests {
         assert_eq!(report.exit, Exit::NotInstalled);
     }
 
+    /// A module handed the version of an `lnk` of another release refuses
+    /// before it does anything, naming the fix; handed its own, or one for
+    /// another process, it runs.
+    #[cfg(unix)]
+    #[test]
+    fn a_module_of_another_release_refuses_as_it_starts() {
+        let module = link_test_kit::programs().join("lnk-manual");
+        link_test_kit::programs::require(&module, link_test_kit::programs::BUILD);
+        let home = link_test_kit::TempDir::new("another-release");
+        let run = |process: &str, version: &str| {
+            let handed = link_core::matching::CORE;
+            link_test_kit::env::command("sh", &home)
+                .args([
+                    "-c",
+                    &format!("{handed}=\"{process} {version}\" exec \"$0\" --version"),
+                ])
+                .arg(&module)
+                .output()
+                .unwrap()
+        };
+        let other = run("$$", "999.0.0");
+        let said = String::from_utf8_lossy(&other.stderr).to_string();
+        assert_eq!(
+            other.status.code(),
+            Some(i32::from(Exit::NotInstalled.code())),
+            "{said}"
+        );
+        assert!(said.contains("999.0.0"), "{said}");
+        assert!(said.contains("lnk module add manual"), "{said}");
+        let own = link_version::version().to_string();
+        assert!(run("$$", &own).status.success());
+        assert!(run("1", "999.0.0").status.success());
+    }
+
     /// A Link module built from this checkout says the commit it was built
     /// from only from a release build: a debug build, as these tests run,
     /// says none, so a commit never rebuilds `target/debug` or refuses a
@@ -432,8 +487,8 @@ mod tests {
     #[test]
     fn args_the_module_refuses_reach_it() {
         let (mut out, _) = Out::capture(false, &["lnk", "archive"]);
-        let args: Vec<OsString> = ["export", "--all=qa-invalid"].map(OsString::from).into();
-        let words: Vec<String> = ["archive", "export", "--all=qa-invalid"]
+        let args: Vec<OsString> = ["export", "--all=test-invalid"].map(OsString::from).into();
+        let words: Vec<String> = ["archive", "export", "--all=test-invalid"]
             .map(String::from)
             .into();
         let archive = registry::REGISTRY
@@ -506,7 +561,7 @@ mod tests {
     #[test]
     fn a_module_reading_no_control_is_handed_none() {
         let handed = |reads_control| {
-            let child = module_command(Path::new("lnk-example"), reads_control);
+            let child = module_command(Path::new("lnk-example"), reads_control).unwrap();
             child
                 .get_envs()
                 .filter_map(|(name, value)| value.map(|_| name.to_os_string()))

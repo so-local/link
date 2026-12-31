@@ -36,6 +36,21 @@ pub(crate) fn client() -> link_fetch::Client {
         .clone()
 }
 
+/// The client a file goes by, to or from Telegram: as long as it takes,
+/// while it moves.
+pub(crate) fn moving() -> link_fetch::Client {
+    static CLIENT: std::sync::OnceLock<link_fetch::Client> = std::sync::OnceLock::new();
+    CLIENT
+        .get_or_init(|| {
+            link_fetch::Client::builder()
+                .streaming(link_connection_contract::FILE_STALL)
+                .outside()
+                .build()
+                .expect("a client by Link's rules is made")
+        })
+        .clone()
+}
+
 /// What Telegram answered `method` at `url` (which holds the bot's
 /// token, so it's named by its method alone), its refusals too: Telegram
 /// says why in the answer's JSON (`"ok": false`).
@@ -45,7 +60,17 @@ pub(crate) async fn said(
     name: &str,
     build: impl FnOnce(link_fetch::Request<'_>) -> link_fetch::Request<'_>,
 ) -> anyhow::Result<Value> {
-    let client = client();
+    said_by(client(), method, url, name, build).await
+}
+
+/// [`said`], sent by `client`.
+pub(crate) async fn said_by(
+    client: link_fetch::Client,
+    method: link_fetch::Method,
+    url: &link_secretive::Secret,
+    name: &str,
+    build: impl FnOnce(link_fetch::Request<'_>) -> link_fetch::Request<'_>,
+) -> anyhow::Result<Value> {
     let request = build(client.secret_url(method, url, &format!("Telegram's {name}")));
     let said = match request.answer::<Value>().await {
         Ok(said) => said,
@@ -54,6 +79,12 @@ pub(crate) async fn said(
             None => return Err(anyhow::Error::from(err).context("reaching Telegram")),
         },
     };
+    // Telegram always says whether it's `ok`: what doesn't is something
+    // between, which refuses nothing in its name.
+    anyhow::ensure!(
+        said["ok"].is_boolean(),
+        "something other than Telegram answered {name}"
+    );
     // Unauthorized: the bot's token is revoked or wrong, for good.
     if said["error_code"] == 401 {
         let why = said["description"].as_str().unwrap_or("no reason given");
@@ -76,10 +107,17 @@ pub fn about() -> link_connection_contract::About {
             secret_fields: vec!["bot_token".into()],
             hosts: vec!["api.telegram.org".into()],
             disconnect_hint: "Your bot stays yours: delete it with BotFather (/deletebot).".into(),
+            identity: Some(
+                link_connection_contract::Identity::parse(include_str!("identity.toml"))
+                    .expect("a checked identity.toml"),
+            ),
             ..Default::default()
         },
         rule: Some(rule()),
         send: Some(|bridge, chat, text| Box::pin(crate::bridge::send(bridge, chat, text))),
+        send_file: Some(|bridge, chat, path| {
+            Box::pin(crate::bridge::send_file(bridge, chat, path))
+        }),
         pushed: Some(pushed::pushed()),
         share: Some(|sharing| Box::pin(crate::bridge::share(sharing))),
         owner: Some(crate::bridge::owner),
@@ -133,6 +171,9 @@ pub fn looks_like_token(token: &str) -> bool {
 async fn call(token: &str, method: &str, query: &[(&str, String)]) -> anyhow::Result<Value> {
     let url = link_secretive::Secret::new(format!("{}/bot{token}/{method}", api()));
     let response = said(link_fetch::Method::GET, &url, method, |r| r.query(&query)).await?;
+    if let Some(elsewhere) = Elsewhere::of(&response) {
+        return Err(elsewhere.into());
+    }
     if response["ok"] != Value::Bool(true) {
         let reason = response["description"]
             .as_str()
@@ -154,6 +195,32 @@ pub enum Elsewhere {
     Polled,
     /// Its messages are pushed to a webhook.
     Hooked,
+}
+
+impl std::fmt::Display for Elsewhere {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Elsewhere::Polled => "another program reads this bot's messages",
+            Elsewhere::Hooked => HOOKED,
+        })
+    }
+}
+
+impl std::error::Error for Elsewhere {}
+
+impl Elsewhere {
+    /// What Telegram's answer to `getUpdates` says of another reader: its
+    /// 409, whose reason tells a webhook set from another poller.
+    fn of(response: &Value) -> Option<Elsewhere> {
+        if response["error_code"] != 409 {
+            return None;
+        }
+        let why = response["description"].as_str().unwrap_or_default();
+        Some(match webhook_set(why) {
+            true => Elsewhere::Hooked,
+            false => Elsewhere::Polled,
+        })
+    }
 }
 
 /// What a person is told when the bot's messages are pushed to a webhook,
@@ -187,11 +254,10 @@ pub async fn polled_elsewhere(token: &str) -> anyhow::Result<Option<Elsewhere>> 
             r.query(&[("timeout", "0"), ("limit", "1")])
         })
         .await?;
-        if response["error_code"] != 409 {
-            return Ok(None);
-        }
-        if webhook_set(response["description"].as_str().unwrap_or_default()) {
-            return Ok(Some(Elsewhere::Hooked));
+        match Elsewhere::of(&response) {
+            None => return Ok(None),
+            Some(Elsewhere::Hooked) => return Ok(Some(Elsewhere::Hooked)),
+            Some(Elsewhere::Polled) => {}
         }
     }
     Ok(Some(Elsewhere::Polled))
@@ -209,7 +275,8 @@ pub async fn bot_name(token: &str) -> anyhow::Result<String> {
 /// The owner: the first person to send the bot `code` in a private chat
 /// (a group's members can't claim it), with their user id and first
 /// name. Other messages are skipped. Waits up to `limit`. The message is
-/// marked read, so the harness doesn't answer it later.
+/// marked read, so the harness doesn't answer it later. Another program
+/// that polls the bot meanwhile ends the wait as an [`Elsewhere`].
 pub async fn owner(token: &str, code: &str, limit: Duration) -> anyhow::Result<(i64, String)> {
     let start = Instant::now();
     // Skip anything sent before now.
@@ -237,12 +304,15 @@ pub async fn owner(token: &str, code: &str, limit: Duration) -> anyhow::Result<(
             if let (Some(id), true) = (from["id"].as_i64(), private && has_code && human) {
                 let name = link_format::clean(from["first_name"].as_str().unwrap_or("you"));
                 // Acknowledge it.
-                let _ = call(
-                    token,
-                    "getUpdates",
-                    &[("offset", offset.to_string()), ("timeout", "0".into())],
-                )
-                .await;
+                link_format::Reported::reported(
+                    call(
+                        token,
+                        "getUpdates",
+                        &[("offset", offset.to_string()), ("timeout", "0".into())],
+                    )
+                    .await,
+                    "clear the Telegram updates already read",
+                );
                 return Ok((id, name));
             }
         }

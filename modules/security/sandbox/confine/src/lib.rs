@@ -21,23 +21,32 @@
 
 mod constants;
 pub mod dotfiles;
+mod git_settings;
 mod homebrew;
+mod keeping;
+mod layers;
+mod links;
 pub mod linux;
 pub mod macos;
+mod mounted;
 pub mod programs;
+mod reopened;
 mod rules;
 pub mod system;
 #[cfg(test)]
 mod tests;
+mod unwritten;
 
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
 use std::process::ExitStatus;
 
-pub use rules::{
-    Common, GrantRefused, Linux, Macos, Rules, lexical, ports, resolve, resolve_files,
-    resolve_grant,
-};
+pub use git_settings::Named;
+pub use keeping::keeps;
+pub use links::{GrantRefused, Unkept, Untrusted, Way, resolve_grant, way};
+pub use reopened::{closed, reopen};
+pub use rules::{Common, Linux, Macos, Rules, lexical, ports, resolve, resolve_files};
+pub use unwritten::{never_written, systems};
 
 /// The file grants the in-sandbox first program hands Landlock for its
 /// second, independent file wall ([`linux::landlock::restrict_files`]): the
@@ -80,12 +89,14 @@ pub trait Backend: Sync {
     ) -> anyhow::Result<Infallible>;
 
     /// The watch, for `lnk sandbox learn`: runs `argv` (wrapped, `env` its
-    /// whole environment) and returns its exit status and each program it
-    /// started, a line each: the path given, a tab, the file.
+    /// whole environment, started in `from`, else this folder) and returns
+    /// its exit status and each program it started, a line each: the path
+    /// given, a tab, the file.
     fn learn(
         &self,
         argv: &[String],
         env: &[(String, String)],
+        from: Option<&Path>,
     ) -> anyhow::Result<(ExitStatus, String)>;
 
     /// The watch, from outside (`sandbox refusals`): runs `argv` (wrapped)

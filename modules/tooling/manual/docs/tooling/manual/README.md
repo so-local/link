@@ -1,7 +1,9 @@
 # Manual
 
-`lnk man` browses the documentation tree, offline. `man` is short for
-`manual`, the command's full name.
+> Every Page, Offline
+
+**The manual browses the documentation tree offline with `lnk man`.** The name `man` is short for
+`manual`, the command's full name. [Troubleshooting](troubleshooting.md) covers its refusals.
 
 <!-- quickstart -->
 
@@ -63,3 +65,11 @@ its topic, or more than one, exits with the usage code and suggests
 `--commands` to list the topic's commands. With no topic, a name no topic
 holds, or one several hold, exits with the usage code and suggests `lnk
 man` to list the topics.
+
+<!-- docs-tree:start -->
+
+## Docs
+
+- [Manual Troubleshooting](troubleshooting.md): What to do when `lnk man` refuses a lookup, symptom by symptom
+
+<!-- docs-tree:end -->

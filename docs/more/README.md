@@ -2,7 +2,7 @@
 
 > More Ways to Build Local Link and Help
 
-**Local Link is open source.** Here's how to build it and help. Anything
+**Local Link is open source under the MIT and Apache licenses.** Here's how to build it and help. Anything
 you contribute is [licensed as Local Link is](https://www.local.link/license), under both MIT and
 Apache with no additional terms, unless you say otherwise. Each product name has one meaning, which [Product Names](architecture/names.md)
 explains, so a change says the one it means. Read the
@@ -81,13 +81,13 @@ guide for tasks and behavior.
 
 ## Docs
 
-- [Our Values](values.md): Our values say how we build
+- [Our Values](values.md): Our values are how we take pride in our work and in what we build
 - [Architecture](architecture/README.md): Local Link programs are assembled from a small core and independently installed parts
-- [Code of Conduct](code-of-conduct.md): Everyone who takes part in Local Link keeps to the Contributor Covenant below, and a breach can be reported to so@local.link
+- [Code of Conduct](code-of-conduct.md): Everyone who takes part in Local Link keeps to the Contributor Covenant below
 - [Developing](developing/README.md): Build a usable development installation, check a change and prepare a bundle
 - [Link Modules](modules/README.md): Local Link is modular, so you install only the parts you use
 - [Reference](reference/README.md): Find the inputs and interfaces that apply across Local Link's programs
-- [Report a Vulnerability](vulnerabilities.md): Report it privately, with Report a vulnerability on the repository's Security tab or by mail to so@local.link
-- [Contribute Here](contribute-here.md): Here's where we'd love your help
+- [Report a Vulnerability](vulnerabilities.md): Report a vulnerability privately, on the repository's Security tab or by mail to so@local.link
+- [Contribute Here](contribute-here.md): Here's where we'd love your help making Local Link better
 
 <!-- docs-tree:end -->

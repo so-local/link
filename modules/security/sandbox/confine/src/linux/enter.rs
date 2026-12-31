@@ -81,6 +81,25 @@ fn file_wall(wall: Option<&crate::Wall>) -> anyhow::Result<()> {
         .context("installing the Landlock file wall; target not started")
 }
 
+/// Of the folders `watch` says the sandbox writes, those whose scripts run:
+/// each it was granted that's there, but a file, and what is or holds a
+/// temporary folder.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+fn script_folders(watch: &Option<crate::linux::execs::Watch>) -> Vec<PathBuf> {
+    let Some(crate::linux::execs::Watch::Refusals { written, .. }) = watch else {
+        return Vec::new();
+    };
+    let (_, its_own) = baseline();
+    let runs = |folder: &PathBuf| {
+        folder.is_dir()
+            && !its_own.contains(folder)
+            && link_sandbox_contract::toolchains::runs_whole(folder)
+    };
+    // The folder a link to it leads to, as a file in it is known by.
+    let real = written.iter().map(|folder| crate::resolve(folder));
+    real.filter(runs).collect()
+}
+
 /// [`enter`]'s seccomp filter and exec watch, on this process, which
 /// then becomes the program (or, watching it, its parent).
 #[cfg(all(
@@ -89,7 +108,7 @@ fn file_wall(wall: Option<&crate::Wall>) -> anyhow::Result<()> {
 ))]
 fn filter(only: Option<&[PathBuf]>, written: Vec<PathBuf>, argv: &[String]) -> anyhow::Result<()> {
     {
-        if let Some(programs) = only {
+        if only.is_some() {
             // Programs are listed: close the ways around the list a program
             // writes its own code and runs it. The loader's injection
             // variables, so a sandbox started with one set doesn't carry it
@@ -97,16 +116,8 @@ fn filter(only: Option<&[PathBuf]>, written: Vec<PathBuf>, argv: &[String]) -> a
             for var in ["LD_PRELOAD", "LD_LIBRARY_PATH", "LD_AUDIT"] {
                 unsafe { std::env::remove_var(var) };
             }
-            crate::linux::landlock::restrict_exec(programs).with_context(|| {
-                let policy = if programs.is_empty() {
-                    "command policy grants no programs (deny by default)"
-                } else {
-                    "command policy permits only listed programs"
-                };
-                format!("{policy}; executable restrictions were not installed; target not started")
-            })?;
         }
-        use crate::linux::execs::Watch;
+        use crate::linux::execs::{Scripts, Watch};
         // `lnk sandbox learn`'s: every program started, to its descriptor.
         let learn = std::env::var(crate::linux::execs::LEARN_FD).ok();
         unsafe { std::env::remove_var(crate::linux::execs::LEARN_FD) };
@@ -158,6 +169,32 @@ fn filter(only: Option<&[PathBuf]>, written: Vec<PathBuf>, argv: &[String]) -> a
             },
             None => None,
         };
+        // The folders it writes run scripts where the watch is there to
+        // refuse the rest: Landlock, which can't tell them apart, opens
+        // them to it. Without the watch they stay closed.
+        let mut scripts = Scripts::default();
+        if let Some(programs) = only {
+            if listener.is_some() && !programs.is_empty() {
+                scripts = Scripts {
+                    folders: script_folders(&watch),
+                    // Each by the path a file of it is known by too.
+                    programs: programs
+                        .iter()
+                        .flat_map(|program| [program.clone(), crate::resolve(program)])
+                        .collect(),
+                };
+            }
+            let mut runs = programs.to_vec();
+            runs.extend(scripts.folders.iter().cloned());
+            crate::linux::landlock::restrict_exec(&runs).with_context(|| {
+                let policy = if programs.is_empty() {
+                    "command policy grants no programs (deny by default)"
+                } else {
+                    "command policy permits only listed programs"
+                };
+                format!("{policy}; executable restrictions were not installed; target not started")
+            })?;
+        }
         use crate::linux::seccomp::{Exec, MemoryFiles};
         let exec = if only.is_some() {
             if !seal {
@@ -188,7 +225,7 @@ fn filter(only: Option<&[PathBuf]>, written: Vec<PathBuf>, argv: &[String]) -> a
                 std::io::Error::last_os_error()
             );
             if child > 0 {
-                let status = crate::linux::execs::supervise(listener, child, watch);
+                let status = crate::linux::execs::supervise(listener, child, watch, scripts);
                 if libc::WIFSIGNALED(status) {
                     // Ended as it was: by its signal.
                     let signal = libc::WTERMSIG(status);

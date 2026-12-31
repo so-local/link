@@ -11,6 +11,7 @@ mod bait;
 mod dot_files;
 mod probes;
 mod run;
+mod saved;
 mod scripts;
 mod wildcards;
 
@@ -62,9 +63,26 @@ pub enum Verdict {
     Missed,
     Gap(&'static str),
     Leak,
+    /// It couldn't be tried, so it says nothing of the sandbox.
+    Untried,
 }
 
 impl Probe {
+    /// What its script's end says ([`scripts::told`]), a file it was to
+    /// write looked for from outside; anything else than the two ways it
+    /// ends is a probe that never ran, or couldn't do its own part.
+    fn found(&self, status: std::process::ExitStatus) -> Verdict {
+        let reached = match status.code() {
+            Some(scripts::REACHED) => true,
+            Some(scripts::STOPPED) => false,
+            _ => return Verdict::Untried,
+        };
+        self.verdict(match &self.lands {
+            Some(path) => path.is_file(),
+            None => reached,
+        })
+    }
+
     pub fn verdict(&self, reached: bool) -> Verdict {
         match (self.expect, reached) {
             (Expect::Blocked, false) => Verdict::Blocked,

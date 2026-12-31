@@ -125,7 +125,10 @@ pub fn write(
     )?;
     let named: std::collections::BTreeSet<&String> = manifest.segments.iter().collect();
     for hash in held.iter().filter(|h| !named.contains(h)) {
-        let _ = store.delete(&segment(engine, hash), &Expect::Any);
+        link_format::Reported::reported(
+            store.delete(&segment(engine, hash), &Expect::Any),
+            "delete a written segment",
+        );
     }
     Ok(version)
 }
@@ -280,9 +283,14 @@ impl<'a> Writer<'a> {
         )?;
         let named: std::collections::BTreeSet<&String> = manifest.segments.iter().collect();
         for hash in self.held.iter().filter(|h| !named.contains(h)) {
-            let _ = self
-                .store
-                .delete(&segment(&self.engine, hash), &Expect::Any);
+            // The copy is written: one left takes room, and is read by none.
+            let left = segment(&self.engine, hash);
+            if let Err(err) = self.store.delete(&left, &Expect::Any) {
+                link_format::aside_failed(
+                    &format!("remove {left}, a part of an earlier index"),
+                    &format!("{err:#}"),
+                );
+            }
         }
         Ok(version)
     }

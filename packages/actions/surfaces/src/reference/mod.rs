@@ -25,7 +25,8 @@ pub fn generate(catalog: &Catalog, root: &Path, least: usize) -> anyhow::Result<
     let mut files = Files::new();
     let mut hub = Vec::new();
     for module in catalog.modules().filter(|m| m.directory.starts_with(root)) {
-        let pages = module_pages(catalog, module, root)?;
+        let site = Some(SETTINGS.reference.site.as_str());
+        let pages = module_pages(catalog, module, root, &Acronyms::default(), site)?;
         let folder = folder(module, root)?;
         let page = folder.join(commands::page(module, &folder));
         if pages.get(&page).is_some() {
@@ -41,12 +42,53 @@ pub fn generate(catalog: &Catalog, root: &Path, least: usize) -> anyhow::Result<
     Ok(files)
 }
 
+/// The words a workspace's headings write in capitals beyond
+/// `surfaces.toml`'s own acronyms, each as a name's word in lowercase:
+/// a workspace whose module names hold an acronym the shared list lacks
+/// supplies it from a list of its own.
+#[derive(Debug, Default, Clone)]
+pub struct Acronyms(std::collections::BTreeSet<String>);
+
+impl Acronyms {
+    /// `words`, each a name's word in lowercase, refused otherwise.
+    pub fn new(words: impl IntoIterator<Item = String>) -> anyhow::Result<Self> {
+        let words: std::collections::BTreeSet<String> = words.into_iter().collect();
+        for word in &words {
+            anyhow::ensure!(
+                !word.is_empty() && word.chars().all(|c| c.is_ascii_lowercase()),
+                "acronym {word:?} is no name's word in lowercase"
+            );
+        }
+        Ok(Self(words))
+    }
+
+    /// Whether `word` is an acronym, the shared list's or this one's.
+    fn holds(&self, word: &str) -> bool {
+        SETTINGS.reference.acronyms.contains(word) || self.0.contains(word)
+    }
+}
+
 /// One module's command reference, spec pages and functions page, by
-/// their paths from `root`.
-pub fn module_pages(catalog: &Catalog, module: &Module, root: &Path) -> anyhow::Result<Files> {
-    let mut files = commands::generate(catalog, module, root)?;
-    files.extend(Path::new(""), specs::generate(catalog, module, root)?)?;
-    files.extend(Path::new(""), functions::generate(catalog, module, root)?)?;
+/// their paths from `root`, their headings writing `acronyms` in capitals
+/// beside the shared ones. `site` is the website holding the guides its
+/// commands name: none while the module's pages aren't published, so no
+/// link leads nowhere.
+pub fn module_pages(
+    catalog: &Catalog,
+    module: &Module,
+    root: &Path,
+    acronyms: &Acronyms,
+    site: Option<&str>,
+) -> anyhow::Result<Files> {
+    let mut files = commands::generate(catalog, module, root, acronyms, site)?;
+    files.extend(
+        Path::new(""),
+        specs::generate(catalog, module, root, acronyms)?,
+    )?;
+    files.extend(
+        Path::new(""),
+        functions::generate(catalog, module, root, acronyms)?,
+    )?;
     // Its folders are the generator's own, so a page nothing writes any
     // more, its kind renamed or its commands gone, is found and removed.
     let folder = folder(module, root)?;
@@ -204,7 +246,7 @@ fn variable(word: &str) -> bool {
 }
 
 /// Items as a sentence's list, with an Oxford comma: `a, b, and c`.
-fn sentence(items: &[String]) -> String {
+pub fn sentence(items: &[String]) -> String {
     match items {
         [] => String::new(),
         [one] => one.clone(),
@@ -217,13 +259,19 @@ fn sentence(items: &[String]) -> String {
 /// a word `surfaces.toml` spells out is written in full, `spec` as
 /// `Specification`, and an acronym it lists in capitals, `mcp` as `MCP`.
 fn title(name: &str) -> String {
+    titled(name, &Acronyms::default())
+}
+
+/// `name` in Title Case as [`title`] writes it, `acronyms` in capitals
+/// too.
+fn titled(name: &str, acronyms: &Acronyms) -> String {
     let reference = &crate::config::SETTINGS.reference;
     name.split('-')
         .map(|word| {
             if let Some(full) = reference.spelled_out.get(word) {
                 return full.clone();
             }
-            if reference.acronyms.contains(word) {
+            if acronyms.holds(word) {
                 return word.to_ascii_uppercase();
             }
             let mut chars = word.chars();
@@ -264,6 +312,7 @@ fn kind(schema: &link_actions::schema::Schema) -> String {
         },
         Node::String(text) => match (text.format, &text.kind) {
             (_, Some(kind)) => format!("{kind} ID"),
+            _ if text.any_kind => "ID of any kind".into(),
             (Some(format), None) => format!("string, {}", format.as_str()),
             (None, None) if text.path.is_some() => "path".into(),
             (None, None) => "string".into(),
@@ -407,5 +456,17 @@ mod tests {
         assert_eq!(super::title("spec"), "Specification");
         assert_eq!(super::title("mcp"), "MCP");
         assert_eq!(super::title("vm-image"), "VM Image");
+    }
+
+    /// A workspace's own acronyms are written in capitals beside the
+    /// shared ones, and a word that isn't a name's lowercase word is
+    /// refused.
+    #[test]
+    fn a_workspaces_own_acronyms_are_capitals_too() {
+        let own = super::Acronyms::new(["ab".to_string()]).unwrap();
+        assert_eq!(super::titled("ab-mcp-box", &own), "AB MCP Box");
+        assert_eq!(super::title("ab"), "Ab");
+        assert!(super::Acronyms::new(["AB".to_string()]).is_err());
+        assert!(super::Acronyms::new([String::new()]).is_err());
     }
 }

@@ -5,6 +5,17 @@
 use super::*;
 mod journaled;
 
+/// How long an identity with no VM is left alone: a launch makes its
+/// identity first, and its VM a few calls later.
+const NEW: std::time::Duration = std::time::Duration::from_secs(60 * 60);
+
+/// Whether an identity made at `made` (seconds since 1970, as its
+/// description says) may still be waiting for its VM at `now`.
+fn is_new(made: &str, now: std::time::SystemTime) -> bool {
+    made.parse()
+        .is_ok_and(|made| now < std::time::UNIX_EPOCH + std::time::Duration::from_secs(made) + NEW)
+}
+
 impl Gcp {
     /// One job identity, whose only grant matches this VM's resource name.
     pub(super) fn job_identity(&self, spec: &Spec) -> anyhow::Result<String> {
@@ -72,7 +83,13 @@ impl Gcp {
             "create",
             &identity,
             &format!("--display-name={identity}"),
-            &format!("--description=Link job box {}/{name}", self.zone),
+            &format!(
+                "--description=Link job box {}/{name} made {}",
+                self.zone,
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)?
+                    .as_secs()
+            ),
         ])?;
         let resource = format!("projects/{project}/zones/{}/instances/{name}", self.zone);
         self.cli.grant(&[
@@ -102,13 +119,15 @@ impl Gcp {
             &[&content],
         );
         // A GCP job must reach the cloud deletion deadline even if self-removal fails:
-        // never install the guest poweroff timer, which would clear that deadline.
+        // never install the guest poweroff timer, which would only stop it, and
+        // Google deletes no stopped VM at its deadline.
         let init = without_poweroff_timer(init);
         Ok(link_cloud_contract::first_boot::with(&init, &end, ""))
     }
 }
 
-/// Stopping a GCP VM clears its cloud deadline: the cloud alone ends it.
+/// Google never deletes a stopped VM at its deadline, so a box isn't
+/// powered off at it: the cloud alone ends it.
 pub(super) fn without_poweroff_timer(init: &str) -> String {
     link_cloud_contract::first_boot::without_deadline(init)
 }
@@ -146,6 +165,10 @@ impl Gcp {
             else {
                 continue;
             };
+            let (name, made) = name.split_once(" made ").unwrap_or((name, ""));
+            if is_new(made, std::time::SystemTime::now()) {
+                continue;
+            }
             if name != format!("lnk-{id}") || label_value(zone).is_err() {
                 continue;
             }

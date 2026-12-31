@@ -2,49 +2,12 @@
 //! never read whole into memory; and past the most kept off the machine,
 //! not written back at all, its search by words, saying why.
 
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
 use link_memory_tool::Index;
 use link_memory_tool::opinions::Opinions;
 use link_store_contract::files::{self, Expect, Object, Store as _, Version};
-
-/// The process's allocator, counting what each thread holds and the most
-/// it has held: a test reads its own thread's, whatever runs beside it.
-pub(crate) struct Counted;
-
-thread_local! {
-    static HELD: Cell<usize> = const { Cell::new(0) };
-    static MOST: Cell<usize> = const { Cell::new(0) };
-}
-
-// SAFETY: the system's allocator, with a count beside each call.
-unsafe impl GlobalAlloc for Counted {
-    unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = HELD.try_with(|held| {
-            held.set(held.get() + layout.size());
-            let _ = MOST.try_with(|most| most.set(most.get().max(held.get())));
-        });
-        // SAFETY: as the caller asks of `alloc`.
-        unsafe { System.alloc(layout) }
-    }
-
-    unsafe fn dealloc(&self, at: *mut u8, layout: Layout) {
-        let _ = HELD.try_with(|held| held.set(held.get().saturating_sub(layout.size())));
-        // SAFETY: as the caller asks of `dealloc`.
-        unsafe { System.dealloc(at, layout) }
-    }
-}
-
-/// The most this thread held past what it held when `run` began.
-fn most_held(run: impl FnOnce()) -> usize {
-    let before = HELD.with(Cell::get);
-    MOST.with(|most| most.set(before));
-    run();
-    MOST.with(Cell::get) - before
-}
 
 /// An object as [`Sizes`] keeps it: its size, and its bytes for the
 /// manifest alone.
@@ -125,7 +88,7 @@ fn large_index(name: &str, megabytes: i64) -> (link_test_kit::TempDir, Index) {
     let db = rusqlite::Connection::open(&file).unwrap();
     db.execute(
         "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1)
-         INSERT INTO derived (document, body) SELECT i, randomblob(1048576) FROM n",
+         INSERT INTO derived (document, start, body) SELECT i, 0, randomblob(1048576) FROM n",
         [megabytes],
     )
     .unwrap();
@@ -143,7 +106,7 @@ fn an_index_larger_than_memory_allows_is_written_back_streamed() {
     }
     let bucket = Sizes::default();
     let mut written = None;
-    let most = most_held(|| {
+    let most = link_test_kit::allocated::most_held(|| {
         written = Some(
             index
                 .write_back(&bucket, None, &root.join("scratch"))
@@ -210,7 +173,7 @@ fn an_index_comes_back_with_its_words_and_vectors() {
     drop(index);
     let there = root.join("there/index.sqlite");
     assert!(
-        link_memory_tool::cache::fetch(&bucket, &there)
+        link_memory_tool::cache::fetch(&bucket, &there, 2 << 30)
             .unwrap()
             .is_some()
     );

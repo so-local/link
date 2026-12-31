@@ -1,0 +1,81 @@
+# Which sandbox guards Claude Code, and what its settings.json and each
+# session's own settings, which win over that file, say for each, read in
+# its pinned release (claude-agent-acp 0.119.2, on Claude Code 2.1.355 in
+# @anthropic-ai/claude-agent-sdk 0.3.355). One sandbox
+# guards it at a time: a Mac's Seatbelt sandbox can't start inside
+# another, so Claude Code's own can't run inside Link's.
+
+# Link's sandbox, the default and every harness's: Claude Code's own is
+# off and Link's bounds what it reaches.
+[link]
+# Its mode that never asks: Link's sandbox is the boundary, and nobody is
+# there to answer a prompt.
+default_mode = "bypassPermissions"
+# claude-agent-acp refuses that mode as root unless IS_SANDBOX is set,
+# which is true here: it runs in Link's sandbox.
+is_sandbox = true
+
+[link.sandbox]
+enabled = false
+
+# Its own sandbox, when you start the agent with --no-sandbox: Link's is
+# off, and Claude Code's runs every command its model asks for in
+# Seatbelt on a Mac and bubblewrap on Linux.
+[own]
+# Not bypassPermissions, which claude-agent-acp refuses as root without
+# IS_SANDBOX, and IS_SANDBOX would claim a sandbox around all of it where
+# Claude Code's covers only its commands. acceptEdits works as root and
+# as anyone else: commands run in its sandbox without asking, edits go
+# ahead, and what else it asks Link answers as it does for every harness.
+default_mode = "acceptEdits"
+is_sandbox = false
+# Taken out of its settings.json as it's configured and at each start: a
+# proxy of someone's own in place of the one that refuses a host nobody
+# listed. It has no value that says none, so a session can't be given one.
+taken = ["network.httpProxyPort", "network.socksProxyPort"]
+
+# Claude Code takes each of these from the first place that says it: an
+# organization's settings, then the session's own, then its settings.json.
+# So each switch that loosens it is said here, off, and a new one its pinned
+# release brings is decided in sandbox_keys.toml.
+[own.sandbox]
+enabled = true
+# On Linux, a command makes no user namespace of its own, which would let it
+# past the sandbox's write and read refusals.
+allowNestedUserNamespaces = false
+# On a Mac, files and the network are both held, never the network alone.
+limits = "all"
+# On a Mac, no new repository, whose git hooks a command could write.
+allowNewRepositories = false
+# Without its sandbox (no bubblewrap or socat on Linux), it refuses to
+# start a conversation rather than run commands with no sandbox at all.
+failIfUnavailable = true
+# A command in its sandbox runs without asking.
+autoAllowBashIfSandboxed = true
+# A command never leaves its sandbox, whatever the model asks.
+allowUnsandboxedCommands = false
+# On a Mac, asking another program to run something, outside the sandbox.
+allowAppleEvents = false
+# On Linux, the machine's own /proc instead of one of the sandbox's.
+enableWeakerNestedSandbox = false
+# On a Mac, the service that checks certificates, which reaches outside.
+enableWeakerNetworkIsolation = false
+
+[own.sandbox.filesystem]
+# Reading and writing with no bounds, the network's still kept.
+disabled = false
+
+[own.sandbox.credentials]
+# A masked secret sent where nothing proved who receives it.
+allowPlaintextInject = false
+# A command reads no store of the machine's credentials, such as SSH's.
+preset = "standard"
+
+[own.sandbox.network]
+# A command reaching a host nobody listed is refused, not asked about:
+# nobody is there to answer.
+strictAllowlist = true
+# Every socket on this machine, another program's among them.
+allowAllUnixSockets = false
+# On a Mac, this machine's own ports.
+allowLocalBinding = false

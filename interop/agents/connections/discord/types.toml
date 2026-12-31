@@ -1,0 +1,69 @@
+schema = 1
+
+# What Discord's connection owns where a cloud hosts the agent: the bot it
+# talks through and the channels it talks in, each with a minted ID beside
+# Discord's own, and what its connect, disconnect and list answer.
+
+[bot]
+type = "object"
+description = "A bot an agent talks through: the owner's own Discord application's bot, connected by its token, named by a minted ID beside Discord's own"
+x-link-resource = { id = "resource" }
+required = ["resource", "bot", "name"]
+additionalProperties = false
+properties.resource = { type = "string", format = "link-id", x-link-kind = "discord-bot", description = "Its ID, discord-bot:<id>" }
+properties.bot = { type = "string", description = "Its user's ID on Discord" }
+properties.name = { type = "string", description = "Its user's name" }
+
+[channel]
+type = "object"
+description = "A channel an agent talks in: a text channel or a direct message, named by a minted ID beside Discord's own"
+x-link-resource = { id = "resource" }
+required = ["resource"]
+additionalProperties = false
+properties.resource = { type = "string", format = "link-id", x-link-kind = "discord-channel", description = "Its ID, discord-channel:<id>" }
+properties.channel = { type = "string", description = "Its ID on Discord, once its first message has come" }
+
+[connected]
+type = "object"
+description = "What connecting a bot made: the bot, the channel the agent is assigned to, and the code that pairs the owner's direct message with the bot, so it answers them alone"
+required = ["bot", "channel", "code", "until"]
+additionalProperties = false
+properties.bot = "bot"
+properties.channel = "channel"
+properties.code = { type = "string", description = "The single-use code the owner sends the bot in a direct message, alone, to pair it" }
+properties.until = { type = "string", format = "date-time", description = "When the code stops working" }
+
+[disconnected]
+type = "object"
+description = "What disconnecting ended: the bot or channel, and the agent's assignments on it"
+required = ["resource"]
+additionalProperties = false
+properties.resource = { type = "string", format = "link-id", description = "The bot or channel disconnected, discord-bot:<id> or discord-channel:<id>" }
+
+[placed]
+type = "object"
+description = "A bot you connected, the agent it reaches, and the channels the agent talks in there"
+required = ["bot", "agent", "channels"]
+additionalProperties = false
+properties.bot = "bot"
+properties.agent = { type = "string", format = "link-id", x-link-kind = "agent", description = "The agent it reaches, agent:<id>" }
+properties.channels = { type = "array", items = "channel", description = "Each channel the agent talks in there" }
+
+[bots]
+type = "object"
+description = "Each bot you connected on Discord, with its agent and channels"
+required = ["bots"]
+additionalProperties = false
+properties.bots = { type = "array", items = "placed", description = "Each bot, in the order it was connected" }
+
+[message]
+type = "object"
+description = "A message in a channel, which an agent assigned there receives or posts: never kept"
+additionalProperties = false
+properties.text = { type = "string", description = "What it says" }
+
+[mention]
+type = "object"
+description = "A message in a channel that mentions the agent or answers it, which an agent assigned to mentions alone receives: never kept"
+additionalProperties = false
+properties.text = { type = "string", description = "What it says" }

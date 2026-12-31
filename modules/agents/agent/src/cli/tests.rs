@@ -64,33 +64,25 @@ fn live_chat_and_one_message_have_distinct_commands() {
     let live = Chat::of(&parsed(&["chat", "start"])).unwrap();
     assert!(live.live);
     assert_eq!(live.args(), ["chat", "start"]);
-    assert_ne!(live.thread().unwrap(), live.thread().unwrap());
+    assert_eq!(live.chat, None, "a new chat, created where it runs");
     // Bare, `chat` is `chat start`.
     assert!(Chat::of(&parsed(&["chat"])).unwrap().live);
     let one = Chat::of(&parsed(&["chat", "send", "--message", "hi"])).unwrap();
     assert!(!one.live);
     assert_eq!(one.message().as_deref(), Some("hi"));
     assert_eq!(one.args(), ["chat", "send"]);
-    assert_eq!(one.thread().unwrap(), "link:main");
+    assert_eq!(one.chat, None, "no chat named: a new one");
     let selected = Chat::of(&parsed(&["chat", "start", "--chat", "work"])).unwrap();
-    assert_eq!(selected.thread().unwrap(), "link:work");
-    // The chat as `chat list` and `chat start` print it names it too.
-    let printed = Chat::of(&parsed(&[
-        "chat",
-        "send",
-        "--chat",
-        "link:work",
-        "--message",
-        "hi",
-    ]))
-    .unwrap();
-    assert_eq!(printed.thread().unwrap(), "link:work");
-    // Only a live chat continuing a named one needs it to exist: a
-    // message in a new name starts that conversation.
-    assert!(selected.existing);
-    assert!(!live.existing);
-    let named = Chat::of(&parsed(&["chat", "send", "--chat", "work", "-m", "hi"])).unwrap();
-    assert!(!named.existing);
+    assert_eq!(selected.chat.as_deref(), Some("work"));
+    assert_eq!(selected.args(), ["chat", "start", "--chat", "work"]);
+    let titled = Chat::of(&parsed(&["chat", "--title", "Trip planning"])).unwrap();
+    assert_eq!(titled.title.as_deref(), Some("Trip planning"));
+    assert_eq!(titled.args(), ["chat", "start", "--title", "Trip planning"]);
+    assert!(refused(&["chat", "--chat", "work", "--title", "Trip"]));
+    // A hosted team's chat is named by its ID, or is a new one.
+    assert!(selected.named_or_new().is_err());
+    let new = one.named_or_new().unwrap();
+    assert!(link_connection_contract::is_chat(&new), "{new}");
     // A live chat may open with its first message, which goes to the
     // agent where it runs as an argument: the terminal stays its stdin.
     let seeded = Chat::of(&parsed(&["chat", "-m", "What can you do?"])).unwrap();
@@ -124,12 +116,14 @@ fn a_harness_chat_command_is_sent_as_its_message() {
     assert_eq!(steered.message().as_deref(), Some("/chat:steer now"));
     assert!(refused(&["chat", "send", "--aside", "--queue", "-m", "x"]));
     assert!(refused(&["chat", "send", "--steer"]));
-    let status = Chat::of(&parsed(&["chat", "show", "link:main", "--status"])).unwrap();
+    let status = Chat::of(&parsed(&["chat", "show", "chat:mainmainmain", "--status"])).unwrap();
     assert_eq!(status.message().as_deref(), Some("/chat:status"));
-    assert!(status.existing, "a status is of a chat the agent has");
-    assert!(Chat::of(&parsed(&["chat", "show", "link:main"])).is_none());
+    assert!(Chat::of(&parsed(&["chat", "show", "chat:mainmainmain"])).is_none());
     assert!(Chat::of(&parsed(&["chat", "export", "--format", "compact"])).is_none());
-    let clear = Chat::of(&parsed(&["chat", "set", "goal", "--clear"])).unwrap();
+    let clear = Chat::of(&parsed(&[
+        "chat", "set", "goal", "--clear", "--chat", "work",
+    ]))
+    .unwrap();
     assert_eq!(clear.message().as_deref(), Some("/chat:goal --clear"));
     let model = Chat::of(&parsed(&["model", "set", "fast", "--chat", "work"])).unwrap();
     assert_eq!(model.message().as_deref(), Some("/model:set fast"));
@@ -139,29 +133,40 @@ fn a_harness_chat_command_is_sent_as_its_message() {
 /// `chat set` names the value it sets, and sends its harness's command.
 #[test]
 fn chat_set_sends_the_harness_command_for_its_value() {
-    let named = Chat::of(&parsed(&["chat", "set", "name", "Plans"])).unwrap();
+    let named = Chat::of(&parsed(&["chat", "set", "name", "Plans", "--chat", "work"])).unwrap();
     assert_eq!(named.message().as_deref(), Some("/chat:rename Plans"));
     let verbose = Chat::of(&parsed(&["chat", "set", "verbose", "on", "--chat", "work"])).unwrap();
     assert_eq!(verbose.message().as_deref(), Some("/chat:verbose on"));
-    assert_eq!(verbose.thread().unwrap(), "link:work");
+    assert_eq!(verbose.chat.as_deref(), Some("work"));
 }
 
 /// `chat set goal` gives the chat a goal and `--clear` takes it away;
 /// `chat get goal` says it.
 #[test]
 fn a_goal_is_set_cleared_and_got() {
-    let set = Chat::of(&parsed(&["chat", "set", "goal", "the tests pass"])).unwrap();
+    let set = Chat::of(&parsed(&[
+        "chat",
+        "set",
+        "goal",
+        "the tests pass",
+        "--chat",
+        "work",
+    ]))
+    .unwrap();
     assert_eq!(set.message().as_deref(), Some("/chat:goal the tests pass"));
     let got = Chat::of(&parsed(&["chat", "get", "goal", "--chat", "work"])).unwrap();
     assert_eq!(got.message().as_deref(), Some("/chat:goal"));
-    assert_eq!(got.thread().unwrap(), "link:work");
-    assert!(refused(&["chat", "set", "goal", "x", "--clear"]));
+    assert_eq!(got.chat.as_deref(), Some("work"));
+    assert!(refused(&[
+        "chat", "set", "goal", "x", "--clear", "--chat", "work"
+    ]));
+    assert!(refused(&["chat", "get", "goal"]), "a chat is named");
 }
 
 /// `chat get` refuses a value it doesn't name, and one left out.
 #[test]
 fn chat_get_refuses_a_value_it_doesnt_name() {
-    assert!(refused(&["chat", "get", "name"]));
+    assert!(refused(&["chat", "get", "name", "--chat", "work"]));
     assert!(refused(&["chat", "get"]));
 }
 
@@ -169,17 +174,19 @@ fn chat_get_refuses_a_value_it_doesnt_name() {
 /// clearing what only a goal clears.
 #[test]
 fn chat_set_refuses_a_value_it_doesnt_name() {
-    assert!(refused(&["chat", "set", "colour", "on"]));
+    assert!(refused(&["chat", "set", "colour", "on", "--chat", "work"]));
     assert!(refused(&["chat", "set"]));
-    let Command::ChatSet(named) = parsed(&["chat", "set", "name"]) else {
+    let Command::ChatSet(named) = parsed(&["chat", "set", "name", "--chat", "work"]) else {
         panic!("chat set")
     };
     assert!(named.check().is_err());
-    let Command::ChatSet(cleared) = parsed(&["chat", "set", "name", "--clear"]) else {
+    let Command::ChatSet(cleared) = parsed(&["chat", "set", "name", "--clear", "--chat", "work"])
+    else {
         panic!("chat set")
     };
     assert!(cleared.check().is_err());
-    let Command::ChatSet(goal) = parsed(&["chat", "set", "goal", "--clear"]) else {
+    let Command::ChatSet(goal) = parsed(&["chat", "set", "goal", "--clear", "--chat", "work"])
+    else {
         panic!("chat set")
     };
     assert!(goal.check().is_ok());
@@ -192,8 +199,8 @@ fn chat_commands_another_says_are_typed_in_a_chat_only() {
     // `chat stop` stays a command: it stops an answer from another terminal.
     let stop = Chat::of(&parsed(&["chat", "stop", "--chat", "work"])).unwrap();
     assert_eq!(stop.message().as_deref(), Some("/chat:stop"));
-    assert_eq!(stop.thread().unwrap(), "link:work");
-    for verb in ["create", "resume", "goal"] {
+    assert_eq!(stop.chat.as_deref(), Some("work"));
+    for verb in ["reset", "resume", "goal"] {
         assert!(refused(&["chat", verb]), "chat {verb}");
     }
 }
@@ -251,12 +258,24 @@ fn send_says_to_whom_and_where() {
         panic!("chat send --to")
     };
     assert_eq!(send_to(&owner).unwrap(), "owner");
-    assert_eq!(send_thread(&owner).unwrap(), "link:main");
-    let line = ["chat", "send", "-m", "hi", "--to", "owner", "--chat", "q"];
+    // Sent to a connection, the owner's reply comes in a new chat.
+    let new = send_thread(&owner).unwrap();
+    assert!(link_connection_contract::is_chat(&new), "{new}");
+    assert_ne!(new, send_thread(&owner).unwrap());
+    let line = [
+        "chat",
+        "send",
+        "-m",
+        "hi",
+        "--to",
+        "owner",
+        "--chat",
+        "chat:qqqqqqqqqqqq",
+    ];
     let Command::ChatSend(named) = parsed(&line) else {
         panic!("chat send --to owner --chat")
     };
-    assert_eq!(send_thread(&named).unwrap(), "link:q");
+    assert_eq!(send_thread(&named).unwrap(), "chat:qqqqqqqqqqqq");
     let line = ["chat", "send", "-m", "hi", "--to", "owner", "--chat", "x:1"];
     let Command::ChatSend(unnamed) = parsed(&line) else {
         panic!("chat send --to owner --chat")

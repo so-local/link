@@ -20,6 +20,8 @@ pub mod background;
 mod calls;
 mod checks;
 pub mod cli;
+mod refused;
+mod said;
 
 use std::collections::VecDeque;
 use std::io::{BufRead, Read, Write};
@@ -33,6 +35,7 @@ pub use background::Background;
 pub use calls::Calls;
 use calls::{Entered, Refused, kill_group};
 use link_files::nofollow::Dir;
+use link_harness_contract::harness::SealedSecret;
 use serde_json::{Value, json};
 
 /// The protocol versions it speaks, newest first.
@@ -67,6 +70,10 @@ pub struct Run {
     /// which `--`, the program and its arguments are added. Empty: none,
     /// for tests.
     pub sandbox: Vec<String>,
+    /// The sealed secrets its commands reach, which it says how to call.
+    pub sealed: Vec<SealedSecret>,
+    /// Whether another tool of the agent's says where its files are.
+    pub no_path: bool,
     /// Variables each command gets, since the sandbox clears its
     /// environment: a desktop's `DISPLAY`. Handed to the sandbox with its
     /// context on a descriptor, whose variable refusals they pass.
@@ -102,8 +109,11 @@ pub fn serve(run: &Run, input: impl BufRead, output: impl Write + Send) -> anyho
             scope.spawn(move || {
                 if let Some(reply) = answer_in(run, calls, &line) {
                     let mut output = output.lock().unwrap_or_else(|e| e.into_inner());
-                    let _ = writeln!(output, "{reply}");
-                    let _ = output.flush();
+                    link_format::Reported::reported(
+                        writeln!(output, "{reply}"),
+                        "write the answer to the run tool's caller",
+                    );
+                    link_format::Reported::reported(output.flush(), "flush a stream");
                 }
             });
         }
@@ -145,7 +155,6 @@ pub fn answer_in(run: &Run, calls: &Calls, line: &str) -> Option<Value> {
                     "protocolVersion": version,
                     "capabilities": {"tools": {}},
                     "serverInfo": {"name": "link-run", "version": env!("CARGO_PKG_VERSION")},
-                    "instructions": instructions(run),
                 }),
             )
         }
@@ -218,23 +227,6 @@ pub fn answer_in(run: &Run, calls: &Calls, line: &str) -> Option<Value> {
     })
 }
 
-/// What it tells the model it's for.
-fn instructions(run: &Run) -> String {
-    let mut text = "Run a shell command in your files folder when a task needs one: a \
-        calculation, a script, a conversion. Each call starts afresh in a sandbox of its own, \
-        so keep what you need in files."
-        .to_string();
-    if run.background.is_some() {
-        text.push_str(
-            " Run a long one (a build, a test suite, a download) with run_in_background: your \
-             turn goes on, and you're told here when it ends. Run a server the same way, with \
-             what reaches it in the same command (its tests, or a browser on it that shows on \
-             your desktop), since its ports are that command's own.",
-        );
-    }
-    text
-}
-
 /// What `{which}` says when it may start any program.
 const ANY_PROGRAM: &str = "any program on its PATH";
 
@@ -284,6 +276,8 @@ fn offered(run: &Run) -> anyhow::Result<Value> {
             ("folder", Fill::Text(background::FOLDER.to_string())),
             ("most", Fill::Text(most)),
             ("output", Fill::Text(run.output.to_string())),
+            ("files", Fill::Text(said::files(run))),
+            ("sealed", Fill::Text(said::sealed(&run.sealed))),
         ]
         .into(),
         conditions: [
@@ -335,6 +329,8 @@ fn start_background(run: &Run, arguments: &Value, meta: &Value) -> anyhow::Resul
         .and_then(Value::as_u64)
         .unwrap_or(0)
         .min(u32::MAX as u64) as u32;
+    let standing = background::standing_of(meta)?;
+    let number = link_connection_contract::number_of(meta)?;
     let prepared = prepare(run, arguments, meta, background.timeout)?;
     let id = background::start(
         background,
@@ -346,6 +342,8 @@ fn start_background(run: &Run, arguments: &Value, meta: &Value) -> anyhow::Resul
             path: run.path.clone(),
             files: run.files.clone(),
             thread: thread.to_string(),
+            standing,
+            number,
             hops,
             tail: (run.output - run.output / 2) as u64,
         },
@@ -466,6 +464,9 @@ fn call_background(
                 &read.text,
             )?;
             text.push_str(&format!(":\n{said}"));
+            if let Some(lost) = record.lost_output() {
+                text.push_str(&format!("\n{lost}"));
+            }
             // What it printed is in the text alone, not sent twice.
             Ok((
                 text,
@@ -526,7 +527,10 @@ impl Ran {
                 ));
             }
         }
-        text.push_str(&grants(&self.stderr.text(), self.exit));
+        let said = self.stderr.text();
+        text.push_str(&grants(&said, self.exit));
+        text.push_str(&refused::hosts(command, &said));
+        text.push_str(&refused::dot_files(&said));
         Ok(text)
     }
 
@@ -548,14 +552,17 @@ const NOT_FOUND: i32 = 127;
 
 /// What the owner runs to grant each toolchain's program that `said` (a
 /// command's error output) shows refused or, with the shell's not-found
-/// status for `exit`, not found: a paragraph each, or nothing.
+/// status for `exit`, not found: a paragraph each, or nothing. Any program
+/// can print those words, so it says what was printed and never that the
+/// sandbox refused it.
 pub(crate) fn grants(said: &str, exit: Option<i32>) -> String {
     ungranted(said, exit == Some(NOT_FOUND))
         .into_iter()
         .map(|(program, word)| {
             format!(
-                "\n\n{program} is the {word} toolchain's, which this sandbox doesn't grant: \
-                 your owner grants it with lnk agent permission add --commands.toolchains {word}"
+                "\n\nWhat it printed says {program} was refused or not found. Where this sandbox \
+                 lacks the {word} toolchain, your owner grants it with lnk agent permission add \
+                 --commands.toolchains {word}"
             )
         })
         .collect()
@@ -862,8 +869,8 @@ fn spawn(run: &Run, prepared: Prepared, entered: Option<&Entered>) -> anyhow::Re
     if let Some(handoff) = handoff
         && let Err(error) = handoff.send()
     {
-        let _ = child.kill();
-        let _ = child.wait();
+        link_format::Reported::reported(child.kill(), "stop a child program");
+        link_format::Reported::reported(child.wait(), "wait for a child program");
         return Err(error);
     }
     let group = child.id() as i32;
@@ -884,7 +891,9 @@ fn spawn(run: &Run, prepared: Prepared, entered: Option<&Entered>) -> anyhow::Re
                         .unwrap_or_else(|e| e.into_inner())
                         .push(&buffer[..n]);
                 }
-                let _ = sender.send(());
+                if sender.send(()).is_err() {
+                    link_format::aside_failed("send to a listener", &"nothing is listening");
+                }
             });
         }
         (kept, done.1)
@@ -919,7 +928,7 @@ fn spawn(run: &Run, prepared: Prepared, entered: Option<&Entered>) -> anyhow::Re
     let drained = Instant::now() + link_run_tool_contract::limits().drain();
     for done in [&stdout_done, &stderr_done] {
         let left = drained.saturating_duration_since(Instant::now());
-        let _ = done.recv_timeout(left);
+        reported_drain(done.recv_timeout(left));
     }
     // A group already gone is no harm.
     stop();
@@ -937,6 +946,29 @@ fn spawn(run: &Run, prepared: Prepared, entered: Option<&Entered>) -> anyhow::Re
         stderr: take(stderr),
         took: started.elapsed(),
     })
+}
+
+/// What a wait for one of a call's streams to close came to, said where
+/// it failed ([`drain_failed`]).
+fn reported_drain(waited: Result<(), std::sync::mpsc::RecvTimeoutError>) {
+    if let Some(err) = drain_failed(waited) {
+        link_format::aside_failed("read what the call printed", &err);
+    }
+}
+
+/// Whether a wait for one of a call's streams to close failed: past the
+/// moment it's given is no failure, since a program the call left
+/// running in the background holds the stream open until it's stopped
+/// just after; a reader that ended without saying so is one.
+fn drain_failed(
+    waited: Result<(), std::sync::mpsc::RecvTimeoutError>,
+) -> Option<std::sync::mpsc::RecvTimeoutError> {
+    match waited {
+        Ok(()) => None,
+        // Expected: a background program still holds the stream.
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => None,
+        Err(err @ std::sync::mpsc::RecvTimeoutError::Disconnected) => Some(err),
+    }
 }
 
 fn result(id: Value, result: Value) -> Value {

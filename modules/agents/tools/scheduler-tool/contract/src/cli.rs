@@ -30,11 +30,10 @@ impl Flags {
             team_id,
             teammate,
             way_in_of,
-            team_relay,
-            team_owner,
             driver,
             socket,
             store_bridge,
+            work,
         } = other;
         self.state = state.or(self.state);
         self.definitions = definitions.or(self.definitions);
@@ -55,11 +54,10 @@ impl Flags {
         self.team_id.extend(team_id);
         self.teammate.extend(teammate);
         self.way_in_of.extend(way_in_of);
-        self.team_relay = team_relay.or(self.team_relay);
-        self.team_owner.extend(team_owner);
         self.driver = driver.or(self.driver);
         self.socket = socket.or(self.socket);
         self.store_bridge = store_bridge.or(self.store_bridge);
+        self.work = work.or(self.work);
         self
     }
 

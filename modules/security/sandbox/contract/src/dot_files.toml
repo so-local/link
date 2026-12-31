@@ -15,19 +15,33 @@ hook_managers = [
     "lefthook.yml",
     "lefthook.yaml",
     "lefthook.json",
+    "lefthook.jsonc",
     "lefthook.toml",
     ".lefthook.yml",
     ".lefthook.yaml",
     ".lefthook.json",
+    ".lefthook.jsonc",
     ".lefthook.toml",
+    ".config/lefthook.yml",
+    ".config/lefthook.yaml",
+    ".config/lefthook.json",
+    ".config/lefthook.jsonc",
+    ".config/lefthook.toml",
     "lefthook-local.yml",
     "lefthook-local.yaml",
     "lefthook-local.json",
+    "lefthook-local.jsonc",
     "lefthook-local.toml",
     ".lefthook-local.yml",
     ".lefthook-local.yaml",
     ".lefthook-local.json",
+    ".lefthook-local.jsonc",
     ".lefthook-local.toml",
+    ".config/lefthook-local.yml",
+    ".config/lefthook-local.yaml",
+    ".config/lefthook-local.json",
+    ".config/lefthook-local.jsonc",
+    ".config/lefthook-local.toml",
     ".lefthook",
     ".lefthook-local",
 ]
@@ -35,6 +49,30 @@ hook_managers = [
 # Link's own data folders, by their `[home]` key in the file layout,
 # where no person's project lives. In a folder below one of these, no
 # placeholder is made for a name that isn't there: the file tool never
-# writes one, and one a sandboxed program made is removed when its run
-# ends.
+# writes one, and one a sandboxed program made is kept for the next run
+# as its own ends, or removed where it holds nothing.
 swept = ["agents", "teams"]
+
+# What lefthook reads over its settings: where only `main` is there, in
+# any of its names, `local` is held empty. That's the first name lefthook
+# looks for, and with it there it reads none of the others. Every other
+# name of either that isn't there is put aside when a run ends.
+[local_settings]
+main = "lefthook"
+local = "lefthook-local.yml"
+
+# What makes a folder a repository itself to git, with no `.git` in it (a
+# bare one): `head`, beside the rest. Where there's none, `head` is held as
+# an empty folder, which git takes for no repository. Where there's one,
+# what git reads and runs from it is kept: `files` and `folders`, held
+# empty where they aren't there; `commondir`, which says where the rest
+# is, held saying "here", since git stops at an empty one; and `where_there`,
+# only where they are, since they name nothing until something leads there.
+[repository]
+head = "HEAD"
+marks = ["objects", "refs"]
+files = ["config", "config.worktree"]
+folders = ["hooks"]
+commondir = "commondir"
+here = ".\n"
+where_there = ["worktrees", "modules"]

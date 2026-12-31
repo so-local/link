@@ -75,7 +75,8 @@ fn plan(dir: &Path, write: &[&str]) -> StoragePlan {
     assert_eq!(places.of(Collection::Instructions), "sqlite");
     assert_eq!(places.of(Collection::Skills), "file");
     StoragePlan {
-        notes_most: None,
+        agent: "main".into(),
+        chats: Vec::new(),
         places,
         socket: dir.join("storage.sock"),
         data: files,
@@ -166,4 +167,41 @@ fn file_collections_are_never_served_by_the_agent_storage_bridge() {
             .file_read(&agent(), "instructions/instruction.md")
             .is_err()
     );
+}
+
+/// A place this machine kept its chats at is still answered, for its chats
+/// alone; any other named is refused, though its key is in its sandbox.
+#[test]
+fn a_place_its_chats_were_kept_at_is_answered_for_them_alone() {
+    use link_store_contract::store::{BridgedAt, Place};
+    link_test_kit::programs();
+    let dir = TempDir::new("storage-kept-at");
+    let mut plan = plan(&dir, &["instructions"]);
+    plan.places = Supported::default().resolve(&Default::default());
+    plan.chats = vec!["sqlite".into()];
+    assert_eq!(plan.at().chats, ["sqlite"]);
+    let bridged = serve(&dir, plan);
+    let at = |place: &str| BridgedAt {
+        bridge: Bridged {
+            socket: bridged.socket.clone(),
+            binding: link_store_contract::testing::bound(&dir.join("keys"), AGENT),
+        },
+        place: place.into(),
+    };
+    let event = serde_json::json!({"seq": 1, "role": "user", "text": "hi"});
+    at("sqlite")
+        .append(&agent(), "telegram:42", &event)
+        .unwrap();
+    assert_eq!(at("sqlite").last(&agent(), "telegram:42").unwrap(), 1);
+    let refused = |answer: anyhow::Error, what: &str| {
+        let said = format!("{answer:#}");
+        assert!(said.contains(&format!("keeps no {what} at")), "{said}");
+    };
+    let at_other = at("bucket").last(&agent(), "telegram:42");
+    refused(at_other.unwrap_err(), "conversations");
+    let file = at("sqlite").file_read(&agent(), "instructions/instruction.md");
+    refused(file.unwrap_err(), "instructions");
+    let jobs = at("sqlite").job_list(&agent(), Place::Waiting);
+    refused(jobs.unwrap_err(), "schedule");
+    assert!(bridged.last(&agent(), "telegram:42").is_err());
 }

@@ -14,6 +14,7 @@
 
 mod dates;
 mod export;
+mod holding;
 mod import;
 mod limits;
 mod manifest;
@@ -25,7 +26,8 @@ mod selection;
 mod writing;
 
 pub use dates::{day_number, expired};
-pub use export::{Exported, default_name, everything, export};
+pub use export::{Exported, default_name, everything, export, export_without};
+pub use holding::holds;
 pub use import::{Imported, ImportedThing, import};
 pub use limits::{Limits, limits};
 pub use manifest::{Manifest, Thing};

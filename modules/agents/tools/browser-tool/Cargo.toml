@@ -46,6 +46,9 @@ workspace = true
 [dependencies.link-secretive]
 workspace = true
 
+[dependencies.link-files]
+workspace = true
+
 [dependencies.link-format]
 workspace = true
 

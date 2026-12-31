@@ -46,6 +46,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 about: "your cloud accounts' keys, and Link's SSH key to your boxes (the boxes keep running, and billing)".into(),
                 paths: vec![u::settings(link_files::layout::Hidden::Gcp)?],
                 keys: vec![],
+                credentials: connect::held()?,
                 ..u::Part::default()
             },
             ],
@@ -62,6 +63,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         return Ok(Done::shown());
     }
     if let link_gcp::flags::Command::GcpConnect(given) = parsed {
+        cloud::connecting(out, "gcp")?;
         let account = connect::connect(out, given)?;
         cloud::reply(&account)?;
         return Ok(Done::shown());
@@ -93,7 +95,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         // An instance deleted in the console: said in one line, as a fact
         // to act on, not gcloud's words.
         if carried.is_err()
-            && gcp.state(&tunnel.id).ok().as_deref() == Some(link_cloud_contract::GONE)
+            && gcp.state(&tunnel.id).ok() == Some(link_cloud_contract::MachineState::Gone)
         {
             return Err(Report::error(sentence!(
                 "Google Cloud no longer has the instance {}.",
@@ -140,6 +142,9 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 attachments: request.spec.as_ref().map(|_| true),
                 place: Some(gcp.zone.clone()),
                 size: Some("e2-small".into()),
+                // Its scheduling's termination time.
+                cloud_deadline: Some(true),
+                cloud_account: Some(gcp.project.clone()),
                 ..Reply::default()
             }
         }
@@ -147,8 +152,17 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             let mut sizes = gcp.sizes()?;
             // Sizes without their prices when Google gives none here (the
             // project may not have the billing catalog on): none, never a
-            // guess.
-            let prices = gcp.prices(&sizes).ok();
+            // guess, and why said beside the reply, which `lnk` shows.
+            let prices = match gcp.prices(&sizes) {
+                Ok(prices) => Some(prices),
+                Err(err) => {
+                    link_format::aside_failed(
+                        "read Google Cloud's price catalog, so the sizes have no prices",
+                        &format!("{err:#}"),
+                    );
+                    None
+                }
+            };
             if let Some(prices) = &prices {
                 for size in &mut sizes {
                     size.price = prices.sizes.get(&size.size).copied();
@@ -173,6 +187,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         },
         "start" => Reply {
             ip: Some(gcp.start(id()?)?),
+            cloud_deadline: Some(true),
             ..Reply::default()
         },
         "stop" => {
@@ -181,6 +196,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         }
         "state" => Reply {
             state: Some(gcp.state(id()?)?),
+            cloud_account: Some(gcp.project.clone()),
             ..Reply::default()
         },
         "describe" => Reply {
@@ -218,16 +234,22 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             gcp.tag(id()?, &request.tags)?;
             Reply::default()
         }
-        "list" => Reply {
-            boxes: cloud::carried(gcp.list(request.owner.as_deref())?),
-            ..Reply::default()
-        },
+        "list" => {
+            let (boxes, whole) = gcp.list(request.owner.as_deref())?;
+            Reply {
+                boxes: cloud::carried(boxes),
+                partial: (!whole).then_some(true),
+                cloud_account: Some(gcp.project.clone()),
+                ..Reply::default()
+            }
+        }
         "label" => {
             gcp.label(bucket()?, &request.labels)?;
             Reply::default()
         }
         "buckets" => Reply {
             buckets: cloud::carried(gcp.buckets(&request.labels)?),
+            cloud_account: Some(gcp.project.clone()),
             ..Reply::default()
         },
         "upload-once" => Reply {
@@ -259,7 +281,10 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         },
         "revoke-key" => {
             gcp.revoke_key(bucket()?)?;
-            Reply::default()
+            Reply {
+                cloud_account: Some(gcp.project.clone()),
+                ..Reply::default()
+            }
         }
         "image-save" => {
             let name = request
@@ -272,7 +297,11 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             }
         }
         "image-list" => Reply {
-            images: cloud::carried(gcp.images(request.owner.as_deref())?),
+            // An image here holds its own copy of the disk: none is left.
+            images: cloud::carried(match request.leftovers {
+                Some(true) => Vec::new(),
+                _ => gcp.images(request.owner.as_deref())?,
+            }),
             ..Reply::default()
         },
         "image-remove" => {

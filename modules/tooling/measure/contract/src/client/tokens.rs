@@ -92,8 +92,10 @@ mod tests {
         assert_eq!(read(&dir, "a1"), None);
         let one = Tokens {
             requests: 1,
-            input: 10,
+            uncached: 10,
+            cache_write_1h: 3,
             output: 2,
+            thinking: 1,
             ..Tokens::default()
         };
         add(&dir, "a1", &one).unwrap();
@@ -102,7 +104,8 @@ mod tests {
         let kept = std::fs::read_to_string(super::dir(&dir).join("a1.json")).unwrap();
         assert!(kept.ends_with(r#""schema":1}"#), "{kept}");
         let a1 = read(&dir, "a1").unwrap();
-        assert_eq!((a1.requests, a1.input, a1.output), (2, 20, 4));
+        assert_eq!((a1.requests, a1.uncached, a1.output), (2, 20, 4));
+        assert_eq!((a1.cache_write_1h, a1.thinking, a1.prompt()), (6, 2, 26));
         assert_eq!(read(&dir, "b2").unwrap().requests, 1);
         for wrong in ["", "../x", ".lock", "a/b"] {
             assert!(add(&dir, wrong, &one).is_err(), "{wrong:?}");

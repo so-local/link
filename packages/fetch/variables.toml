@@ -1,0 +1,6 @@
+schema = 1
+
+[[uses]]
+name = "SSL_CERT_FILE"
+access = ["read"]
+context = "runtime"

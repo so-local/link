@@ -31,6 +31,14 @@ pub const KIND: &str = "group";
 pub fn resource(id: &str) -> String {
     format!("{KIND}:{id}")
 }
+
+/// Whose files a stream of phase `files` of team `id`'s folder carries,
+/// as its manifest's `agent` names them, `{"resource": "group:<id>"}`:
+/// what every sender of the folder writes (`lnk storage push`, a cloud's
+/// `agent-send`) and every receiver checks.
+pub fn files_owner(id: &str) -> serde_json::Value {
+    serde_json::json!({"resource": resource(id)})
+}
 /// A team: its name and ID, its members by ID, a folder they share, the
 /// agents of other accounts it lets on, and its spec, the opinions its
 /// members share beneath their own (`~/Link/Safe/Teams/<name>.toml`),
@@ -112,7 +120,7 @@ impl<S, I> Member<S, I> {
     }
 }
 
-/// `text` as one of IAM's names.
+/// `text` as a policy name.
 fn parse<T: std::str::FromStr<Err = String>>(text: String) -> anyhow::Result<T> {
     text.parse().map_err(anyhow::Error::msg)
 }

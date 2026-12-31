@@ -12,14 +12,21 @@
 //! `write`; a request after the cache ended writes the whole prompt
 //! again. So each lifetime costs, for the request now and the next:
 //!
-//! `write · written + prompt · (r · F(lasts) + write · (1 − F(lasts)))`
+//! `write · written + rewritten + prompt · (r · F(lasts) + write · (1 − F(lasts)))`
 //!
 //! where `F(lasts)` is the share of the conversation's pauses shorter
-//! than the lifetime. [`lifetime`] chooses the least.
+//! than the lifetime, and `rewritten` is `(write − r) · (prompt −
+//! written)` where the cache is warm at another lifetime and none
+//! otherwise: a provider keeps a prefix at the lifetime it was written
+//! with, so a request asking for another writes the whole prompt again.
+//! [`lifetime`] chooses the least.
 //!
 //! A quiet conversation is compacted just before its cache ends, while
 //! the summary's input is read from it, and only when the summary costs
 //! less than it saves ([`compaction`]).
+//!
+//! [`held::Held`] stands in for Anthropic's cache itself, so a test can
+//! read what each request it builds would read and write.
 
 use std::sync::LazyLock;
 use std::time::Duration;
@@ -27,6 +34,8 @@ use std::time::Duration;
 use serde::Deserialize;
 
 use crate::{Offer, Price};
+
+pub mod held;
 
 /// What `caching.toml` names.
 #[derive(Debug, Deserialize)]
@@ -75,6 +84,11 @@ pub struct Conversation {
     /// first (`[connections] pauses`), then its own latest
     /// ([`Figures::kept`]).
     pub pauses: Vec<Duration>,
+    /// How long the provider's cache holds its prompt now, while that
+    /// cache is warm: the lifetime its last request asked. A request
+    /// that asks for another lifetime writes the whole prompt again.
+    /// None where no cache is warm, so no choice rewrites one.
+    pub held: Option<Duration>,
 }
 
 /// The prices it's costed at, as multiples of the input price.
@@ -102,10 +116,18 @@ fn within(pauses: &[Duration], lasts: Duration) -> f64 {
     }
 }
 
-/// What `offer` is expected to cost the request now and the next.
+/// What `offer` is expected to cost the request now and the next. Where
+/// the cache is warm at another lifetime, the request now writes the
+/// prefix it would have read again too.
 fn cost(offer: &Offer, lasts: Duration, rates: Rates, conversation: &Conversation) -> f64 {
     let held = within(&conversation.pauses, lasts);
+    let prefix = conversation.prompt.saturating_sub(conversation.written) as f64;
+    let rewritten = match conversation.held {
+        Some(warm) if warm != lasts => prefix * (offer.write - rates.read),
+        _ => 0.0,
+    };
     offer.write * conversation.written as f64
+        + rewritten
         + conversation.prompt as f64 * (rates.read * held + offer.write * (1.0 - held))
 }
 

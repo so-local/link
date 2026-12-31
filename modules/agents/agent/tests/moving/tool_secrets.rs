@@ -13,64 +13,14 @@ const VALUE: &str = "tool-token-kept-here";
 /// as a variable, in `home`'s store, as `lnk secret create` and `lnk
 /// secret add --to agent:main` keep it.
 fn a_tool_secret_for_main(home: &Path) {
-    let store = link_files::layout::Hidden::Secrets.in_home(home);
-    let mut kept: toml::Table = std::fs::read_to_string(&store)
-        .map(|t| t.parse().unwrap())
-        .unwrap_or_default();
-    let id = link_id::candidate().unwrap();
-    let main = link_secret_contract::Grantee::new(
-        &format!("agent:{ID}"),
-        "main",
-        &crate::common::service_of(ID),
-    )
-    .unwrap();
-    let grant =
-        link_secret_contract::Grant::new(&main, link_secret_contract::Use::Variable, &id, true)
-            .unwrap();
-    let mut entry = toml::Table::new();
-    entry.insert("kind".into(), "named".into());
-    entry.insert("name".into(), TOKEN.into());
-    entry.insert("value".into(), VALUE.into());
-    entry.insert(
-        "sealed".into(),
-        toml::Value::try_from(
-            link_secret_contract::Sealing::new("httpbin.org", None, None, None).unwrap(),
-        )
-        .unwrap(),
-    );
-    entry.insert(
-        "to".into(),
-        toml::Value::Array(vec![toml::Value::try_from(grant).unwrap()]),
-    );
-    kept.entry("entry")
-        .or_insert_with(|| toml::Table::new().into())
-        .as_table_mut()
-        .unwrap()
-        .insert(id, entry.into());
-    kept.entry("schema")
-        .or_insert_with(|| toml::Value::Integer(1));
-    link_files::write_private(&store, toml::to_string(&kept).unwrap().as_bytes()).unwrap();
+    crate::common::keep_secret(home, TOKEN, VALUE, "httpbin.org", (ID, "main"));
 }
 
 /// Whether `home`'s store keeps `TOKEN`, its value, and grants it to
 /// agent `main` as a variable.
 fn granted_to_main(home: &Path) -> bool {
-    let Ok(store) = std::fs::read_to_string(link_files::layout::Hidden::Secrets.in_home(home))
-    else {
-        return false;
-    };
-    let store: toml::Table = store.parse().unwrap();
-    store
-        .get("entry")
-        .and_then(toml::Value::as_table)
-        .into_iter()
-        .flat_map(|entries| entries.values())
-        .filter(|entry| entry.get("name").and_then(toml::Value::as_str) == Some(TOKEN))
-        .filter(|entry| entry.get("value").and_then(toml::Value::as_str) == Some(VALUE))
-        .flat_map(|entry| entry.get("to").and_then(toml::Value::as_array).cloned())
-        .flatten()
-        .filter_map(|g| g.try_into::<link_secret_contract::Grant>().ok())
-        .any(|g| g.name == "main" && g.r#as == link_secret_contract::Use::Variable)
+    crate::common::kept_secret(home, TOKEN)
+        .is_some_and(|(value, to)| value == VALUE && to.iter().any(|name| name == "main"))
 }
 
 /// What the player of Keep My Secrets did: a tool's secret granted to the

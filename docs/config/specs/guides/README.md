@@ -2,7 +2,7 @@
 
 > Configure a Resource From Its Owning Rules
 
-Specification guides explain how each resource's specification fits together. The
+**Specification guides explain how each resource's specification fits together.** The
 [Agent Specification Guide](../../../../modules/agents/agent/contract/spec/docs/config/specs/guides/agent.md)
 explains composition, [Features](../../../../modules/agents/agent/contract/spec/docs/config/specs/guides/features.md)
 explains the behaviors an agent can enable, and

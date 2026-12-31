@@ -10,7 +10,7 @@ every part of Link signs in to it as one.
 
 ### Whose cloud account do boxes use?
 
-Yours, connected once with [`lnk cloud connect`](../../../../../cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account) for both buckets and
+Yours, connected once with [`lnk cloud connect`](../../../../../cloud/cloud/docs/services/cloud/README.md#connect-a-cloud-account) for both buckets and
 boxes. Local Link holds none of these cloud accounts and adds no charge
 to their bills.
 
@@ -104,9 +104,9 @@ already what's trusted.
 
 A box is a machine running `lnk`; what runs on it belongs to the module
 that runs it locally. So a new box gets the core and your login only,
-and [`lnk agent move`](../../../../../agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) or [`lnk agent create --on`](../../../../../agents/agent/docs/agents/start/create.md#create-on-a-hosting-account) adds what an agent needs
+and [`lnk agent move`](../../../../../agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud) or [`lnk agent create --on`](../../../../../agents/agent/docs/agents/start/create.md#name-your-agent) adds what an agent needs
 there first: the harness module, which brings the sandbox, the bucket
-module for its backups, and [`lnk sandbox check --ready --yes`](../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide), the sandbox's own
+module for its backups, and [`lnk sandbox check --ready --yes`](../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox), the sandbox's own
 setup, which installs bubblewrap and its AppArmor profile through the
 box's `sudo`. The box module then knows no module but `accounts` and
 `cloud`, and a box never carries modules its work doesn't use.
@@ -115,9 +115,11 @@ box's `sudo`. The box module then knows no module but `accounts` and
 
 Yes, as `--yes` runs a sandbox's specification. `lnk box create` prints
 the machine, its disk, the `lnk` it gets and the price before anything
-else, even with `--yes`. A box specification has no paths, programs or
-account, so it can't reach anything on this computer: what it decides is
-the bill, which the printed price and the cloud's quotas bound.
+else, even with `--yes`. It also prints each resource the specification
+attaches, such as the identity the box acts as in your account, its
+deadline, and the environment it runs. A box in a cloud can't reach
+anything on this computer. The printed price and the cloud's quotas bound
+the bill.
 
 ### How does a box install releases it can't read?
 
@@ -387,7 +389,9 @@ what a box doesn't cap.
 By being stopped, never deleted, when the cloud takes the machine
 back, so its disk, with its login and an agent's state, stays. On AWS
 that takes a persistent spot request, which would make the box again
-if only its machine went, so a request is cancelled with its box.
+if only its machine went, so a request is cancelled with its box. A box
+with a deadline ends without Link there to cancel anything, so it takes a
+one-time request and is deleted when it's taken back.
 
 ### Which GPUs does a Google Cloud box get?
 

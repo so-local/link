@@ -35,7 +35,7 @@ pub fn create(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Resul
         && !existed
         && let Some(out) = out
     {
-        let _ = std::fs::remove_dir_all(out);
+        link_format::aside_unless_missing(&out, std::fs::remove_dir_all(&out));
     }
     made
 }
@@ -63,7 +63,8 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
             let public = public.as_deref().context(
                 "signing needs Link's public source among --source: its install.sh and signers",
             )?;
-            let signer = Signer::read(named, public)?;
+            let given = spec.given.as_ref().and_then(|g| g.key());
+            let signer = Signer::read_given(named, public, given, spec.ml_dsa_secret.as_deref())?;
             seal::check_signer(build, &signer, public)?;
             if signer.made {
                 note(format!(
@@ -77,7 +78,7 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
             // without their secret builds a part compiled to trust them,
             // unsigned, which the job holding the secret seals (`--from`).
             ensure!(
-                spec.signing_secret.is_some() || kept || signer.links(),
+                spec.given.is_some() || kept || signer.links(),
                 "signer {named} has no secret here: put it in {}, or give --signing-secret",
                 signer
                     .secret
@@ -106,7 +107,7 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
         .to_string();
     let out = match spec.fields.out.clone() {
         Some(out) => out,
-        None => default_out(&spec.name.clone(), &version)?,
+        None => default_out(&spec.name.clone(), &version, &commit)?,
     };
     let dist = out.join("download").join(format!("v{version}"));
     ensure!(
@@ -115,7 +116,19 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
         dist.display()
     );
     std::fs::create_dir_all(&dist)?;
+    let unmade = Unmade::new(&dist);
 
+    let components = spec
+        .fields
+        .components
+        .iter()
+        .flatten()
+        .map(|component| {
+            component
+                .canonicalize()
+                .with_context(|| format!("no component {}", component.display()))
+        })
+        .collect::<anyhow::Result<Vec<_>>>()?;
     let found = discover::programs(&sources)?;
     let programs = if spec
         .fields
@@ -124,7 +137,7 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
         .unwrap_or_default()
         .is_empty()
     {
-        discover::default_programs(&found, &first, build == Build::Prod)
+        discover::with_components(&found, &first, build == Build::Prod, &components)
     } else {
         spec.fields.program.clone().unwrap_or_default()
     };
@@ -148,6 +161,7 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
             targets.push(target);
         }
     }
+    crate::compile::check_targets(&programs, &found, &targets)?;
     let outside = spec
         .fields
         .outside
@@ -206,11 +220,8 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
     };
     // Each component as the build sees it: in the worktree, when the build
     // is made from one.
-    let components = spec
-        .fields
-        .components
+    let components = components
         .iter()
-        .flatten()
         .map(|c| match &worktree {
             Some(w) => w.inside(c),
             None => Ok(c.clone()),
@@ -221,6 +232,7 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
         version: &version,
         own_signer: dev_line.as_deref(),
         own_ml_dsa: dev_ml_dsa.as_deref(),
+        releases: spec.fields.releases.as_deref(),
         components: &components,
         versioned: &versioned,
     };
@@ -251,12 +263,16 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
     }
     drop(worktree);
 
-    let secret = spec.signing_secret.clone().or_else(|| {
-        signer
+    // A variable's key is written to a file only now, while it signs,
+    // and removed when `secret` is dropped, whatever happens.
+    let secret = match &spec.given {
+        Some(given) => Some(given.file()?),
+        None => signer
             .as_ref()
             .and_then(|s| s.secret.clone())
             .filter(|s| s.is_file())
-    });
+            .map(crate::spec::SecretFile::Given),
+    };
     let ml_dsa_secret = spec
         .ml_dsa_secret
         .clone()
@@ -269,7 +285,7 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
             // An unsigned part is programs alone: the job sealing the
             // parts packs the archives (`parts`).
             for folder in spec.fields.archives.as_deref().unwrap_or_default() {
-                let packed = pack_archives(folder, &dist, &host, &out, &version)?;
+                let packed = crate::archives::pack_archives(folder, &dist, &host, &out, &version)?;
                 note(format!("Packed {} archives to seal with it", packed.len()));
             }
             note(format!("Sealing and signing as {}", signer.name));
@@ -277,12 +293,13 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
                 &dist,
                 &Seal {
                     version: &version,
+                    releases: spec.fields.releases.as_deref(),
                     commit: &commit,
                     public: public
                         .as_deref()
                         .context("signing needs Link's public source")?,
                     signer,
-                    secret: key,
+                    secret: key.path(),
                     ml_dsa_secret,
                     files: spec.fields.file.as_deref().unwrap_or_default(),
                 },
@@ -306,6 +323,7 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
         .contains(&host)
         .then(|| unpack(&dist, &host, &out.join("bin")))
         .transpose()?;
+    unmade.done();
     Ok(Made {
         name: spec.name.clone(),
         out,
@@ -314,6 +332,30 @@ fn make(spec: Merged, here: &Path, note: &dyn Fn(String)) -> anyhow::Result<Made
         signed,
         bin,
     })
+}
+
+/// The version folder a create is filling: removed if the create fails
+/// before it's made, so the next try finds no half a bundle refusing it,
+/// whether or not `--out` named where it goes.
+struct Unmade(Option<PathBuf>);
+
+impl Unmade {
+    fn new(dist: &Path) -> Self {
+        Unmade(Some(dist.to_path_buf()))
+    }
+
+    /// The bundle is made: its folder stays.
+    fn done(mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Unmade {
+    fn drop(&mut self) {
+        if let Some(dist) = self.0.take() {
+            link_format::aside_unless_missing(&dist, std::fs::remove_dir_all(&dist));
+        }
+    }
 }
 
 /// Whether every tracked file at `root` is as its commit has it. A file
@@ -329,13 +371,26 @@ fn committed(root: &Path) -> anyhow::Result<bool> {
     .is_empty())
 }
 
-/// Where a bundle goes when `--out` names nowhere, the layout's:
-/// `~/.lnk/data/bundles/<name>/<version>`.
-pub fn default_out(name: &str, version: &str) -> anyhow::Result<PathBuf> {
+/// Where a bundle goes when `--out` names nowhere, the layout's, by its
+/// commit: `~/.lnk/data/bundles/<name>/<version>-g<commit>`, so two
+/// commits at one version, as every build before a release is, never
+/// meet. A version that carries its commit's build ID already, as a dev
+/// or staging build's does, is the folder's name alone.
+pub fn default_out(name: &str, version: &str, commit: &str) -> anyhow::Result<PathBuf> {
     Ok(link_files::layout::Hidden::Bundles
         .try_path()?
         .join(name)
-        .join(version))
+        .join(folder_name(version, commit)))
+}
+
+/// A bundle's folder's name: its version, and its commit's start where
+/// the version doesn't carry it.
+fn folder_name(version: &str, commit: &str) -> String {
+    let hash = &commit[..crate::constants::HASH_CHARS.min(commit.len())];
+    match version.ends_with(&format!(".g{hash}")) {
+        true => version.to_string(),
+        false => format!("{version}-g{hash}"),
+    }
 }
 
 /// A kept bundle, by its name (the newest of it) or its version.
@@ -352,6 +407,8 @@ pub fn kept(named: &str) -> anyhow::Result<Option<PathBuf>> {
     if root.join(named).is_dir() {
         return Ok(newest(&root.join(named)));
     }
+    // By its version: its own folder, or the newest of its commits'.
+    let mut found: Vec<PathBuf> = Vec::new();
     for entry in std::fs::read_dir(&root)
         .into_iter()
         .flatten()
@@ -361,8 +418,21 @@ pub fn kept(named: &str) -> anyhow::Result<Option<PathBuf>> {
         if candidate.is_dir() {
             return Ok(Some(candidate));
         }
+        let prefix = format!("{named}-g");
+        found.extend(
+            std::fs::read_dir(entry.path())
+                .into_iter()
+                .flatten()
+                .filter_map(Result::ok)
+                .filter(|e| {
+                    e.path().is_dir() && e.file_name().to_string_lossy().starts_with(&prefix)
+                })
+                .map(|e| e.path()),
+        );
     }
-    Ok(None)
+    Ok(found
+        .into_iter()
+        .max_by_key(|p| p.metadata().and_then(|m| m.modified()).ok()))
 }
 
 /// Every archive for `target` in `dist`, unpacked into `bin`.
@@ -375,77 +445,6 @@ fn unpack(dist: &Path, target: &str, bin: &Path) -> anyhow::Result<PathBuf> {
         }
     }
     Ok(bin.to_path_buf())
-}
-
-/// Packs each archive in `folder`, a folder with its `archive.toml`, into
-/// `dist` as `link-<name>.tar.gz`, by `lnk archive export` of the
-/// bundle's own programs for `host`, every one of them unpacked into a
-/// folder of `out`'s, so an archive is checked by the modules it names:
-/// the archives are sealed and checked with the programs, never packed
-/// after. The names of the archives made, in order.
-fn pack_archives(
-    folder: &Path,
-    dist: &Path,
-    host: &str,
-    out: &Path,
-    version: &str,
-) -> anyhow::Result<Vec<String>> {
-    let bin = out.join(format!("packing-{}", std::process::id()));
-    let packed = (|| {
-        std::fs::create_dir_all(&bin)?;
-        let core = crate::asset("lnk", host);
-        ensure!(
-            dist.join(&core).is_file(),
-            "the bundle has no {core}, so this computer can't pack its archives"
-        );
-        let ending = format!("-{host}");
-        let mut programs: Vec<_> = std::fs::read_dir(dist)?
-            .map(|entry| Ok(entry?.file_name().to_string_lossy().into_owned()))
-            .collect::<std::io::Result<_>>()?;
-        programs.retain(|name| {
-            crate::archive_stem(name).is_some_and(|(stem, _)| stem.ends_with(&ending))
-        });
-        programs.sort();
-        for asset in programs {
-            crate::unpack(dist, &asset, &bin)?;
-        }
-        let mut names = Vec::new();
-        for entry in std::fs::read_dir(folder)
-            .with_context(|| format!("reading the archives in {}", folder.display()))?
-        {
-            let name = entry?.file_name().to_string_lossy().into_owned();
-            if folder.join(&name).join("archive.toml").is_file() {
-                names.push(name);
-            }
-        }
-        names.sort();
-        ensure!(!names.is_empty(), "{} holds no archive", folder.display());
-        let mut made = Vec::new();
-        for name in &names {
-            let packed = format!("link-{name}.tar.gz");
-            ensure!(
-                !dist.join(&packed).exists(),
-                "the bundle holds {packed} already"
-            );
-            run(
-                &bin.join("lnk").to_string_lossy(),
-                &[
-                    "archive",
-                    "export",
-                    "--from",
-                    &folder.join(name).to_string_lossy(),
-                    "--to",
-                    &dist.join(&packed).to_string_lossy(),
-                ],
-                folder,
-            )?;
-            made.push(packed);
-        }
-        crate::index::write(folder, &names, dist, version)?;
-        anyhow::Ok(made)
-    })();
-    let _ = std::fs::remove_dir_all(&bin);
-    packed
 }
 
 /// Seals programs built before, by other runners, into one bundle.
@@ -461,7 +460,6 @@ fn parts(
         .signer
         .as_deref()
         .context("--from seals parts: give --signer")?;
-    let given = spec.signing_secret.clone();
     let mut version = None::<String>;
     let mut found: Vec<(String, PathBuf)> = Vec::new();
     for from in spec.fields.from.as_deref().unwrap_or_default() {
@@ -499,12 +497,27 @@ fn parts(
     } else {
         Build::Prod
     };
-    let signer = Signer::read(named, public)?;
+    let given = spec.given.as_ref();
+    let signer = Signer::read_given(
+        named,
+        public,
+        given.and_then(|g| g.key()),
+        spec.ml_dsa_secret.as_deref(),
+    )?;
     seal::check_signer(build, &signer, public)?;
-    let key = given
-        .or_else(|| signer.secret.clone().filter(|s| s.is_file()))
-        .context("--from seals with a signer: name one kept here, or give --signing-secret")?;
-    let key = key.as_path();
+    let key = match given {
+        Some(given) => given.file()?,
+        None => signer
+            .secret
+            .clone()
+            .filter(|s| s.is_file())
+            .map(crate::spec::SecretFile::Given)
+            .context("--from seals with a signer: name one kept here, or give --signing-secret")?,
+    };
+    let key = key.path();
+    let commit = run("git", &["rev-parse", "HEAD"], first)?
+        .trim()
+        .to_string();
     let ml_dsa_secret = spec
         .ml_dsa_secret
         .clone()
@@ -512,7 +525,7 @@ fn parts(
         .context("--from seals with a signer: name one kept here, or give --ml-dsa-secret")?;
     let out = match spec.fields.out.clone() {
         Some(out) => out,
-        None => default_out(&spec.name.clone(), &version)?,
+        None => default_out(&spec.name.clone(), &version, &commit)?,
     };
     let dist = out.join("download").join(format!("v{version}"));
     ensure!(!dist.exists(), "{} already holds a bundle", dist.display());
@@ -523,12 +536,9 @@ fn parts(
     for folder in spec.fields.archives.as_deref().unwrap_or_default() {
         use link_actions::value::Words;
         let host = crate::cli::Target::here()?.word().to_string();
-        let packed = pack_archives(folder, &dist, &host, &out, &version)?;
+        let packed = crate::archives::pack_archives(folder, &dist, &host, &out, &version)?;
         note(format!("Packed {} archives to seal with it", packed.len()));
     }
-    let commit = run("git", &["rev-parse", "HEAD"], first)?
-        .trim()
-        .to_string();
     note(format!(
         "Sealing {} parts as {}",
         spec.fields.from.as_deref().unwrap_or_default().len(),
@@ -538,6 +548,7 @@ fn parts(
         &dist,
         &Seal {
             version: &version,
+            releases: spec.fields.releases.as_deref(),
             commit: &commit,
             public,
             signer: &signer,
@@ -786,212 +797,4 @@ fn checkout(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Run from a checkout's root, one folder above Link's public source,
-    /// `create` once failed reading a `Cargo.toml` that isn't there. Its
-    /// refusal names the folder it builds from and how to run it there.
-    #[test]
-    fn a_folder_that_is_no_workspace_names_the_one_to_build_from() {
-        let dir = link_test_kit::temp::TempDir::new("bundle-checkout-root");
-        let root = dir.path().canonicalize().unwrap();
-        let public = root.join("public");
-        std::fs::create_dir_all(public.join("core/cli")).unwrap();
-        std::fs::write(public.join(crate::constants::INSTALLER), "").unwrap();
-        std::fs::write(public.join("Cargo.toml"), "[workspace]\n").unwrap();
-
-        let refused = format!("{:#}", workspaces(&[], &root).unwrap_err());
-        assert!(
-            refused.contains(&format!("{} isn't a Cargo workspace", root.display())),
-            "{refused}"
-        );
-        assert!(
-            refused.contains(&format!("cd {} && lnk bundle create", public.display())),
-            "{refused}"
-        );
-        let given = format!(
-            "{:#}",
-            workspaces(std::slice::from_ref(&root), &public).unwrap_err()
-        );
-        assert!(given.contains("--source"), "{given}");
-        assert_eq!(workspaces(&[], &public).unwrap(), vec![public]);
-    }
-
-    #[test]
-    fn archives_are_packed_into_the_bundle_before_its_seal() {
-        let dir = link_test_kit::temp::TempDir::new("bundle-archives");
-        let root = dir.path();
-        let (dist, archives, programs) = (root.join("dist"), root.join("archives"), root.join("p"));
-        for folder in [
-            &dist,
-            &programs,
-            &archives.join("fitness-coach"),
-            &archives.join("notes"),
-        ] {
-            std::fs::create_dir_all(folder).unwrap();
-        }
-        std::fs::create_dir_all(archives.join("fitness-coach/Agents/fitness-coach/agent")).unwrap();
-        std::fs::write(
-            archives.join("fitness-coach/Agents/fitness-coach/agent/picture.svg"),
-            "<svg/>",
-        )
-        .unwrap();
-        std::fs::write(
-            archives.join("fitness-coach/archive.toml"),
-            "schema = 1\ntitle = \"Fitness Coach\"\njob = \"Health\"\n\
-             picture = \"Agents/fitness-coach/agent/picture.svg\"\n\
-             [map]\n\"link.agents\" = \"Agents\"\n\"link.agent-settings\" = \"Safe/Agents\"\n[\"agent.fitness-coach\"]\n",
-        )
-        .unwrap();
-        std::fs::write(
-            archives.join(crate::constants::JOBS),
-            "jobs = [\"Health\"]\n",
-        )
-        .unwrap();
-        let host = "x86_64-unknown-linux-musl";
-        // A stand-in lnk that writes what `archive export --to` names, if
-        // the bundle's other program for this host is beside it.
-        link_test_kit::write_program(
-            &programs.join("lnk"),
-            "#!/bin/sh\n[ -f \"$(dirname \"$0\")/lnk-archive\" ] || exit 1\n\
-             while [ $# -gt 0 ]; do [ \"$1\" = --to ] && echo packed > \"$2\"; shift; done\n",
-        )
-        .unwrap();
-        std::fs::write(programs.join("lnk-archive"), "").unwrap();
-        for program in ["lnk", "lnk-archive"] {
-            crate::compile::pack(&programs.join(program), program, host, &dist).unwrap();
-        }
-        let packed = pack_archives(&archives, &dist, host, root, "0.4.0").unwrap();
-        assert_eq!(packed, ["link-fitness-coach.tar.gz"]);
-        assert!(dist.join("link-fitness-coach.tar.gz").is_file());
-        assert!(
-            dist.join(crate::constants::INDEX).is_file(),
-            "the index is beside it"
-        );
-        assert!(
-            dist.join("link-fitness-coach.svg").is_file(),
-            "and its picture"
-        );
-        assert!(
-            !dist.join("link-notes.tar.gz").exists(),
-            "no archive.toml, no archive"
-        );
-        let left: Vec<_> = std::fs::read_dir(root)
-            .unwrap()
-            .map(|e| e.unwrap().file_name().into_string().unwrap())
-            .filter(|n| n.starts_with("packing"))
-            .collect();
-        assert!(left.is_empty(), "{left:?}");
-        // One the bundle lacks the programs for is refused, packing nothing.
-        let refused =
-            pack_archives(&archives, &dist, "aarch64-apple-darwin", root, "0.4.0").unwrap_err();
-        assert!(refused.to_string().contains("can't pack"), "{refused}");
-    }
-
-    #[test]
-    fn parts_hold_one_set_of_programs() {
-        let linux = "x86_64-unknown-linux-musl";
-        let mac = "aarch64-apple-darwin";
-        let names = |programs: &[(&str, &str)]| {
-            programs
-                .iter()
-                .map(|(p, t)| crate::asset(p, t))
-                .collect::<Vec<_>>()
-        };
-        let whole = names(&[
-            ("lnk", linux),
-            ("lnk-box", linux),
-            ("lnk-box", mac),
-            ("lnk", mac),
-        ]);
-        assert!(same_programs(whole.iter().map(String::as_str)).is_ok());
-        let short = names(&[("lnk", linux), ("lnk-box", linux), ("lnk", mac)]);
-        let refused = same_programs(short.iter().map(String::as_str)).unwrap_err();
-        assert!(refused.to_string().contains("lnk-box"), "{refused}");
-        assert!(same_programs(["lnk-core-sparc.tar.gz"].into_iter()).is_err());
-        assert!(same_programs(std::iter::empty()).is_err());
-    }
-
-    #[test]
-    fn only_a_tracked_change_stops_a_build() {
-        let dir = link_test_kit::temp::TempDir::new("bundle-committed");
-        let root = dir.path();
-        let git = |args: &[&str]| run("git", args, root).unwrap();
-        git(&["init", "-q"]);
-        std::fs::write(root.join("built.rs"), "one").unwrap();
-        git(&["add", "built.rs"]);
-        git(&[
-            "-c",
-            "user.name=t",
-            "-c",
-            "user.email=t@example.com",
-            "commit",
-            "-qm",
-            "one",
-        ]);
-        std::fs::write(root.join("run.log"), "a run's log").unwrap();
-        assert!(committed(root).unwrap(), "an untracked file is never built");
-        std::fs::write(root.join("built.rs"), "two").unwrap();
-        assert!(!committed(root).unwrap(), "a tracked change is");
-    }
-
-    #[test]
-    fn one_worktree_follows_the_commits() {
-        let dir = link_test_kit::temp::TempDir::new("bundle-worktree");
-        let root = dir.path().join("repo");
-        let target = dir.path().join("target");
-        std::fs::create_dir_all(&root).unwrap();
-        let git = |args: &[&str]| run("git", args, &root).unwrap();
-        let commit = |message: &str| {
-            git(&["add", "-A"]);
-            git(&[
-                "-c",
-                "user.name=t",
-                "-c",
-                "user.email=t@example.com",
-                "commit",
-                "-qm",
-                message,
-            ]);
-            git(&["rev-parse", "HEAD"]).trim().to_string()
-        };
-        git(&["init", "-q"]);
-        std::fs::write(root.join("kept.rs"), "kept").unwrap();
-        std::fs::write(root.join("changed.rs"), "one").unwrap();
-        let one = commit("one");
-        std::fs::write(root.join("changed.rs"), "two").unwrap();
-        let two = commit("two");
-
-        let (path, lock) = checkout(&root, &one, &target).unwrap();
-        assert_eq!(path, worktree_place(&target).0);
-        let refused = checkout(&root, &two, &target).unwrap_err();
-        assert!(
-            refused.to_string().contains("another bundle build"),
-            "{refused}"
-        );
-        // A build stamps its version and leaves files behind.
-        std::fs::write(path.join("changed.rs"), "stamped").unwrap();
-        std::fs::write(path.join("stray.rs"), "left").unwrap();
-        let kept_time = |p: &Path| std::fs::metadata(p).unwrap().modified().unwrap();
-        let before = kept_time(&path.join("kept.rs"));
-        drop(lock);
-
-        let (again, _lock) = checkout(&root, &two, &target).unwrap();
-        assert_eq!(again, path, "every build uses one place");
-        let read = |name: &str| std::fs::read_to_string(path.join(name)).unwrap();
-        assert_eq!(read("changed.rs"), "two");
-        assert_eq!(read("kept.rs"), "kept");
-        assert!(
-            !path.join("stray.rs").exists(),
-            "a file the commit lacks is removed"
-        );
-        assert_eq!(
-            kept_time(&path.join("kept.rs")),
-            before,
-            "a file the commits share keeps its time"
-        );
-        let at = run("git", &["rev-parse", "HEAD"], &path).unwrap();
-        assert_eq!(at.trim(), two);
-    }
-}
+mod tests;

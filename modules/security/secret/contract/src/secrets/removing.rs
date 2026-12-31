@@ -218,19 +218,28 @@ pub(super) fn remove_here(store: &Store, what: &Removal) -> anyhow::Result<Remov
         let item = account(kept);
         crate::keychain::stash(&item, None).with_context(|| {
             format!(
-                "the secret is deleted, but the Keychain kept its item, link:{item}, which \
-                 holds its value and nothing reaches: delete it with Keychain Access"
+                "the secret is deleted, but the Keychain kept its value or parts of it, which \
+                 nothing reaches: delete each item whose name starts with link:{item} with \
+                 Keychain Access"
             )
         })?;
     }
     Ok(Removing { removed, copies })
 }
 
-/// [`remove`]'s last step: the copies `reached` of the secret whose ID is
-/// `id` no longer noted as left.
+/// [`remove`]'s last step, and [`clear`]'s: the copies `reached` of the
+/// secret whose ID is `id` no longer noted, one kept here or left.
 pub(super) fn reached(store: &Store, id: &str, reached: &[Copy]) -> anyhow::Result<()> {
     let _locked = store.lock()?;
     let mut secrets = store.load()?;
+    if let Some(kept) = secrets.entry.get_mut(id) {
+        let owner = owner(kept);
+        for copy in reached {
+            if owner.as_ref() == Some(&copy.owner) {
+                kept.copies.remove(&copy.place);
+            }
+        }
+    }
     if let Some(left) = secrets.left.get_mut(id) {
         for copy in reached {
             if left.owner() == copy.owner {

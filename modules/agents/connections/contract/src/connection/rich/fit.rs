@@ -1,15 +1,106 @@
 //! A document cut into messages a chat takes.
 
-use super::{Block, Dialect, Document, Piece, Span};
+use super::{Block, Dialect, Document, Piece, Span, VERBATIM};
 
 pub(super) fn pieces<D: Dialect>(document: Document, dialect: &D) -> Vec<Piece<D::Out>> {
-    let channel = dialect.channel();
+    let mut blocks = document.blocks;
+    let what = verbatim(&mut blocks);
+    let whole = blocks.iter().find_map(|block| match block {
+        Block::Code { text, .. } => Some(text.clone()),
+        _ => None,
+    });
     let fits = |blocks: &[Block]| {
-        channel.counted.count(dialect.text(&dialect.render(blocks))) <= channel.limit
+        let out = dialect.render(blocks);
+        dialect.channel().takes(dialect.text(&out), what.is_some())
     };
+    let mut groups = grouped(blocks.clone(), &fits);
+    if let Some(what) = &what
+        && groups.len() > 1
+    {
+        // Again, with room in each for the longest words around it.
+        groups = grouped(blocks, &|blocks| {
+            let longest = (MOST_PARTS, MOST_PARTS, true);
+            fits(&labelled(blocks.to_vec(), longest, what))
+        });
+        let of = groups.len();
+        let mut rest = whole.as_deref().unwrap_or_default();
+        let parts = groups.into_iter().enumerate();
+        groups = parts
+            .map(|(n, blocks)| {
+                let mid = ends_mid_line(&blocks, &mut rest);
+                labelled(blocks, (n + 1, of, mid), what)
+            })
+            .collect();
+    }
+    groups
+        .into_iter()
+        .map(|blocks| Piece {
+            out: dialect.render(&blocks),
+            blocks,
+        })
+        .collect()
+}
+
+/// The part whose number is as long as any's.
+const MOST_PARTS: usize = 9_999;
+
+/// What the first [`verbatim`](super::verbatim) block of `blocks` is, if
+/// one is there. Its mark is no chat's to show, so each loses it.
+fn verbatim(blocks: &mut [Block]) -> Option<String> {
+    let mut first = None;
+    for block in blocks {
+        if let Block::Code { language, .. } = block
+            && let Some(what) = language.as_ref().and_then(|l| l.strip_prefix(VERBATIM))
+        {
+            first.get_or_insert(what.to_owned());
+            *language = None;
+        }
+    }
+    first
+}
+
+/// Whether a part's `blocks` end inside a line of the text cut, which goes
+/// on in the next: `rest` is what's left of it before the part, then after.
+fn ends_mid_line(blocks: &[Block], rest: &mut &str) -> bool {
+    let mut mid = false;
+    for block in blocks {
+        if let Block::Code { text, .. } = block
+            && let Some(after) = rest.strip_prefix(text.as_str())
+        {
+            // A cut between lines drops the break it's made at.
+            *rest = after.strip_prefix('\n').unwrap_or(after);
+            mid = !after.is_empty() && !after.starts_with('\n');
+        }
+    }
+    mid
+}
+
+/// `blocks`, part `n` of `of`, with Link's words on which part it is,
+/// whether its last line goes on in the next (`mid`), and on the last that
+/// there's more to read before it.
+fn labelled(mut blocks: Vec<Block>, (n, of, mid): (usize, usize, bool), what: &str) -> Vec<Block> {
+    let words = |text: String| {
+        Block::Paragraph(vec![Span {
+            text,
+            marks: Default::default(),
+        }])
+    };
+    let place = if n == 1 { "" } else { ", continued" };
+    let end = if mid { ", continues mid-line" } else { "" };
+    blocks.insert(0, words(format!("Part {n} of {of}{place}{end}")));
+    if n == of {
+        blocks.push(words(format!(
+            "This ends a {what} in {of} parts. Read all of them first."
+        )));
+    }
+    blocks
+}
+
+/// `blocks` in groups that each `fits` one message.
+fn grouped(blocks: Vec<Block>, fits: &impl Fn(&[Block]) -> bool) -> Vec<Vec<Block>> {
     let mut fitted = Vec::new();
-    for block in document.blocks {
-        fit(block, &fits, &mut fitted);
+    for block in blocks {
+        fit(block, fits, &mut fitted);
     }
     // Whole blocks together, as many as fit.
     let mut groups: Vec<Vec<Block>> = Vec::new();
@@ -25,12 +116,6 @@ pub(super) fn pieces<D: Dialect>(document: Document, dialect: &D) -> Vec<Piece<D
         groups.push(group);
     }
     groups
-        .into_iter()
-        .map(|blocks| Piece {
-            out: dialect.render(&blocks),
-            blocks,
-        })
-        .collect()
 }
 
 /// `block` into `out`, whole when it fits one message, else in parts
@@ -144,6 +229,8 @@ fn cut_text(text: &str, at: char, fits: impl Fn(&str) -> bool) -> Vec<String> {
         }
         let most = most(rest.len(), |n| fits(&part(n)));
         let (end, skip) = match rest[..most].iter().rposition(|c| *c == at) {
+            // What fits ends where a line does.
+            _ if rest.get(most) == Some(&at) => (most, 1),
             Some(i) if i > 0 => (i, 1),
             _ => (most, 0),
         };

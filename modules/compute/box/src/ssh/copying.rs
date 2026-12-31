@@ -25,13 +25,146 @@ pub fn remote_folder(folder: &str) -> anyhow::Result<String> {
 /// held open until sent, and named on its command line.
 const COPY_BATCH: usize = 64;
 
-/// Copies each of `files` to `folder` (as [`remote_folder`] reads it) on
-/// the box at `ip`, keeping its name and permissions, over SSH: up to
-/// [`COPY_BATCH`] of them in one session, their bytes one after another
-/// on ssh's input, each written beside its place first, its length
-/// checked, and moved into place once whole. The folder is made if it's
-/// missing. Every file is opened and checked before any is sent.
-pub fn copy(ip: &str, files: &[PathBuf], folder: &str) -> anyhow::Result<()> {
+/// One session's command names about this much at most: a system takes
+/// no longer argument than 128 KiB.
+const COMMAND_BYTES: usize = 64 << 10;
+
+/// What [`copy`] sends for the paths it's given: each file, and each
+/// folder of a folder given whole. Only names are held, never bytes.
+#[derive(Debug, Default)]
+pub struct Listing {
+    pub items: Vec<Item>,
+    /// What a folder holds that stays behind, and why.
+    pub left: Vec<(PathBuf, &'static str)>,
+}
+
+/// A file, or with no `from` a folder, at `to` under the folder asked.
+#[derive(Debug)]
+pub struct Item {
+    pub from: Option<PathBuf>,
+    pub to: String,
+}
+
+impl Listing {
+    pub fn files(&self) -> usize {
+        self.items.iter().filter(|item| item.from.is_some()).count()
+    }
+}
+
+/// `paths` as [`copy`] sends them: a file by its name, a folder with all
+/// it holds under its own name (`.` sends what it holds). Inside a folder
+/// no link is followed: it stays behind, and is listed.
+pub fn listing(paths: &[PathBuf]) -> anyhow::Result<Listing> {
+    let mut listing = Listing::default();
+    let mut taken = std::collections::BTreeSet::new();
+    for path in paths {
+        let name = match path.file_name() {
+            Some(name) => name
+                .to_str()
+                .within(format!("{} has no name to copy it as", path.display()))?,
+            None => "",
+        };
+        ensure!(
+            !name.contains(['\n', '\r']),
+            "{} has a line break in its name",
+            path.display()
+        );
+        let meta = std::fs::symlink_metadata(path).within(format!("reading {}", path.display()))?;
+        if !meta.is_dir() {
+            listing.add(&mut taken, Some(path.clone()), name.to_string())?;
+            continue;
+        }
+        if !name.is_empty() {
+            listing.add(&mut taken, None, name.to_string())?;
+        }
+        let mut folders = vec![(path.clone(), name.to_string())];
+        while let Some((folder, to)) = folders.pop() {
+            let reading = || format!("reading {}", folder.display());
+            let mut entries = std::fs::read_dir(&folder)
+                .within(reading())?
+                .collect::<Result<Vec<_>, _>>()
+                .within(reading())?;
+            entries.sort_by_key(std::fs::DirEntry::file_name);
+            for entry in entries {
+                let from = entry.path();
+                let Some(name) = entry
+                    .file_name()
+                    .to_str()
+                    .filter(|name| !name.contains(['\n', '\r']))
+                    .map(str::to_string)
+                else {
+                    listing
+                        .left
+                        .push((from, "its name has a line break, or isn't UTF-8"));
+                    continue;
+                };
+                let to = match to.is_empty() {
+                    true => name,
+                    false => format!("{to}/{name}"),
+                };
+                let meta = entry
+                    .metadata()
+                    .within(format!("reading {}", from.display()))?;
+                if meta.is_dir() {
+                    listing.add(&mut taken, None, to.clone())?;
+                    folders.push((from, to));
+                } else if meta.is_symlink() {
+                    listing.left.push((from, "it is a link"));
+                } else if !meta.is_file() {
+                    listing.left.push((from, "it isn't a file"));
+                } else if linked_twice(&meta) {
+                    listing.left.push((
+                        from,
+                        "it has another name (a hard link), so send a cp -r of the folder",
+                    ));
+                } else {
+                    listing.add(&mut taken, Some(from), to)?;
+                }
+            }
+        }
+    }
+    Ok(listing)
+}
+
+impl Listing {
+    fn add(
+        &mut self,
+        taken: &mut std::collections::BTreeSet<String>,
+        from: Option<PathBuf>,
+        to: String,
+    ) -> anyhow::Result<()> {
+        ensure!(
+            taken.insert(to.clone()),
+            "two of the files given would both be {} there",
+            link_format::clean(&to)
+        );
+        self.items.push(Item { from, to });
+        Ok(())
+    }
+}
+
+#[cfg(unix)]
+fn linked_twice(meta: &std::fs::Metadata) -> bool {
+    std::os::unix::fs::MetadataExt::nlink(meta) > 1
+}
+
+#[cfg(not(unix))]
+fn linked_twice(_meta: &std::fs::Metadata) -> bool {
+    false
+}
+
+/// [`send`] of each of `paths`, as [`listing`] reads them.
+pub fn copy(ip: &str, paths: &[PathBuf], folder: &str) -> anyhow::Result<()> {
+    send(ip, &listing(paths)?, folder)
+}
+
+/// Copies what `listing` holds to `folder` (as [`remote_folder`] reads it)
+/// on the box at `ip`, keeping names and permissions, over SSH: up to
+/// [`COPY_BATCH`] files in one session, their bytes one after another on
+/// ssh's input, each written beside its place first, its length checked,
+/// and moved into place once whole. The folders are made if missing.
+/// A session's files are opened and checked before any of them is sent.
+pub fn send(ip: &str, listing: &Listing, folder: &str) -> anyhow::Result<()> {
     let mut options: Vec<String> = match shared(ip) {
         Shared::Open(options) => options,
         Shared::Failed | Shared::Off => Vec::new(),
@@ -39,47 +172,63 @@ pub fn copy(ip: &str, files: &[PathBuf], folder: &str) -> anyhow::Result<()> {
     options.extend(["-o".into(), "BatchMode=yes".into()]);
     let options: Vec<&str> = options.iter().map(String::as_str).collect();
     let dir = remote_folder(folder)?;
-    let opened = files
-        .iter()
-        .map(|file| Opened::of(file))
-        .collect::<anyhow::Result<Vec<_>>>()?;
-    for batch in opened.chunks(COPY_BATCH) {
-        copy_batch(ip, &options, batch, &dir)?;
+    let mut rest = listing.items.as_slice();
+    while !rest.is_empty() {
+        let mut bytes = 0;
+        let count = rest
+            .iter()
+            .take(COPY_BATCH)
+            .take_while(|item| {
+                // Each name is on the command line some five times.
+                bytes += 5 * (dir.len() + item.to.len()) + 100;
+                bytes <= COMMAND_BYTES
+            })
+            .count()
+            .max(1);
+        let (batch, after) = rest.split_at(count);
+        let opened = batch
+            .iter()
+            .map(Opened::of)
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        copy_batch(ip, &options, &opened, &dir)?;
+        rest = after;
     }
     Ok(())
 }
 
-/// A file [`copy`] sends: opened, never through a link, and checked.
+/// An [`Item`] being sent: a file opened, never through a link, and
+/// checked; a folder only named.
 struct Opened<'a> {
-    file: &'a std::path::Path,
-    name: &'a str,
+    to: &'a str,
+    file: Option<OpenedFile<'a>>,
+}
+
+struct OpenedFile<'a> {
+    from: &'a std::path::Path,
     input: std::fs::File,
     size: u64,
     mode: u32,
 }
 
 impl<'a> Opened<'a> {
-    fn of(file: &'a std::path::Path) -> anyhow::Result<Self> {
-        let name = file
-            .file_name()
-            .and_then(|n| n.to_str())
-            .within(format!("{} has no name to copy it as", file.display()))?;
-        ensure!(
-            !name.contains(['\n', '\r']),
-            "{} has a line break in its name",
-            file.display()
-        );
+    fn of(item: &'a Item) -> anyhow::Result<Self> {
+        let Some(from) = &item.from else {
+            return Ok(Self {
+                to: &item.to,
+                file: None,
+            });
+        };
         // A link is refused, not followed: one planted where you copy from
         // would send its target (an SSH key) to the box. Opened before
         // anything else, so what's sent is what was checked.
-        let input = open_unlinked(file, &link_files::home_dir())?;
+        let input = open_unlinked(from, &link_files::home_dir())?;
         let meta = input
             .metadata()
-            .within(format!("reading {}", file.display()))?;
+            .within(format!("reading {}", from.display()))?;
         if !meta.is_file() {
             return Err(link_format::refused(anyhow::anyhow!(
-                "{} isn't a file: lnk box copy copies files (a folder: tar it first, and copy that)",
-                file.display()
+                "{} isn't a file or a folder, which is all lnk box copy copies",
+                from.display()
             )));
         }
         #[cfg(unix)]
@@ -87,11 +236,13 @@ impl<'a> Opened<'a> {
         #[cfg(not(unix))]
         let mode = 0o644;
         Ok(Self {
-            file,
-            name,
-            input,
-            size: meta.len(),
-            mode,
+            to: &item.to,
+            file: Some(OpenedFile {
+                from,
+                input,
+                size: meta.len(),
+                mode,
+            }),
         })
     }
 }
@@ -122,12 +273,16 @@ fn last_lines(said: &str) -> String {
 fn copy_command(files: &[Opened], dir: &str) -> String {
     let mut remote = format!("umask 077 && mkdir -p -- {dir}");
     for opened in files {
-        let to = format!("{dir}/{}", crate::setup::quote(opened.name));
+        let to = format!("{dir}/{}", crate::setup::quote(opened.to));
+        let Some(file) = &opened.file else {
+            remote += &format!(" && mkdir -p -- {to}");
+            continue;
+        };
         let part = format!(
             "{dir}/{}",
-            crate::setup::quote(&format!("{}.lnk-copy", opened.name))
+            crate::setup::quote(&format!("{}.lnk-copy", opened.to))
         );
-        let (size, mode) = (opened.size, opened.mode);
+        let (size, mode) = (file.size, file.mode);
         remote += &format!(
             " && head -c {size} > {part} && [ $(wc -c < {part}) -eq {size} ] && \
              chmod {mode:o} {part} && mv -f -- {part} {to}"
@@ -150,19 +305,22 @@ fn copy_batch(ip: &str, options: &[&str], files: &[Opened], dir: &str) -> anyhow
     let said = child.stderr.take().map(|err| {
         std::thread::spawn(move || {
             let mut text = String::new();
-            let _ = err.take(SAID_LIMIT).read_to_string(&mut text);
+            link_format::Reported::reported(
+                err.take(SAID_LIMIT).read_to_string(&mut text),
+                "read what the copy said",
+            );
             text
         })
     });
     let mut to = child.stdin.take().within("no input to ssh")?;
     let mut sent = Ok(());
-    for opened in files {
-        let mut input = &opened.input;
-        let copied = std::io::copy(&mut input.take(opened.size), &mut to);
+    for file in files.iter().filter_map(|opened| opened.file.as_ref()) {
+        let mut input = &file.input;
+        let copied = std::io::copy(&mut input.take(file.size), &mut to);
         // Exactly the size it had when checked: one that changed since
         // would run into the next file's bytes.
         let changed = match copied {
-            Ok(copied) => copied != opened.size || !matches!(input.read(&mut [0u8]), Ok(0)),
+            Ok(copied) => copied != file.size || !matches!(input.read(&mut [0u8]), Ok(0)),
             Err(err) => {
                 sent = Err(err);
                 break;
@@ -170,11 +328,11 @@ fn copy_batch(ip: &str, options: &[&str], files: &[Opened], dir: &str) -> anyhow
         };
         if changed {
             drop(to);
-            let _ = child.kill();
-            let _ = child.wait();
+            link_format::Reported::reported(child.kill(), "stop a child program");
+            link_format::Reported::reported(child.wait(), "wait for a child program");
             bail!(
                 "{} changed while it was copied: copy it again",
-                opened.file.display()
+                file.from.display()
             );
         }
     }
@@ -183,7 +341,7 @@ fn copy_batch(ip: &str, options: &[&str], files: &[Opened], dir: &str) -> anyhow
     let said = said
         .and_then(|reading| reading.join().ok())
         .unwrap_or_default();
-    let names: Vec<String> = files.iter().map(|o| o.file.display().to_string()).collect();
+    let names: Vec<&str> = files.iter().map(|opened| opened.to).collect();
     ensure!(
         status.success(),
         "copying {} to the box failed ({status}){}",
@@ -449,8 +607,8 @@ mod tests {
         std::fs::set_permissions(&a, std::fs::Permissions::from_mode(0o750)).unwrap();
         std::fs::write(&b, "bee").unwrap();
         std::fs::write(root.join("empty"), "").unwrap();
-        let files = [a.clone(), root.join("empty"), b.clone()];
-        let opened: Vec<Opened> = files.iter().map(|f| Opened::of(f).unwrap()).collect();
+        let files = listing(&[a.clone(), root.join("empty"), b.clone()]).unwrap();
+        let opened: Vec<Opened> = files.items.iter().map(|f| Opened::of(f).unwrap()).collect();
         let there = root.join("there");
         let dir = remote_folder(&there.join("sub dir").to_string_lossy()).unwrap();
         let run = |input: &[u8]| {

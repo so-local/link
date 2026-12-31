@@ -1,6 +1,9 @@
 //! The embedding model an engine asks for, served for it outside its
 //! sandbox ([`serve`]), and kept at one address until it comes up.
 
+use std::sync::{Arc, Mutex};
+
+use super::relaying::{Behind, Relay};
 use super::*;
 use link_format::WithinExt;
 
@@ -64,6 +67,7 @@ pub(super) const MODEL_START: Duration = Duration::from_secs(10);
 /// is stopped when the engine ends ([`Kept::stop`]). On Linux the engine
 /// gets a SIGTERM if this process ends first.
 pub fn serve(model: &str, argv: &[String]) -> anyhow::Result<()> {
+    link_format::daemon::keeps_running();
     let server = Served::model(model);
     let url = server
         .as_ref()
@@ -95,51 +99,70 @@ const RESTART: Restart = Restart {
 use link_memory_tool_contract::NO_SUCH_MODEL;
 
 /// A model served for memory outside its sandbox, at one address for as
-/// long as it's kept: `lnk model serve --model <model> --json --port <port>`,
-/// kept running ([`Kept`]) so the engine, given the address once, finds
-/// the model whenever it's there. Stopped when dropped.
+/// long as it's kept, which this process holds ([`Relay`]):
+/// `lnk model serve --model <model> --json`, kept running ([`Kept`]) and
+/// reached through that address, so the engine, given it once, finds the
+/// model whenever it's there, and never another program in its place.
+/// Stopped when dropped.
 pub(super) struct Served {
-    url: String,
-    /// What its first start came to, once: where it listens, or that no
-    /// runtime has the model (`None`).
-    first: std::sync::mpsc::Receiver<Option<String>>,
     kept: Kept,
+    relay: Relay,
+    /// Whether its first start came to a server, once: false when no
+    /// runtime has the model.
+    first: std::sync::mpsc::Receiver<bool>,
 }
 
-/// What a served model's first start comes to, told once: where it
-/// says it listens, or, as it ends, that no runtime has the model (and
-/// it's given up on) or that it failed (its address is the engine's
-/// anyway).
-struct FirstStart(Option<std::sync::mpsc::Sender<Option<String>>>);
+/// What each of a served model's starts comes to, told to its address:
+/// the port its server says it listens on, or, as it ends, that there's
+/// none, for now or for good (no runtime has the model). The first is
+/// told `first` too.
+struct Starts {
+    behind: Arc<Mutex<Behind>>,
+    first: std::sync::mpsc::Sender<bool>,
+}
 
-impl Watch for FirstStart {
+impl Starts {
+    fn told(first: &std::sync::mpsc::Sender<bool>, served: bool) {
+        if first.send(served).is_err() {
+            link_format::aside_failed("send to a listener", &"nothing is listening");
+        }
+    }
+}
+
+impl Watch for Starts {
     fn started(&mut self, child: &mut Child) {
-        let (Some(said), Some(stdout)) = (&self.0, child.stdout.take()) else {
+        let Some(stdout) = child.stdout.take() else {
             return;
         };
-        let said = said.clone();
+        let (behind, first, pid) = (self.behind.clone(), self.first.clone(), child.id());
         std::thread::spawn(move || {
             let mut line = String::new();
-            let _ = std::io::BufReader::new(stdout).read_line(&mut line);
-            let url = serde_json::from_str::<serde_json::Value>(&line)
+            link_format::Reported::reported(
+                std::io::BufReader::new(stdout).read_line(&mut line),
+                "read where the embedding server listens",
+            );
+            let port = serde_json::from_str::<serde_json::Value>(&line)
                 .ok()
-                .and_then(|v| v.get("url")?.as_str().map(String::from));
-            if let Some(url) = url {
-                let _ = said.send(Some(url));
+                .and_then(|v| port_of(v.get("url")?.as_str()?));
+            if let Some(port) = port {
+                let mut behind = behind.lock().unwrap_or_else(|e| e.into_inner());
+                // One that ended before it was read is passed nothing: its
+                // address checks that it runs.
+                *behind = Behind::Server { pid, port };
+                drop(behind);
+                Self::told(&first, true);
             }
         });
     }
 
     fn ended(&mut self, how: &std::io::Result<std::process::ExitStatus>) -> bool {
-        let Some(said) = self.0.take() else {
-            return true;
+        let missing = how.as_ref().ok().and_then(|s| s.code()) == Some(NO_SUCH_MODEL);
+        *self.behind.lock().unwrap_or_else(|e| e.into_inner()) = match missing {
+            true => Behind::Missing,
+            false => Behind::Starting,
         };
-        if how.as_ref().ok().and_then(|s| s.code()) == Some(NO_SUCH_MODEL) {
-            let _ = said.send(None);
-            return false;
-        }
-        let _ = said.send(Some(String::new()));
-        true
+        Self::told(&self.first, !missing);
+        !missing
     }
 }
 
@@ -147,68 +170,52 @@ impl Served {
     /// `model` served, by `lnk model serve`.
     pub(super) fn model(model: &str) -> Option<Self> {
         let model = model.to_string();
-        Self::start(move |port| {
+        Self::start(move || {
             let mut serve = link_core::lnk();
-            serve.args([
-                "model",
-                "serve",
-                "--model",
-                &model,
-                "--json",
-                "--port",
-                &port.to_string(),
-            ]);
+            serve.args(["model", "serve", "--model", &model, "--json"]);
             serve
         })
     }
 
-    /// Served by the command `serve` makes for a port, free now on this
-    /// machine's loopback; its first start's output read for where it
-    /// listens.
-    pub(super) fn start(serve: impl Fn(u16) -> Command + Send + 'static) -> Option<Self> {
-        let port = std::net::TcpListener::bind(("127.0.0.1", 0))
-            .ok()?
-            .local_addr()
-            .ok()?
-            .port();
+    /// Served by the command `serve` makes, at a port of its own, which
+    /// it says on its output's first line.
+    pub(super) fn start(serve: impl Fn() -> Command + Send + 'static) -> Option<Self> {
+        let relay = match Relay::start() {
+            Ok(relay) => relay,
+            Err(err) => {
+                link_format::aside_failed("hold an address for memory's model", &err);
+                return None;
+            }
+        };
         let (said, first) = std::sync::mpsc::channel();
-        let mut starts = 0;
         let kept = Kept::start(
             move || {
-                let mut command = serve(port);
-                command.stderr(Stdio::null());
-                command.stdout(match starts {
-                    0 => Stdio::piped(),
-                    _ => Stdio::null(),
-                });
-                starts += 1;
+                let mut command = serve();
+                command.stderr(Stdio::null()).stdout(Stdio::piped());
                 command
             },
             RESTART,
-            FirstStart(Some(said)),
+            Starts {
+                behind: relay.behind(),
+                first: said,
+            },
         );
-        Some(Self {
-            url: format!("http://127.0.0.1:{port}"),
-            first,
-            kept,
-        })
+        Some(Self { kept, relay, first })
     }
 
-    /// The address it was given, where it's started until it comes up:
-    /// for an engine that doesn't wait for it.
+    /// The address held for it, whether or not its server answers yet.
     pub(super) fn url(&self) -> String {
-        self.url.clone()
+        format!("http://127.0.0.1:{}", self.relay.port())
     }
 
-    /// Where it listens, as its first start says, or by `until` the
-    /// address it was given anyway: it's started again there until it
-    /// comes up. None when no runtime here has the model.
+    /// Its address once its first start came to something, or `until`
+    /// came: it's started again until it comes up. None when no runtime
+    /// here has the model.
     pub(super) fn ready(&self, until: std::time::Instant) -> Option<String> {
         let wait = until.saturating_duration_since(std::time::Instant::now());
         match self.first.recv_timeout(wait) {
-            Ok(None) => None,
-            Ok(Some(said)) if !said.is_empty() => Some(said),
-            Ok(Some(_)) | Err(_) => Some(self.url.clone()),
+            Ok(false) => None,
+            Ok(true) | Err(_) => Some(self.url()),
         }
     }
 }
@@ -286,52 +293,42 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let soon = || std::time::Instant::now() + Duration::from_secs(10);
-        // Says where it listens: used as soon as it does, where it says.
-        let elsewhere = Served::start(|_| {
+        // Says where it listens: known as soon as it does.
+        let says = Served::start(|| {
             let mut says = Command::new("sh");
             says.args(["-c", r#"echo '{"url":"http://127.0.0.1:9"}'; cat"#]);
             says
         })
         .unwrap();
-        assert_eq!(
-            elsewhere.ready(soon()).as_deref(),
-            Some("http://127.0.0.1:9")
-        );
-        drop(elsewhere);
-        let says = Served::start(|port| {
-            let mut says = Command::new("sh");
-            let line = format!(r#"echo '{{"url":"http://127.0.0.1:{port}"}}'; cat"#);
-            says.args(["-c", &line]);
-            says
-        })
-        .unwrap();
         let started = std::time::Instant::now();
-        assert_eq!(says.ready(soon()), Some(says.url.clone()));
+        assert_eq!(says.ready(soon()), Some(says.url()));
         assert!(started.elapsed() < Duration::from_secs(5));
         drop(says);
         // Fails at first (a runtime not up yet): its address anyway, at
-        // once, and it's started again at the same one.
+        // once.
         let log = dir.join("starts");
         let fails = {
             let log = log.clone();
-            Served::start(move |port| {
+            Served::start(move || {
                 let mut fails = Command::new("sh");
-                fails.args(["-c", &format!("echo {port} >> '{}'; exit 1", log.display())]);
+                fails.args([
+                    "-c",
+                    &format!("echo started >> '{}'; exit 1", log.display()),
+                ]);
                 fails
             })
             .unwrap()
         };
         let started = std::time::Instant::now();
         let url = fails.ready(soon());
-        assert_eq!(url, Some(fails.url.clone()));
+        assert_eq!(url, Some(fails.url()));
         assert!(started.elapsed() < Duration::from_secs(5));
-        let port = fails.url.rsplit(':').next().unwrap().to_string();
-        assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), port);
+        assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "started");
         drop(fails);
         // No runtime has the model: given up on, as it says, at once, so
         // a session waits on none of it.
         let started = std::time::Instant::now();
-        let missing = Served::start(|_| {
+        let missing = Served::start(|| {
             let mut missing = Command::new("sh");
             missing.args(["-c", &format!("exit {NO_SUCH_MODEL}")]);
             missing
@@ -344,19 +341,102 @@ mod tests {
             started.elapsed()
         );
         // Stopped when dropped: its stdin closed, it ends.
-        let hangs = Served::start(|_| {
+        let hangs = Served::start(|| {
             let mut hangs = Command::new("sh");
             hangs.args(["-c", "cat"]);
             hangs
         })
         .unwrap();
         let until = std::time::Instant::now() + Duration::from_millis(300);
-        assert_eq!(hangs.ready(until), Some(hangs.url.clone()));
+        assert_eq!(hangs.ready(until), Some(hangs.url()));
         let child = hangs.kept.pid().unwrap();
         drop(hangs);
         if cfg!(target_os = "linux") {
             assert!(!Path::new(&format!("/proc/{child}")).exists());
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An address given to an engine is Link's for as long as it's kept,
+    /// even once no runtime has the model: another program can't listen
+    /// there, and read what memory embeds.
+    #[cfg(unix)]
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "a stand-in model server")]
+    fn no_other_program_takes_a_models_address() {
+        let missing = Served::start(|| {
+            let mut missing = Command::new("sh");
+            missing.args(["-c", &format!("exit {NO_SUCH_MODEL}")]);
+            missing
+        })
+        .unwrap();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        assert_eq!(missing.ready(until), None);
+        let port = port_of(&missing.url()).unwrap();
+        let taken = std::net::TcpListener::bind(("127.0.0.1", port));
+        assert!(taken.is_err(), "another program listens on {port}");
+        // Asked, it says there's no model, for good.
+        let mut engine = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        engine.write_all(b"POST / HTTP/1.1\r\n\r\n").unwrap();
+        let mut answer = String::new();
+        std::io::Read::read_to_string(&mut engine, &mut answer).unwrap();
+        assert!(answer.starts_with("HTTP/1.1 410 "), "{answer}");
+    }
+
+    /// What's asked at a model's address goes to the server Link started,
+    /// while it runs: once that ends, whoever listens where it did is
+    /// passed nothing.
+    #[cfg(unix)]
+    #[test]
+    #[expect(clippy::disallowed_methods, reason = "a stand-in model server")]
+    fn only_the_server_link_started_is_asked() {
+        use std::io::Read;
+        // Listens where the stand-in server says it does, before and
+        // after it ends.
+        let model = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let line = format!(r#"{{"url":"http://{}"}}"#, model.local_addr().unwrap());
+        let (heard, asked) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for mut taken in model.incoming().flatten() {
+                // All of it, as a model reads one before it answers.
+                let mut request = String::new();
+                taken.read_to_string(&mut request).unwrap();
+                if !request.is_empty() {
+                    heard.send(request).unwrap();
+                    write!(taken, "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").unwrap();
+                }
+            }
+        });
+        let served = Served::start(move || {
+            let mut says = Command::new("sh");
+            says.args(["-c", &format!("echo '{line}'; exec cat")]);
+            says
+        })
+        .unwrap();
+        let url = served
+            .ready(std::time::Instant::now() + Duration::from_secs(10))
+            .unwrap();
+        let ask = |passage: &str| {
+            let at = ("127.0.0.1", port_of(&url).unwrap());
+            let mut engine = std::net::TcpStream::connect(at).unwrap();
+            write!(engine, "POST / HTTP/1.1\r\n\r\n{passage}").unwrap();
+            engine.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut answer = String::new();
+            engine.read_to_string(&mut answer).unwrap();
+            answer
+        };
+        assert!(ask("first").ends_with("ok"));
+        assert!(asked.recv().unwrap().ends_with("first"));
+        let pid = served.kept.pid().unwrap() as libc::pid_t;
+        // SAFETY: a signal to this test's own child.
+        assert_eq!(unsafe { libc::kill(pid, libc::SIGKILL) }, 0);
+        // A signal sent isn't an end: it's waited for before it's asked.
+        link_test_kit::eventually("the server's end", Duration::from_secs(10), || {
+            // SAFETY: signal 0 only asks whether the test's child is there.
+            (unsafe { libc::kill(pid, 0) }) != 0
+        });
+        assert!(ask("second").starts_with("HTTP/1.1 503"));
+        let since: Vec<String> = asked.try_iter().collect();
+        assert!(since.is_empty(), "{since:?}");
     }
 }

@@ -252,6 +252,7 @@ fn spec_of(kind: &str, text: &str) -> anyhow::Result<()> {
         "env" => link_env_contract::file::parse(text).map(|_| ()),
         "policy" => link_policy::parse(text).map(|_| ()),
         "bundle" => link_bundle::spec::read(text).map(|_| ()),
+        "recommendations" => link_model_contract::policy::parse(text).map(|_| ()),
         "agent" => link_agent_spec::parse(text)
             .map(|_| ())
             .or_else(|_| link_agent_spec::parse_team_definition(text).map(|_| ())),
@@ -264,7 +265,8 @@ fn spec_of(kind: &str, text: &str) -> anyhow::Result<()> {
 /// sandbox's, and elsewhere one of them, an agent's spec or a team's, an
 /// agent's sandbox file, a model's, `/etc/lnk/kind.toml`, an agent's
 /// `agent.toml`, the environments' `approvals.toml` or the secrets'
-/// `secrets.toml` (its first line naming it), a `module.toml`, an
+/// `secrets.toml` (its first line naming it), a model stand-in's
+/// `script.toml`, a `module.toml`, an
 /// `actions.toml`, or a spec test case (its first line
 /// `# tests/specs/<group>/<case>.toml`) whose `[spec]` is its group's.
 fn specs(tree: &Tree, path: &Path, text: &str) -> Vec<Finding> {
@@ -280,6 +282,7 @@ fn specs(tree: &Tree, path: &Path, text: &str) -> Vec<Finding> {
         ("sandbox", "/config/specs/sandbox.md"),
         ("sandbox", "/tooling/sandbox/"),
         ("agent", "/config/specs/agent.md"),
+        ("recommendations", "/config/specs/recommendations.md"),
         ("env", "/config/specs/env.md"),
         ("env", "/services/environments/"),
         ("policy", "/config/specs/policy.md"),
@@ -302,6 +305,13 @@ fn specs(tree: &Tree, path: &Path, text: &str) -> Vec<Finding> {
             _ if first == "# types.toml" => link_actions::read_types(&block, "example").map(|_| ()),
             _ if first == "# variables.toml" => link_actions::read_variables(&block).map(|_| ()),
             _ if first == "# schema.toml" => shown_format(&block),
+            // A model stand-in's script, read as the stand-in reads it.
+            _ if first == "# script.toml" => {
+                link_model_stand_in::StandIn::from_toml(&block).map(|_| ())
+            }
+            _ if first == "# modules/agents/tools/memory-tool/src/algorithm.toml" => {
+                link_memory_tool::algorithm::parse(&block).map(|_| ())
+            }
             // The harness's tool namespaces, read as the contract reads them.
             _ if first == "# namespaces.toml" => {
                 toml::from_str::<link_harness_contract::harness::namespaces::Namespaces>(&block)
@@ -316,7 +326,9 @@ fn specs(tree: &Tree, path: &Path, text: &str) -> Vec<Finding> {
                     .map(|_| ())
                     .map_err(anyhow::Error::from)
             }
-            _ if first == "# ~/Link/Safe/Agents/main/agent.toml" => {
+            _ if first == "# ~/Link/Safe/Agents/main/agent.toml"
+                || (first.starts_with("# Safe/Agents/") && first.ends_with("/agent.toml")) =>
+            {
                 link_files::saved::parse::<link_agent::settings::Settings>(&block).map(|_| ())
             }
             _ if first.starts_with("# bundle.toml") => link_bundle::spec::read(&block).map(|_| ()),
@@ -368,6 +380,7 @@ fn specs(tree: &Tree, path: &Path, text: &str) -> Vec<Finding> {
                 .or_else(|_| spec_of("env", &block))
                 .or_else(|_| spec_of("policy", &block))
                 .or_else(|_| link_agent::sandbox_file::Sandbox::parse(&block).map(|_| ()))
+                .or_else(|_| spec_of("recommendations", &block))
                 .or_else(|_| link_model_contract::parse(&block).map(|_| ())),
         };
         if let Err(err) = result {

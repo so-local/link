@@ -2,8 +2,8 @@
 
 > Connect Commands to Processes and Services
 
-[Runtime](../../../../runtime/docs/more/libraries/runtime/runtime.md) provides
-an asynchronous runtime to synchronous entry points.
+**[Runtime](../../../../runtime/docs/more/libraries/runtime/runtime.md) lets
+an ordinary function run async code.**
 [Service Contract](../../../../service/docs/more/libraries/runtime/services.md)
 defines managed services and their process protocol, including the
 [Program Exchange](../../../../service/docs/more/libraries/runtime/services/exchange.md)
@@ -19,6 +19,9 @@ results, failures, and next steps into output for people and programs.
 [Markdown](../../../../markdown/docs/more/libraries/runtime/markdown.md)
 reads an agent's answer once, for the terminal and every chat service
 to draw.
+[Model Stand-In](../../../../model-stand-in/docs/more/libraries/runtime/model-stand-in.md)
+answers as a model does, from a script declared as data, so a test,
+a benchmark or Link Models runs with no model behind it.
 
 ## Text From Third Parties
 

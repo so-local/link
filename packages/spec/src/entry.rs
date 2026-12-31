@@ -11,8 +11,8 @@ use crate::{Binding, FieldFlags};
 
 mod invocation;
 pub use invocation::{
-    Discovery, Replay, UPGRADE, current, discovery, initialize, replay_typed_without,
-    replay_without, try_current,
+    Discovery, Replay, UPGRADE, alone, asks, current, discovery, initialize, replay_typed_without,
+    replay_without, runs, try_current,
 };
 
 /// A standalone utility with no component help, binding, or history.
@@ -120,8 +120,9 @@ pub fn run<T: clap::Parser>(
     try_run(program, args, adjust).unwrap_or_else(|e| e.exit())
 }
 
-/// Why a command line was refused: clap's usage error, or a retired
-/// spelling answered as a report with its replacement as the next step.
+/// Why a command line was refused: clap's usage error, or a spelling
+/// answered as a report with what to type as the next step: a retired
+/// one's replacement, or the flag a word was meant for.
 #[derive(Debug)]
 pub enum Refused {
     Usage(clap::Error),
@@ -132,13 +133,98 @@ impl Refused {
     /// Show it, as `--json` asks where the command line has it, and exit.
     pub fn exit(self) -> ! {
         match self {
-            Refused::Usage(error) => error.exit(),
-            Refused::Retired(report) => {
-                let out = link_format::Out::with(link_format::Machine::default());
-                std::process::exit(i32::from(out.finish(Err(*report))))
-            }
+            Refused::Usage(error) => match usage_report(&error) {
+                Some(report) => said(report),
+                None => error.exit(),
+            },
+            Refused::Retired(report) => said(*report),
         }
     }
+}
+
+/// Shows `report` and ends this program with its exit code.
+fn said(report: link_format::Report) -> ! {
+    let out = link_format::Out::with(link_format::Machine::default());
+    std::process::exit(i32::from(out.finish(Err(report))))
+}
+
+/// The refusal of a command line's most common mistakes, an unknown
+/// command or flag and a missing argument, with one next step. None for
+/// help, the version and every other mistake, which clap says.
+fn usage_report(error: &clap::Error) -> Option<link_format::Report> {
+    use clap::error::{ContextKind, ContextValue, ErrorKind};
+    let text = |kind| match error.get(kind) {
+        Some(ContextValue::String(one)) => Some(one.clone()),
+        Some(ContextValue::Strings(all)) if !all.is_empty() => Some(all.join(" and ")),
+        _ => None,
+    };
+    // The command as a person types it, up to what it takes.
+    let usage = match error.get(ContextKind::Usage) {
+        Some(ContextValue::StyledStr(usage)) => usage.to_string(),
+        _ => return None,
+    };
+    let path: Vec<String> = usage
+        .trim_start_matches("Usage:")
+        .split_whitespace()
+        .take_while(|word| !word.starts_with(['[', '<', '-']))
+        .map(str::to_string)
+        .collect();
+    let typed = path.join(" ");
+    let under =
+        |word: &str| link_format::Command::typed(path.iter().cloned().chain([word.to_string()]));
+    let help = |report: link_format::Report| {
+        report.next(under("--help"), link_format::phrase!("see what it takes"))
+    };
+    let (headline, meant) = match error.kind() {
+        ErrorKind::InvalidSubcommand => {
+            let word = text(ContextKind::InvalidSubcommand)?;
+            // clap orders its guesses nearest last.
+            let meant = match error.get(ContextKind::SuggestedSubcommand) {
+                Some(ContextValue::Strings(guesses)) => guesses.last().cloned(),
+                Some(ContextValue::String(guess)) => Some(guess.clone()),
+                _ => None,
+            };
+            (format!("There is no command {typed} {word}."), meant)
+        }
+        ErrorKind::UnknownArgument => {
+            let word = text(ContextKind::InvalidArg)?;
+            match word.starts_with('-') {
+                true => (
+                    format!("{typed} has no flag {word}."),
+                    text(ContextKind::SuggestedArg),
+                ),
+                false => (format!("{typed} takes no word like {word}."), None),
+            }
+        }
+        ErrorKind::MissingRequiredArgument => (
+            format!("{typed} needs {}.", text(ContextKind::InvalidArg)?),
+            None,
+        ),
+        _ => return None,
+    };
+    let report = link_format::Report::error(link_format::Sentence::adopt(&headline))
+        .exit(link_format::Exit::Usage);
+    let unknown = error.kind() == ErrorKind::UnknownArgument;
+    let word = text(ContextKind::InvalidArg).is_some_and(|word| !word.starts_with('-'));
+    let report = match unknown {
+        // The flag a stray word belongs to is in how the command is typed.
+        true if word => report.why(link_format::prose!(
+            "It's typed {}.",
+            link_format::Foreign::new(usage.trim_start_matches("Usage:").trim())
+        )),
+        // Clap offers `--` where the command takes words, as a message is.
+        true if error.get(ContextKind::Suggested).is_some() => report.why(link_format::prose!(
+            "To give it as a word of your own, put -- before it."
+        )),
+        _ => report,
+    };
+    Some(match meant {
+        Some(meant) => report.next(
+            under(&meant),
+            link_format::phrase!("what you may have meant"),
+        ),
+        None => help(report),
+    })
 }
 
 impl std::fmt::Display for Refused {
@@ -280,11 +366,16 @@ pub fn try_run<T: clap::Parser>(
                     json();
                     Refused::Retired(Box::new(report))
                 }
-                None => match stray_value(namespace, &words, &arguments, &e)
-                    .or_else(|| named_as_a_word(&command, namespace, &words, &args, &e))
-                {
-                    Some(said) => Refused::Usage(usage(said)),
-                    None => Refused::Usage(e),
+                None => match (
+                    stray_value(namespace, &words, &arguments, &e),
+                    named_as_a_word(&command, namespace, &words, (&arguments, &args), &e),
+                ) {
+                    (Some(said), _) => Refused::Usage(usage(said)),
+                    (None, Some(report)) => {
+                        json();
+                        Refused::Retired(Box::new(report))
+                    }
+                    (None, None) => Refused::Usage(shown_only(&command, &words, e)),
                 },
             },
         )?;
@@ -306,6 +397,47 @@ pub fn try_run<T: clap::Parser>(
         arguments,
         replay,
     })
+}
+
+/// `error` suggesting no hidden command, under the command at `words`: a
+/// person can't know one.
+fn shown_only(command: &clap::Command, words: &[String], mut error: clap::Error) -> clap::Error {
+    use clap::error::{ContextKind, ContextValue};
+    let mut at = command;
+    for word in words {
+        let Some(next) = at.find_subcommand(word) else {
+            break;
+        };
+        at = next;
+    }
+    // What other tools call `show`.
+    let status = matches!(
+        error.get(ContextKind::InvalidSubcommand),
+        Some(ContextValue::String(word)) if word == "status"
+    );
+    if status && at.find_subcommand("show").is_some() {
+        error.insert(
+            ContextKind::SuggestedSubcommand,
+            ContextValue::Strings(vec!["show".to_string()]),
+        );
+    }
+    let Some(ContextValue::Strings(suggested)) = error.get(ContextKind::SuggestedSubcommand) else {
+        return error;
+    };
+    let shown: Vec<String> = suggested
+        .iter()
+        .filter(|name| at.find_subcommand(name).is_some_and(|c| !c.is_hide_set()))
+        .cloned()
+        .collect();
+    if shown.is_empty() {
+        error.remove(ContextKind::SuggestedSubcommand);
+    } else {
+        error.insert(
+            ContextKind::SuggestedSubcommand,
+            ContextValue::Strings(shown),
+        );
+    }
+    error
 }
 
 /// What to type instead, when `error` is a word that follows a field
@@ -357,18 +489,20 @@ fn stray_value(
     ))
 }
 
-/// What to type instead, when `error` is a word `lnk <namespace> <words>`
-/// takes no place for and the command names what it acts on with a flag
-/// named for its namespace (`lnk agent start personal-assistant`, for `lnk
-/// agent start --agent personal-assistant`), or, its flag typed already
-/// (`args`), that the command takes no such word: none otherwise.
+/// The refusal, when `error` is a word `lnk <namespace> <words>` takes no
+/// place for and the command names what it acts on with a flag named for
+/// its namespace (`lnk agent start personal-assistant`): its Next is the
+/// command line as typed with the word given to the flag (`lnk agent start
+/// --agent personal-assistant`), or, its flag typed already, the command's
+/// help, since it takes no such word. None otherwise. `args`: the command
+/// line as typed, then without its field flags, as the error read it.
 fn named_as_a_word(
     command: &clap::Command,
     namespace: Option<&str>,
     words: &[String],
-    args: &[OsString],
+    (line, args): (&[OsString], &[OsString]),
     error: &clap::Error,
-) -> Option<String> {
+) -> Option<link_format::Report> {
     let namespace = namespace?;
     if error.kind() != clap::error::ErrorKind::UnknownArgument {
         return None;
@@ -389,7 +523,8 @@ fn named_as_a_word(
         globals.extend(at.get_arguments().filter(|a| a.is_global_set()));
     }
     let takes_a_word = at.get_arguments().any(|a| a.is_positional());
-    let flag = at.get_arguments().chain(globals).find(|a| {
+    let mut all = at.get_arguments().chain(globals.iter().copied());
+    let flag = all.find(|a| {
         a.get_id() == namespace && a.get_long() == Some(namespace) && !a.is_positional()
     })?;
     if takes_a_word || !flag.get_action().takes_values() {
@@ -410,14 +545,64 @@ fn named_as_a_word(
                 .as_deref()
                 .is_some_and(|short| arg.starts_with(short) && !arg.starts_with("--"))
     });
-    if named {
-        return Some(format!(
-            "lnk {typed} takes no word like {word}: lnk {typed} --help lists the flags it takes"
-        ));
+    let refused = |said: String| {
+        link_format::Report::error(link_format::Sentence::adopt(&said))
+            .exit(link_format::Exit::Usage)
+    };
+    let next = |words: Vec<String>| {
+        link_format::Command::typed(std::iter::once("lnk".to_string()).chain(words))
+    };
+    // A command taking a request takes what it acts on in it, so the word
+    // is likely that, not the namespace's.
+    if named || at.get_arguments().any(|a| a.get_id() == "request") {
+        let help = typed.split(' ').chain(["--help"]).map(str::to_string);
+        return Some(
+            refused(format!("lnk {typed} takes no word like {word}."))
+                .next(next(help.collect()), "list the flags it takes"),
+        );
     }
-    Some(format!(
-        "lnk {typed} names its {namespace} with --{namespace}, not as a word: lnk {typed} --{namespace} {word}"
-    ))
+    let times = |args: &[OsString]| args.iter().filter(|arg| *arg == word.as_str()).count();
+    let claimed = times(line) > times(args);
+    // Whether a flag typed as `arg` takes the word after it: a field flag,
+    // which `args` no longer has, its value with it, or one declared to.
+    let takes_the_next = |arg: &str| {
+        let Some(name) = arg.strip_prefix('-') else {
+            return false;
+        };
+        let long = name.strip_prefix('-');
+        let declared = |a: &clap::Arg| match long {
+            Some(long) => a.get_long() == Some(long),
+            None => a.get_short().is_some_and(|short| name == short.to_string()),
+        };
+        (claimed && !arg.contains('=') && args.iter().all(|kept| kept != arg))
+            || at
+                .get_arguments()
+                .chain(globals.iter().copied())
+                .any(|a| declared(a) && a.get_action().takes_values())
+    };
+    // The rest of the command line as it was typed.
+    let (mut given, mut value) = (false, false);
+    let again = line.iter().flat_map(|arg| {
+        let arg = arg.to_string_lossy().into_owned();
+        let stray = !value && !given && arg == *word;
+        value = takes_the_next(&arg);
+        match stray {
+            true => {
+                given = true;
+                vec![long.clone(), arg]
+            }
+            false => vec![arg],
+        }
+    });
+    let again: Vec<String> = std::iter::once(namespace.to_string())
+        .chain(again)
+        .collect();
+    Some(
+        refused(format!(
+            "lnk {typed} names its {namespace} with --{namespace}, not as a word."
+        ))
+        .next(next(again), "the same, with its flag"),
+    )
 }
 
 /// `command` with the field flags of `schema` in the help of its

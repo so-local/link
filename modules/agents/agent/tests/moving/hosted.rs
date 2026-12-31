@@ -1,5 +1,4 @@
-//! A cloud that hosts agents: chats through it, a move there and back,
-//! and SQLite state moving to a host and back.
+//! A cloud that hosts agents: chats through it, and a move there and back.
 
 use super::*;
 
@@ -83,26 +82,177 @@ fn nothing_a_host_bills_is_made_without_a_yes() {
     );
 }
 
+/// An account that answers a created agent with an ID an agent has, or
+/// had, here is refused, and nothing is noted: a note would say that agent
+/// runs elsewhere.
 #[test]
-fn connect_telegram_on_a_host_sends_the_same_fields_without_a_local_agent() {
+fn a_host_never_takes_the_id_of_an_agent_here() {
+    let world = World::new("hosted-taken-id");
+    an_agent_with_files(&world);
+    let identity = crate::common::record(&world.here, "main", "identity.toml");
+    std::fs::create_dir_all(world.root.join("host")).unwrap();
+    std::fs::write(
+        world.root.join("host/create-id"),
+        identity["id"].as_str().unwrap(),
+    )
+    .unwrap();
+    let refused = || {
+        let out = world.lnk_agent(&["create", "work", "--cloud", "host", "--yes"]);
+        let said = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success(), "{said}");
+        assert!(said.contains("an agent has or had here"), "{said}");
+    };
+    refused();
+    ok(&world.lnk_agent(&["delete", "main", "--yes"]));
+    refused();
+}
+
+/// Connecting an agent a cloud hosts is one typed call there, naming its
+/// bot token's secret by ID: nothing is made here.
+#[test]
+fn connect_on_a_host_is_one_call_naming_the_secret() {
     let world = World::new("connect-hosted");
     ok(&world.lnk_agent(&["create", "work", "--cloud", "host", "--yes"]));
-    let said = ok(&world
-        .lnk_agent_command(&["connect", "telegram", "--agent", "work"])
-        .env("LNK_TELEGRAM_TOKEN", "12345:abcdefghijklmnopqrstuvwxyz")
-        .env("LNK_TELEGRAM_USER", "123")
-        .output()
-        .unwrap());
-    assert!(said.contains("Telegram connected"), "{said}");
-    assert!(!said.contains("12345:abcdefghijklmnopqrstuvwxyz"));
+    ok(&world.lnk_agent(&[
+        "connect",
+        "telegram",
+        "--agent",
+        "work",
+        "--secret",
+        "secret:k3m4n5p6q7r8",
+    ]));
     let connected: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(world.root.join("host/connected.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(connected["connection"], "telegram");
-    assert_eq!(connected["token"], "12345:abcdefghijklmnopqrstuvwxyz");
-    assert_eq!(connected["user"], "123");
+    assert_eq!(connected["secret"], "secret:k3m4n5p6q7r8");
     assert!(!world.here.join("Link/Safe/Agents/work/agent.toml").exists());
+    let calls = host_calls(&world);
+    let call = calls
+        .iter()
+        .find(|c| c["action"] == "agent.agent.connect")
+        .unwrap();
+    assert_eq!(
+        call["resource"],
+        connected["agent"]
+            .as_str()
+            .map(|id| format!("agent:{id}"))
+            .unwrap()
+    );
+}
+
+/// Every other action on an agent a cloud hosts goes there as a typed
+/// call, the agent by its ID; one its API doesn't take is refused by name
+/// before anything is sent, pointing to this machine or a box.
+#[test]
+fn an_action_on_a_hosted_agent_goes_there_as_a_call() {
+    let world = World::new("hosted-calls");
+    ok(&world.lnk_agent(&["create", "work", "--cloud", "host", "--yes"]));
+    ok(&world.lnk_agent(&["tool", "add", "run", "--agent", "work"]));
+    let calls = host_calls(&world);
+    let call = calls
+        .iter()
+        .find(|c| c["action"] == "agent.tool.add")
+        .unwrap_or_else(|| panic!("{calls:?}"));
+    assert_eq!(call["args"]["tool"], "run");
+    assert!(
+        call["args"]["agent"]
+            .as_str()
+            .unwrap()
+            .starts_with("agent:")
+    );
+    assert!(!world.here.join("Link/Safe/Agents/work/agent.toml").exists());
+
+    write(&world.root.join("host/unsent-agent.tool.add"), "");
+    let refused = world.lnk_agent(&["tool", "add", "run", "--agent", "work"]);
+    assert!(!refused.status.success());
+    let said = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        said.contains("agent.tool.add isn't offered on the REST API")
+            && said.contains("lnk agent move here"),
+        "{said}"
+    );
+}
+
+/// `lnk agent delete` of an agent a cloud hosts goes there as a typed
+/// call, by its name or by its ID, the agent named by its ID in the
+/// delete's own name, and nothing here is deleted.
+#[test]
+fn a_hosted_agent_is_deleted_there_by_name_or_id() {
+    let world = World::new("hosted-delete");
+    ok(&world.lnk_agent(&["create", "work", "--cloud", "host", "--yes"]));
+    ok(&world.lnk_agent(&["create", "main", "--cloud", "host", "--yes"]));
+    let id_of = |name: &str| -> String {
+        let listed = ok_stdout(&world.lnk_agent(&["list", "--json"]));
+        let listed: serde_json::Value =
+            serde_json::from_str(listed.lines().last().unwrap()).unwrap();
+        listed["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["name"] == name && a["location"].is_null())
+            .and_then(|a| a["workload"].as_str())
+            .unwrap_or_else(|| panic!("{listed}"))
+            .to_string()
+    };
+    let deletes = || -> Vec<serde_json::Value> {
+        host_calls(&world)
+            .into_iter()
+            .filter(|c| c["action"] == "agent.agent.delete")
+            .collect()
+    };
+    let work = id_of("work");
+    // Unasked, with no terminal to ask, nothing is sent.
+    let _ = world.lnk_agent(&["delete", "work"]);
+    assert!(deletes().is_empty(), "{:?}", deletes());
+    ok(&world.lnk_agent(&["delete", "work", "--yes"]));
+    let main = id_of("main");
+    ok(&world.lnk_agent(&["delete", &main, "--yes"]));
+    let deletes = deletes();
+    let names: Vec<&serde_json::Value> = deletes.iter().map(|c| &c["args"]["name"]).collect();
+    assert_eq!(names, [&serde_json::json!(work), &serde_json::json!(main)]);
+    assert!(
+        deletes
+            .iter()
+            .all(|c| c["args"].get("agent").is_none() && c["args"].get("yes").is_none())
+    );
+    for id in [&work, &main] {
+        let bare = id.trim_start_matches("agent:");
+        let note = format!(".lnk/safe/agents/transfers/moved/{bare}.toml");
+        assert!(!world.here.join(note).exists(), "{id}'s note is left");
+    }
+}
+
+/// A name with an agent here means that one, though a cloud account
+/// hosts another of the name, and nothing is sent there; the hosted
+/// one's ID chooses it.
+#[test]
+fn a_name_here_means_the_agent_here_and_an_id_chooses_the_hosted_one() {
+    let world = World::new("hosted-two-places");
+    an_agent_with_files(&world);
+    ok(&world.lnk_agent(&["create", "main", "--cloud", "host", "--yes"]));
+    let here = world.lnk_agent(&["tool", "add", "run", "--agent", "main"]);
+    let said = text(&here);
+    assert!(!said.contains("names agents in"), "{said}");
+    assert!(
+        !host_calls(&world)
+            .iter()
+            .any(|c| c["action"] == "agent.tool.add"),
+        "{said}"
+    );
+    let hosted = std::fs::read_dir(world.root.join("host/agents"))
+        .unwrap()
+        .flatten()
+        .map(|e| e.file_name().to_string_lossy().into_owned())
+        .next()
+        .unwrap();
+    ok(&world.lnk_agent(&["tool", "add", "run", "--agent", &format!("agent:{hosted}")]));
+    assert!(
+        host_calls(&world)
+            .iter()
+            .any(|c| c["action"] == "agent.tool.add" && c["resource"] == format!("agent:{hosted}"))
+    );
 }
 
 #[test]
@@ -212,6 +362,7 @@ fn a_model_key_removed_while_hosted_is_not_restored_by_a_move_back() {
                 "model",
             ])
             .env_clear()
+            .envs(link_test_kit::keychain::isolated(&world.here))
             .env("HOME", &world.here)
             .env(
                 "XDG_RUNTIME_DIR",
@@ -291,9 +442,9 @@ fn a_refused_switch_keeps_its_retained_model_key() {
 }
 
 /// An agent a cloud account hosts is talked to through that account's
-/// adapter (`agent-chat`), on the `link` connection's threads: its answer
-/// as it comes, a message that joined a running turn and a refusal said,
-/// and nothing held for the next chat.
+/// adapter as a typed call of `agent.chat.send` (`agent-call`), in a chat
+/// the account keeps: its answer as it comes, a refusal said, and nothing
+/// held for the next chat.
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
 fn a_hosted_agent_is_chatted_with_through_its_cloud() {
@@ -304,12 +455,20 @@ fn a_hosted_agent_is_chatted_with_through_its_cloud() {
         "chat", "send", "--agent", "main", "-m", "hi there", "--json",
     ]));
     let chatted: serde_json::Value = serde_json::from_str(said.lines().last().unwrap()).unwrap();
-    assert_eq!(chatted["thread"], "link:main");
+    // Named no chat, it talks in a new one the account created.
+    assert_eq!(chatted["chat"], "chat:000000000001");
     assert_eq!(chatted["answer"], "you said: hi there");
     assert_eq!(chatted["held"], serde_json::json!([]));
-    // Without --json, the answer as it comes, on its own thread.
+    // Without --json, the answer as it comes, in the chat named.
     let said = ok(&world.lnk_agent(&[
-        "chat", "send", "--agent", "main", "--chat", "work", "-m", "and now",
+        "chat",
+        "send",
+        "--agent",
+        "main",
+        "--chat",
+        "chat:000000000001",
+        "-m",
+        "and now",
     ]));
     assert!(said.contains("you said: and now"), "{said}");
     let chats = std::fs::read_to_string(world.root.join("host/chats.jsonl")).unwrap();
@@ -319,10 +478,11 @@ fn a_hosted_agent_is_chatted_with_through_its_cloud() {
         .collect();
     assert_eq!(chats.len(), 2);
     assert_eq!(chats[0]["agent"], ID);
-    assert_eq!(chats[0]["thread"], "link:main");
+    assert_eq!(chats[0]["thread"], "chat:000000000001");
     assert_eq!(chats[0]["text"], "hi there");
-    assert_eq!(chats[1]["thread"], "link:work");
-    // A thread that isn't one is refused before the cloud is asked.
+    assert_eq!(chats[1]["thread"], "chat:000000000001");
+    // A chat the agent has no chat titled is refused before a message is
+    // sent.
     let bad = world.lnk_agent(&[
         "chat", "send", "--agent", "main", "--chat", "a b", "-m", "hi",
     ]);
@@ -334,26 +494,33 @@ fn a_hosted_agent_is_chatted_with_through_its_cloud() {
             .count(),
         2
     );
-    // A message that joined a running turn: its answer stays there.
-    write(&world.root.join("host/chat-steered"), "");
-    let steered = world.lnk_agent(&["chat", "send", "--agent", "main", "-m", "more"]);
-    assert!(!steered.status.success());
-    let said = String::from_utf8_lossy(&steered.stderr);
-    assert!(
-        said.contains("joined the turn already running in link:main"),
-        "{said}"
-    );
-    std::fs::remove_file(world.root.join("host/chat-steered")).unwrap();
     // Refused there: why, as the cloud says it.
-    write(
-        &world.root.join("host/chat-refused"),
-        r#"{"why": "main is moving"}"#,
-    );
+    write(&world.root.join("host/chat-refused"), "main is moving");
     let refused = world.lnk_agent(&["chat", "send", "--agent", "main", "-m", "hi"]);
     assert!(!refused.status.success());
     let said = String::from_utf8_lossy(&refused.stderr);
     assert!(said.contains("main is moving"), "{said}");
     std::fs::remove_file(world.root.join("host/chat-refused")).unwrap();
+    // Refused for now, twice (it's moving): nothing taken, the message
+    // waits until each time the cloud said, then is answered once. The
+    // stand-in fails one sent again early.
+    write(&world.root.join("host/chat-later"), "2");
+    let said = ok(&world.lnk_agent(&["chat", "send", "--agent", "main", "-m", "meanwhile"]));
+    assert!(said.contains("your message waits"), "{said}");
+    assert!(said.contains("you said: meanwhile"), "{said}");
+    assert_eq!(
+        std::fs::read_to_string(world.root.join("host/chat-later")).unwrap(),
+        "0"
+    );
+    let chats = std::fs::read_to_string(world.root.join("host/chats.jsonl")).unwrap();
+    assert_eq!(
+        chats
+            .lines()
+            .filter(|chat| chat.contains("meanwhile"))
+            .count(),
+        1
+    );
+    std::fs::remove_file(world.root.join("host/chat-later")).unwrap();
     // Ctrl-C while it answers: the chat stops waiting, says so, and its
     // adapter ends with it.
     write(&world.root.join("host/chat-stalls"), "");
@@ -384,7 +551,7 @@ fn a_hosted_agent_is_chatted_with_through_its_cloud() {
     let stopped = chatting.wait_with_output().unwrap();
     assert_eq!(stopped.status.code(), Some(130));
     let said = String::from_utf8_lossy(&stopped.stderr);
-    assert!(said.contains("in its conversation where it runs"), "{said}");
+    assert!(said.contains("It goes on where it runs"), "{said}");
     // SAFETY: signal 0 only asks whether the process is there.
     let gone = || unsafe { libc::kill(adapter, 0) } != 0;
     let started = std::time::Instant::now();
@@ -397,11 +564,49 @@ fn a_hosted_agent_is_chatted_with_through_its_cloud() {
     }
     std::fs::remove_file(world.root.join("host/chat-stalls")).unwrap();
     // A host whose adapter fails: said, nonzero.
-    write(&world.root.join("host/fail-agent-chat"), "no chat today\n");
+    write(&world.root.join("host/fail-agent-call"), "no chat today\n");
     let failed = world.lnk_agent(&["chat", "send", "--agent", "main", "-m", "hi"]);
     assert!(!failed.status.success());
     let said = String::from_utf8_lossy(&failed.stderr);
-    assert!(said.contains("agent-chat failed"), "{said}");
+    assert!(said.contains("agent-call failed"), "{said}");
+}
+
+/// An account that keeps a conversation's messages alone says how many
+/// images and documents it left behind, and the move says so once.
+#[test]
+fn a_move_to_a_cloud_says_what_stayed_behind() {
+    let world = World::new("hosted-attachments");
+    an_agent_with_files(&world);
+    write(&world.root.join("host/attachments-left.json"), "2\n");
+    let said = ok(&world.lnk_agent(&["move", "--cloud", "host", "--yes"]));
+    let told = "2 images and documents sent in main's chats stayed behind.";
+    assert_eq!(said.matches(told).count(), 1, "{said}");
+    assert!(
+        said.contains("main runs on your cloud account host now"),
+        "{said}"
+    );
+}
+
+/// An account that hosts agents connects them itself, so what the agent
+/// was connected to here doesn't answer there: said once, with the command
+/// that connects it. An agent with Slack once moved, and nobody was told it had
+/// gone quiet.
+#[test]
+fn a_move_to_a_cloud_says_which_connection_to_connect_there() {
+    let world = World::new("hosted-connections");
+    an_agent_with_files(&world);
+    let settings = world.here.join("Link/Safe/Agents/main/agent.toml");
+    let connected = std::fs::read_to_string(&settings).unwrap()
+        + "\n[connections.telegram.settings]\nbot_token = \"7:bot\"\n\
+           [connections.telegram.about]\ntitle = \"Telegram\"\nsecret_fields = [\"bot_token\"]\n";
+    write(&settings, &connected);
+    let said = ok(&world.lnk_agent(&["move", "--cloud", "host", "--yes"]));
+    let told = "main doesn't answer on telegram there yet.";
+    assert_eq!(said.matches(told).count(), 1, "{said}");
+    assert!(
+        said.contains("lnk agent connect telegram --agent main"),
+        "{said}"
+    );
 }
 
 /// To a cloud account that hosts agents and back: the copy and the
@@ -471,7 +676,18 @@ fn an_agent_moves_to_a_cloud_that_hosts_agents_and_back() {
             .count()
     };
     let asked_first = asked();
-    // An answer without its agents says nothing of them: the account is
+    // One no command names is said to run there, with what brings it back.
+    for command in ["start", "restart", "acp"] {
+        let refused = world.lnk_agent(&[command]);
+        let said = text(&refused);
+        assert!(!refused.status.success(), "{command}: {said}");
+        assert!(!said.contains("went wrong"), "{command}: {said}");
+        assert!(
+            said.contains("lnk agent move here --agent main brings it back"),
+            "{command}: {said}"
+        );
+    }
+    // A list it fails says nothing of its agents: the account is
     // unreached, never answered.
     write(&world.root.join("host/silent-agent-list"), "");
     let listed = ok_stdout(&world.lnk_agent(&["list", "--json"]));
@@ -487,15 +703,6 @@ fn an_agent_moves_to_a_cloud_that_hosts_agents_and_back() {
     );
     std::fs::remove_file(world.root.join("host/silent-agent-list")).unwrap();
     assert_eq!(asked(), asked_first);
-    // It runs no programs there: `run` is refused, saying why and how
-    // to get it back.
-    let run = world.lnk_agent(&["tool", "add", "run", "--agent", "main"]);
-    assert!(!run.status.success());
-    let said = String::from_utf8_lossy(&run.stderr);
-    assert!(
-        said.contains("without running programs") && said.contains("lnk agent move here"),
-        "{said}"
-    );
     // Backed up there, never stopped; restored there to that backup.
     write(&hosted.join("files/work/plan.md"), "first plan");
     let backed = ok(&world.lnk_agent(&["backup", "--agent", "main", "--yes"]));
@@ -575,7 +782,7 @@ fn an_agent_moves_to_a_cloud_that_hosts_agents_and_back() {
         .and_then(|mut child| {
             use std::io::Write;
             child.stdin.take().unwrap().write_all(
-                br#"{"connection":"telegram","chat":"42","from":"42","text":"stale","generation":"ffffffffffffffffffffffffffffffff","schema":1}
+                br#"{"id":"stale-1","connection":"telegram","chat":"42","from":"42","text":"stale","generation":"ffffffffffffffffffffffffffffffff","schema":1}
 "#,
             )?;
             child.wait_with_output()
@@ -596,7 +803,7 @@ fn an_agent_moves_to_a_cloud_that_hosts_agents_and_back() {
     );
     // Asked again before it starts: still kept, once.
     let again = ok(&world.lnk_agent(&["deliver", "--agent", "main"]));
-    assert!(again.contains("0 message(s) wait for main"), "{again}");
+    assert!(again.contains("1 message(s) wait for main"), "{again}");
     assert_eq!(std::fs::read_to_string(&kept).unwrap(), held);
     assert_eq!(
         host_log(&world)[6..],
@@ -643,175 +850,8 @@ fn an_agent_moves_to_a_cloud_that_hosts_agents_and_back() {
     );
 }
 
-/// The command line uses the same collection transfer as a hosted service.
-#[test]
-fn sqlite_conversations_notes_and_schedules_move_to_a_host_and_back() {
-    use link_store_contract::store::{Agent, Driver, Job, Place, Store};
-    let world = World::new("sqlite-hosted");
-    an_agent_with_files(&world);
-    let config = world.here.join("Link/Safe/Agents/main/agent.toml");
-    crate::common::set_record(
-        &world.here,
-        "main",
-        "identity.toml",
-        "owner",
-        serde_json::json!({"kind": "machine-user", "user": "tester", "machine": "computer"}),
-    );
-    let own = world.here.join("Link/Agents/main/agent");
-    // A driver keeps what it keeps in the agent's data's `chats/`.
-    let data = world.here.join(".lnk/data/agents/main");
-    std::fs::create_dir_all(data.join("chats")).unwrap();
-    let settings = std::fs::read_to_string(&config).unwrap();
-    write(
-        &config,
-        &link_agent::settings::configuration::with_behavior(
-            &settings,
-            "schema = 1\n[storage]\nconversations = \"sqlite\"\ninstructions = \"sqlite\"\nschedule = \"sqlite\"\nmemory = \"sqlite\"\n",
-        )
-        .unwrap(),
-    );
-    let program = link_test_kit::programs().join("lnk-sqlite-store");
-    let source = Driver::at("sqlite", program, &data.join("chats"));
-    let whose = Agent {
-        id: ID.into(),
-        owner: "tester@computer".into(),
-    };
-    source
-        .append(
-            &whose,
-            "task:1",
-            &serde_json::json!({"seq":1,"role":"user","text":"saved in SQLite"}),
-        )
-        .unwrap();
-    source
-        .tools_narrow(&whose, "task:1", &["memory__search".into()])
-        .unwrap();
-    source
-        .file_write(&whose, "memory/notes.md", b"Likes tea.", 0)
-        .unwrap();
-    source
-        .job_put(
-            &whose,
-            Place::Waiting,
-            &Job {
-                id: "morning".into(),
-                due: 1_800_000_000,
-                spec: serde_json::json!({"text":"wake"}),
-            },
-        )
-        .unwrap();
-    source.job_set_day(&whose, 20_000, 7).unwrap();
-    // The receiving machine supports file alone. The preference stays in the spec.
-    write(
-        &world.here.join(".lnk/safe/agents/policy.toml"),
-        "schema = 1\n[storage]\nconversations = [\"sqlite\", \"file\"]\ninstructions = [\"sqlite\", \"file\"]\nschedule = [\"sqlite\", \"file\"]\nmemory = [\"sqlite\", \"file\"]\n",
-    );
-    ok(&world.lnk_agent(&["move", "--cloud", "host", "--yes"]));
-    let hosted = world.root.join(format!("host/agents/{ID}"));
-    assert!(hosted.join("schedule/waiting/morning.json").exists());
-    assert!(!hosted.join("files/chats/events.sqlite").exists());
-    // Bring the same data back through the file driver's import.
-    write(
-        &world.here.join(".lnk/safe/agents/policy.toml"),
-        "schema = 1\n[storage]\nconversations = [\"file\"]\ninstructions = [\"file\"]\nschedule = [\"file\"]\nmemory = [\"file\"]\n",
-    );
-    ok(&world.lnk_agent(&["move", "--here", "--agent", "main", "--no-start"]));
-    let dest = link_store_contract::store::file::Folder::at(&own, &data, ID).unwrap();
-    assert_eq!(dest.read(&whose, "task:1", 1).unwrap().len(), 1);
-    assert_eq!(
-        dest.tools_read(&whose, "task:1").unwrap(),
-        Some(vec!["memory__search".into()])
-    );
-    assert_eq!(
-        dest.file_read(&whose, "memory/notes.md")
-            .unwrap()
-            .unwrap()
-            .0,
-        b"Likes tea."
-    );
-    // The schedule lands where its scheduler keeps it, its own folder.
-    let kept = data.join(link_store_contract::storage::Collection::Schedule.directory());
-    let schedule = link_store_contract::store::file::Folder::at(&kept, &kept, ID).unwrap();
-    assert_eq!(
-        schedule.job_list(&whose, Place::Waiting).unwrap()[0].id,
-        "morning"
-    );
-    assert_eq!(schedule.job_day(&whose).unwrap(), (20_000, 7));
-    let spec =
-        std::fs::read_to_string(world.here.join("Link/Safe/Agents/main/agent.toml")).unwrap();
-    assert!(spec.contains("sqlite"));
-}
-
-/// A move to an account that fails at its switch, the account not saying
-/// it's over (`agent-abort` failing): the far copy isn't counted gone,
-/// since an account starts the agent as it takes the switch, so it stays
-/// stopped here, and the journal keeps the move for the next start here
-/// to finish.
-#[test]
-fn a_move_to_an_account_that_doesnt_end_it_is_finished_later() {
-    let world = World::new("hosted-abort-to");
-    an_agent_with_files(&world);
-    write(&world.root.join("host/fail-agent-receive-switch"), "no\n");
-    write(&world.root.join("host/fail-agent-abort"), "not now\n");
-    let failed = world.lnk_agent(&["move", "--cloud", "host", "--yes"]);
-    let said = format!(
-        "{}{}",
-        String::from_utf8_lossy(&failed.stdout),
-        String::from_utf8_lossy(&failed.stderr)
-    );
-    assert!(!failed.status.success(), "{said}");
-    assert!(
-        said.contains("may run on your cloud account host"),
-        "{said}"
-    );
-    assert!(said.contains("stays stopped on this computer"), "{said}");
-    let journal = world
-        .here
-        .join(format!(".lnk/safe/agents/transfers/moving/{ID}.toml"));
-    assert!(journal.exists());
-    std::fs::remove_file(world.root.join("host/fail-agent-receive-switch")).unwrap();
-    std::fs::remove_file(world.root.join("host/fail-agent-abort")).unwrap();
-    let started = world.lnk_agent(&["start"]);
-    let started = crate::moving::text(&started);
-    assert!(
-        started.contains("nothing of it is left on your cloud account host"),
-        "{started}"
-    );
-    assert!(!journal.exists());
-    assert_eq!(host_log(&world).last().unwrap(), "agent-abort");
-}
-
-/// A move from an account that fails, the account not saying the agent
-/// answers there again: the journal keeps the move, and the next move
-/// tells it again before it moves the agent.
-#[test]
-fn a_move_from_an_account_that_doesnt_end_it_is_finished_by_the_next() {
-    let world = World::new("hosted-abort-from");
-    an_agent_with_files(&world);
-    ok(&world.lnk_agent(&["move", "--cloud", "host", "--yes"]));
-    write(&world.root.join("host/fail-agent-send-switch"), "no\n");
-    write(&world.root.join("host/fail-agent-abort"), "not now\n");
-    let failed = world.lnk_agent(&["move", "--here", "--agent", "main", "--no-start"]);
-    let said = crate::moving::text(&failed);
-    assert!(!failed.status.success(), "{said}");
-    assert!(
-        said.contains("didn't say main answers there again"),
-        "{said}"
-    );
-    let journal = world
-        .here
-        .join(format!(".lnk/safe/agents/transfers/moving/{ID}.toml"));
-    assert!(journal.exists());
-    std::fs::remove_file(world.root.join("host/fail-agent-send-switch")).unwrap();
-    std::fs::remove_file(world.root.join("host/fail-agent-abort")).unwrap();
-    let moved = ok(&world.lnk_agent(&["move", "--here", "--agent", "main", "--no-start"]));
-    assert!(moved.contains("An earlier move of main"), "{moved}");
-    assert!(moved.contains("main runs on this computer now"), "{moved}");
-    assert!(!journal.exists());
-}
-
 /// What a command printed for a program to read, on its stdout.
-fn ok_stdout(output: &std::process::Output) -> String {
+pub(super) fn ok_stdout(output: &std::process::Output) -> String {
     assert!(
         output.status.success(),
         "{}",

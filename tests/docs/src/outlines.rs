@@ -2,7 +2,7 @@
 //! retain curator order with address-derived nesting, and rank README reading children by
 //! the same completed outline that the writer persists.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 
 use crate::md::link_path;
@@ -475,12 +475,20 @@ fn resolve(
     seen: &mut BTreeSet<PathBuf>,
 ) -> Result<(), String> {
     let mut external = BTreeSet::new();
+    // Each page's address, the first that shows it.
+    let mut addresses: HashMap<&Path, &str> = HashMap::new();
+    for (address, files) in &tree.pages {
+        for file in files {
+            addresses.entry(file).or_insert(address);
+        }
+    }
     fn visit(
         tree: &Tree,
         outline: &Path,
         nodes: &mut [Node],
         seen: &mut BTreeSet<PathBuf>,
         external: &mut BTreeSet<String>,
+        addresses: &HashMap<&Path, &str>,
     ) -> Result<(), String> {
         for node in nodes {
             let target = crate::md::target_path(&node.target);
@@ -510,10 +518,9 @@ fn resolve(
                 if tree.dirs.contains(&file) {
                     file.push("README.md");
                 }
-                let address = tree
-                    .pages
-                    .iter()
-                    .find_map(|(address, files)| files.contains(&file).then_some(address.clone()));
+                let address = addresses
+                    .get(file.as_path())
+                    .map(|address| address.to_string());
                 if address.is_none() {
                     return Err(format!(
                         "{}: dangling or non-page target {}",
@@ -533,11 +540,11 @@ fn resolve(
                     file.display()
                 ));
             }
-            visit(tree, outline, &mut node.children, seen, external)?;
+            visit(tree, outline, &mut node.children, seen, external, addresses)?;
         }
         Ok(())
     }
-    visit(tree, outline, nodes, seen, &mut external)
+    visit(tree, outline, nodes, seen, &mut external, &addresses)
 }
 
 fn insert(nodes: &mut Vec<Node>, node: Node) {

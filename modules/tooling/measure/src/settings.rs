@@ -97,10 +97,50 @@ pub fn saved() -> link_files::upgrade::Saved {
 pub fn yours() -> anyhow::Result<Written> {
     let path = path()?;
     match std::fs::read_to_string(&path) {
-        Ok(text) => link_files::saved::parse(&text).within(format!("reading {}", path.display())),
+        Ok(text) => read(&text).within(format!("reading {}", path.display())),
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(Written::default()),
         Err(err) => Err(err).within(format!("reading {}", path.display())),
     }
+}
+
+/// `text`, your settings, whose keys (a header's) never show in an error.
+fn read(text: &str) -> anyhow::Result<Written> {
+    let now = advanced(text)?;
+    placed(text, &now).map_err(|err| match refused(&now) {
+        Some(why) => err.context(why),
+        None => err,
+    })
+}
+
+/// `text`, your settings, at the current schema: read as TOML first, whose
+/// own errors show the line they're of.
+fn advanced(text: &str) -> anyhow::Result<String> {
+    placed::<toml::Table>(text, text)?;
+    link_files::saved::advance::<Written>(text)
+}
+
+/// `now`, `text` or what became of it, parsed: an error names the line of
+/// `text` that isn't as it should be, never what's there, which may be a
+/// key.
+fn placed<T: serde::de::DeserializeOwned>(text: &str, now: &str) -> anyhow::Result<T> {
+    toml::from_str(now).map_err(|err| {
+        let wrong = err.span().and_then(|span| {
+            let line = now.get(..span.start)?.matches('\n').count();
+            let wrong = now.lines().nth(line)?;
+            text.lines().position(|line| line == wrong)
+        });
+        match wrong {
+            Some(line) => anyhow::anyhow!("line {} isn't as it should be", line + 1),
+            None => anyhow::anyhow!("a value isn't as it should be"),
+        }
+    })
+}
+
+/// Why the endpoint in `text` is refused, when it is, its login left out.
+fn refused(text: &str) -> Option<String> {
+    let url = placed::<toml::Table>(text, text).ok()?; // It parsed before.
+    let url = url.get("export")?.get("url")?.as_str()?;
+    url.parse::<link_fetch::SendUrl>().err()
 }
 
 /// Your settings but their endpoint, for `lnk measure export set`, which
@@ -117,9 +157,9 @@ pub fn yours_but_export() -> anyhow::Result<Written> {
 
 /// `text`, your settings, without their endpoint.
 fn but_export(text: &str) -> anyhow::Result<Written> {
-    let mut table: toml::Table = toml::from_str(&link_files::saved::advance::<Written>(text)?)?;
+    let mut table: toml::Table = placed(text, &advanced(text)?)?;
     table.remove("export");
-    Ok(table.try_into()?)
+    placed(text, &toml::to_string(&table)?)
 }
 
 /// Writes `written` as your settings, only yours to read.
@@ -265,6 +305,35 @@ mod tests {
         .unwrap();
         assert!(kept.export.is_none());
         assert_eq!(kept.every.as_deref(), Some("5s"));
+    }
+
+    /// A key in the settings never shows in what's said of them, whatever
+    /// is wrong and wherever they're read: only the line is named.
+    #[test]
+    fn a_broken_header_is_named_by_its_line_alone() {
+        let text = |header: &str| {
+            format!(
+                "schema = 1\nevery = \"5s\"\n\n[export]\nurl = \"https://a.example\"\n\n\
+                 [export.headers]\n{header}\n"
+            )
+        };
+        for header in [
+            "x-api-key = \"hunter-two",
+            "x-api-key = hunter-two",
+            "x-api-key   = ['hunter-two']  # rotated",
+            "\"x-api-key: hunter-two\"",
+        ] {
+            let err = format!("{:#}", read(&text(header)).unwrap_err());
+            assert!(!err.contains("hunter"), "{header}: {err}");
+            assert!(err.contains("line 8"), "{header}: {err}");
+        }
+        let err = but_export(&text("x-api-key = \"hunter-two")).unwrap_err();
+        assert!(!format!("{err:#}").contains("hunter"), "{err:#}");
+        // An endpoint refused says why, its login left out.
+        let err = read("schema = 1\n[export]\nurl = \"http://me:hunter@a.example\"\n").unwrap_err();
+        let err = format!("{err:#}");
+        assert!(err.contains("line 3") && err.contains("login"), "{err}");
+        assert!(!err.contains("hunter"), "{err}");
     }
 
     #[test]

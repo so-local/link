@@ -77,7 +77,7 @@ less, and never more than `token_life_max`.
 
 ## Prefixes
 
-Every secret IAM makes opens with a prefix naming its type, never who
+Every generated secret opens with a prefix naming its type, never who
 holds it, so a person reading one knows what it is and a secret scanner
 finds it. The prefixes are declared once, in `src/prefixes.toml`, and
 whatever reads a secret strips its prefix in one place, so the JWT

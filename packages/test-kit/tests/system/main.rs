@@ -54,7 +54,7 @@ fn a_test_has_a_new_home_of_its_own() {
 #[test]
 fn the_runner_ends_a_hang_and_says_each_failure() {
     let home = link_test_kit::TempDir::new("runner");
-    let output = link_test_kit::env::command(std::env::current_exe().unwrap(), &home)
+    let output = link_test_kit::env::command(link_secretive::process::program().unwrap(), &home)
         .args(["fixture::", "--include-ignored"])
         .env(FIXTURE, "1")
         // The fixtures' deadline: 300 seconds times 0.01.
@@ -64,13 +64,15 @@ fn the_runner_ends_a_hang_and_says_each_failure() {
     let said = String::from_utf8_lossy(&output.stdout);
     assert_eq!(output.status.code(), Some(101), "{said}");
     for line in [
-        "running 4 tests",
+        "running 5 tests",
         "test fixture::fails ... FAILED",
         "test fixture::hangs ... FAILED",
         "test fixture::passes ... ok",
         "the fixture failed on purpose",
         "the runner ended fixture::hangs at its deadline of 3s",
-        "test result: FAILED. 2 passed; 2 failed; 0 ignored; 0 measured;",
+        "fixture::skips: skipping, as it lacks a capability: it's a fixture",
+        "1 test passed without what it needs here, so it checked nothing that needs it",
+        "test result: FAILED. 3 passed; 2 failed; 0 ignored; 0 measured;",
     ] {
         assert!(said.contains(line), "no {line:?} in:\n{said}");
     }
@@ -88,6 +90,12 @@ const FIXTURE: &str = "LNK_TEST_KIT_RUNNER_FIXTURE";
 
 mod fixture {
     use super::*;
+
+    #[test]
+    #[ignore = "a fixture of the_runner_ends_a_hang_and_says_each_failure"]
+    fn skips() {
+        link_test_kit::gate::lacks("a capability", "it's a fixture", None);
+    }
 
     fn wanted() -> bool {
         std::env::var_os(FIXTURE).is_some()

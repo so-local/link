@@ -17,6 +17,36 @@ pub fn teams_of(id: &str) -> anyhow::Result<Vec<link_agent_spec::Team>> {
     Ok(teams()?.into_iter().filter(|team| team.has(id)).collect())
 }
 
+/// A team's file that can't be read, and why.
+pub struct Unread {
+    /// The team it's named after.
+    pub team: String,
+    pub path: PathBuf,
+    pub why: anyhow::Error,
+}
+
+/// The teams whose files list agent `id`, by name, and the files that
+/// can't be read, which may list it: for its delete, which one broken
+/// file must not stop.
+pub fn teams_read(id: &str) -> anyhow::Result<(Vec<link_agent_spec::Team>, Vec<Unread>)> {
+    let (mut teams, mut unread) = (Vec::new(), Vec::new());
+    for path in toml_files(&teams_dir())? {
+        match team_at(&path) {
+            Ok(team) if team.has(id) => teams.push(team),
+            Ok(_) => {}
+            Err(why) => unread.push(Unread {
+                team: path
+                    .file_stem()
+                    .map(|stem| stem.to_string_lossy().into_owned())
+                    .unwrap_or_default(),
+                path,
+                why,
+            }),
+        }
+    }
+    Ok((teams, unread))
+}
+
 /// An error, the whole team's move, when agent `id`, on a team kept on
 /// this machine, goes `to` alone and that can't keep the team's
 /// guarantees ([`link_agent_team::moving::check`]): asked before
@@ -117,6 +147,31 @@ pub fn team_path(name: &str) -> PathBuf {
 /// folder (`shared`) by default and what its tools keep.
 pub fn team_dir(name: &str) -> PathBuf {
     link_agent_contract::teams_dir().join(name)
+}
+
+/// Whether `shared`, as team `team`'s shared folder, would be, hold or lie
+/// in any team's own folder ([`team_dir`]), where Link keeps what it knows
+/// of the team: a member granted it could change that. Only the `shared`
+/// one Link makes in the team's own is not. Asked of the path as it's
+/// written and of where it really is.
+pub fn over_a_teams_own(team: &str, shared: &Path) -> bool {
+    let root = link_agent_contract::teams_dir();
+    let over = |root: &Path, shared: &Path| {
+        shared != root.join(team).join("shared")
+            && (shared.starts_with(root) || root.starts_with(shared))
+    };
+    over(&root, shared) || over(&really(&root), &really(shared))
+}
+
+/// Where `path` really is: the longest part of it that's there resolved,
+/// and the rest as it's written.
+fn really(path: &Path) -> PathBuf {
+    path.ancestors()
+        .find_map(|there| {
+            let real = there.canonicalize().ok()?;
+            Some(real.join(path.strip_prefix(there).ok()?))
+        })
+        .unwrap_or_else(|| path.to_path_buf())
 }
 
 /// Team `name`, from its file.
@@ -241,30 +296,49 @@ pub fn teams_except(name: &str) -> anyhow::Result<Vec<link_agent_spec::Team>> {
     teams_except_in(&teams_dir(), Some(name))
 }
 
-fn teams_except_in(dir: &Path, except: Option<&str>) -> anyhow::Result<Vec<link_agent_spec::Team>> {
+/// Every team's file here, in order.
+pub fn team_paths() -> anyhow::Result<Vec<PathBuf>> {
+    toml_files(&teams_dir())
+}
+
+/// Every `.toml` file in `dir`, in order: none when it's missing.
+pub(crate) fn toml_files(dir: &Path) -> anyhow::Result<Vec<PathBuf>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(err) => return Err(err).within(format!("reading {}", dir.display())),
     };
-    let mut teams = Vec::new();
+    let mut files = Vec::new();
     for entry in entries {
         let path = entry?.path();
-        if path.extension().is_none_or(|e| e != "toml") {
-            continue;
+        if path.extension().is_some_and(|e| e == "toml") {
+            files.push(path);
         }
+    }
+    files.sort();
+    Ok(files)
+}
+
+/// The team the file `path` is.
+fn team_at(path: &Path) -> anyhow::Result<link_agent_spec::Team> {
+    let text = read_spec_text(path)?;
+    let team = link_agent_spec::parse_team(&text).within(format!("in {}", path.display()))?;
+    ensure!(
+        path.file_stem().is_some_and(|stem| *stem == *team.name),
+        "{} names team {}: a team's file is named after it",
+        path.display(),
+        team.name
+    );
+    Ok(team)
+}
+
+fn teams_except_in(dir: &Path, except: Option<&str>) -> anyhow::Result<Vec<link_agent_spec::Team>> {
+    let mut teams = Vec::new();
+    for path in toml_files(dir)? {
         if except.is_some_and(|name| path.file_stem().is_some_and(|stem| stem == name)) {
             continue;
         }
-        let text = read_spec_text(&path)?;
-        let team = link_agent_spec::parse_team(&text).within(format!("in {}", path.display()))?;
-        ensure!(
-            path.file_stem().is_some_and(|stem| *stem == *team.name),
-            "{} names team {}: a team's file is named after it",
-            path.display(),
-            team.name
-        );
-        teams.push(team);
+        teams.push(team_at(&path)?);
     }
     teams.sort_by(|a, b| a.name.cmp(&b.name));
     with_services(&mut teams, &services_here());
@@ -286,7 +360,26 @@ pub struct TeamReach {
     /// Each of its teams whose folder an account hosting agents keeps:
     /// reached through the agent's files bridge, never as a folder here.
     pub hosted: Vec<HostedReach>,
+    /// Each folder it's granted and doesn't reach, said at its start.
+    pub left_out: Vec<LeftOut>,
 }
+
+/// A folder of a team's that a grant of an agent's doesn't reach.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LeftOut {
+    pub team: String,
+    pub folder: PathBuf,
+    pub why: &'static str,
+}
+
+/// Why a granted folder that's no folder now is left out.
+const REPLACED: &str = "It's a link or a file now, not a folder, and Link follows no link there. \
+                        Put a folder in its place, and the agent has it from its next start.";
+
+/// Why all of a shared folder is left out.
+const UNSHAREABLE: &str = "The team's file names a shared folder that would open what Link, the \
+                           system or an agent keeps to itself. Name another in the team's \
+                           specification, and apply it.";
 
 /// A team whose folder an account hosting agents keeps, as an agent
 /// here reaches it: through its files bridge, which hands each call to
@@ -429,17 +522,46 @@ fn reach_of(
         if unsafe_files(&shared).is_some()
             || shared.starts_with(&agents)
             || agents.starts_with(&shared)
+            || over_a_teams_own(&team.name, &shared)
         {
+            reach.left_out.push(LeftOut {
+                team: team.name.clone(),
+                folder: shared,
+                why: UNSHAREABLE,
+            });
             continue;
+        }
+        // One a member that writes the whole folder replaced, with a link
+        // or a file, is left out, never followed: the rest is reached.
+        let mut folders = folders.clone();
+        for names in [&mut folders.write, &mut folders.read] {
+            names.retain(|name| {
+                let path = shared.join(name);
+                let kept = name == link_harness_contract::harness::WHOLE || is_folder(&path);
+                if !kept {
+                    reach.left_out.push(LeftOut {
+                        team: team.name.clone(),
+                        folder: path,
+                        why: REPLACED,
+                    });
+                }
+                kept
+            });
         }
         let (write, read) = folders.paths(&shared);
         reach.write.extend(write);
         reach.read.extend(read);
-        reach
-            .teams
-            .push((team.name.clone(), shared, folders.clone()));
+        reach.teams.push((team.name.clone(), shared, folders));
     }
     reach
+}
+
+/// Whether `path` is a folder itself, no link to one, or isn't there yet.
+fn is_folder(path: &Path) -> bool {
+    match path.symlink_metadata() {
+        Ok(there) => there.is_dir(),
+        Err(err) => err.kind() == std::io::ErrorKind::NotFound,
+    }
 }
 
 #[cfg(test)]

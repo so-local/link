@@ -6,7 +6,7 @@ use serde_json::Value;
 
 #[tokio::test]
 async fn saved_notes_reach_discord_and_fresh_chats_after_history_is_deleted() {
-    let world = turns::world("notes-across-chats").await;
+    let world = turns::world_with_notepad("notes-across-chats", None).await;
     let bridge = Bridge {
         agent: "main".into(),
         endpoint: world.endpoint.clone(),
@@ -18,7 +18,7 @@ async fn saved_notes_reach_discord_and_fresh_chats_after_history_is_deleted() {
     let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     ask(
         &bridge,
-        "link:main",
+        "chat:mainmainmain",
         "CLI-only transcript marker",
         &progress,
     )
@@ -30,14 +30,14 @@ async fn saved_notes_reach_discord_and_fresh_chats_after_history_is_deleted() {
     let history = world
         .root
         .join("files/chats")
-        .join(Thread::new("link:main").unwrap().folder());
+        .join(Thread::new("chat:mainmainmain").unwrap().folder());
     std::fs::remove_dir_all(history).unwrap();
-    for thread in ["discord:12345", "link:fresh"] {
+    for thread in ["discord:12345", "chat:freshfreshfr"] {
         ask(&bridge, thread, "What do you know about me?", &progress)
             .await
             .unwrap();
     }
-    let asked = world.asked.lock().unwrap();
+    let asked = world.asked.asked();
     assert_eq!(asked.len(), 3);
     for request in &asked[1..] {
         let system = request["messages"][0]["content"].as_str().unwrap();
@@ -67,13 +67,13 @@ async fn unsaved_facts_in_one_chat_do_not_become_another_chats_memory() {
     let (progress, _) = tokio::sync::watch::channel(link_connection_contract::Progress::default());
     ask(
         &bridge,
-        "link:first",
+        "chat:firstfirstfi",
         "My name is UnrecordedMika and my favorite color is UnrecordedTeal.",
         &progress,
     )
     .await
     .unwrap();
-    for thread in ["discord:12345", "link:second"] {
+    for thread in ["discord:12345", "chat:secondsecond"] {
         ask(
             &bridge,
             thread,
@@ -83,7 +83,7 @@ async fn unsaved_facts_in_one_chat_do_not_become_another_chats_memory() {
         .await
         .unwrap();
     }
-    let asked = world.asked.lock().unwrap();
+    let asked = world.asked.asked();
     assert_eq!(asked.len(), 3);
     assert!(asked[0].to_string().contains("UnrecordedMika"));
     for request in &asked[1..] {

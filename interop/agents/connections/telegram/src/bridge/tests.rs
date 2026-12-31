@@ -59,6 +59,10 @@ async fn send_refuses_a_chat_not_the_owners() {
             "{chat}: {err}"
         );
     }
+    // Asked with nothing to send, it says as much, and asks Telegram nothing.
+    let asked = async |chat: &str| send(bridge.duplicate(), chat.into(), String::new()).await;
+    assert!(asked("42").await.unwrap().messages.is_empty());
+    asked("43").await.unwrap_err();
 }
 
 fn me() -> Me {
@@ -78,6 +82,7 @@ fn only_the_owners_direct_messages() {
     assert_eq!(
         owners(&message(42, "private", false), &[42], &me()),
         Some(Message {
+            forward: false,
             question_reply: None,
             event_id: String::new(),
             chat: 42,
@@ -190,6 +195,7 @@ fn the_owners_mention_in_a_group_is_carried_without_it() {
     };
     let carried = |text: &str| {
         Some(Message {
+            forward: false,
             question_reply: None,
             event_id: "7".into(),
             chat: -1001234567890,

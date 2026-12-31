@@ -78,9 +78,12 @@ workspace = true
 
 [dev-dependencies]
 link-test-kit.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
 link-agent-contract = { workspace = true, features = ["test-support"] }
 link-store-contract = { workspace = true, features = ["test-support"] }
 link-core = { workspace = true}
+# The one model stand-in, for the tests' models.
+link-model-stand-in.workspace = true
 reqwest = { version = "0.13", default-features = false, features = ["stream", "rustls-no-provider", "json"] }
 # The kit every harness is checked with, from the core.
 link-harness-conformance = { workspace = true }

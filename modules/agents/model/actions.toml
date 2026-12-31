@@ -35,7 +35,7 @@ surfaces = ["cli"]
 output = "stream"
 stream = true
 next = ["model.model.list"]
-fail = ["model.model.list", "agent.model.status"]
+fail = ["measure.measure.list", "model.model.list", "agent.model.status"]
 
 [actions."model.model.chat".args]
 json = { x-link-cli = { shared = "json" } }
@@ -60,7 +60,7 @@ role = "secondary"
 surfaces = ["cli"]
 output = "context"
 next = ["model.model.list"]
-fail = ["model.model.list", "agent.model.status"]
+fail = ["measure.measure.list", "model.model.list", "agent.model.status"]
 
 [actions."model.model.context".args]
 chat = { type = "string", description = "The chat to report, as the list of chats names it (default: the latest)" }
@@ -80,7 +80,7 @@ role = "secondary"
 surfaces = ["cli"]
 output = "counted"
 next = ["model.model.list"]
-fail = ["model.model.list", "agent.model.status"]
+fail = ["measure.measure.list", "model.model.list", "agent.model.status"]
 
 [actions."model.model.count".args]
 json = { x-link-cli = { shared = "json" } }
@@ -99,7 +99,7 @@ role = "secondary"
 surfaces = ["cli"]
 output = "embedded"
 next = ["model.model.list"]
-fail = ["model.model.list", "agent.model.status"]
+fail = ["measure.measure.list", "model.model.list", "agent.model.status"]
 
 [actions."model.model.embed".args]
 json = { x-link-cli = { shared = "json" } }
@@ -118,7 +118,7 @@ Install a model (and Ollama, if it's missing)
 Asks before installing Ollama. Without a model, installs the one `lnk
 model list --fit` picks for this machine.
 """
-docs = "/agents/models#install"
+docs = "/agents/models#run-a-model-on-your-computer"
 role = "primary"
 surfaces = ["cli"]
 output = "core.report"
@@ -140,7 +140,7 @@ docs = "/agents/models#list"
 role = "primary"
 surfaces = ["cli"]
 output = "names"
-next = ["model.model.serve", "model.model.install", "model.model.delete", "model.runtime.add", "model.model.show"]
+next = ["model.model.serve", "model.model.install", "model.model.delete", "model.runtime.add", "model.model.show", "model.provider.set", "model.recommendations.list"]
 fail = ["model.model.list"]
 
 [actions."model.model.list".args]
@@ -209,6 +209,25 @@ fail = ["model.runtime.list", "model.runtime.add", "model.model.list"]
 [actions."model.runtime.remove".args]
 name = { type = "string", description = "The name `lnk model runtime add` gave it (`lnk model runtime list`)", required = true, x-link-cli = { position = 1 } }
 
+[actions."model.provider.set"]
+description = """
+Set what answers a hosted provider's models: the provider, or the stand-in
+
+With `--kind stand-in`, every model the provider names answers on this
+machine from the stand-in model, with no key, no network and nothing
+spent, and keeps its ID, so an agent's specification doesn't change. `--kind hosted` sends them to the provider again.
+"""
+docs = "/agents/models/providers#the-stand-in"
+role = "secondary"
+surfaces = ["cli"]
+output = "core.report"
+next = ["model.model.list", "agent.agent.start"]
+fail = ["model.provider.set"]
+
+[actions."model.provider.set".args]
+provider = { shape = "hosted-provider", description = "The hosted provider: anthropic, openai or openrouter", required = true, x-link-cli = { position = 1 } }
+kind = { shape = "provider-kind", description = "What answers its models: hosted, the provider itself, or stand-in, the stand-in model on this machine", required = true }
+
 [actions."model.model.serve"]
 description = """
 Serve a model's OpenAI-compatible API on a local port
@@ -243,7 +262,7 @@ add, or a figure you correct, in ~/.lnk/safe/models/facts.toml, as
 or no) and price = { input, output, cached } in dollars a million tokens.
 Each harness is handed its agent's model's.
 """
-docs = "/agents/models/guide#where-things-live"
+docs = "/agents/models#where-things-live"
 role = "secondary"
 surfaces = ["cli"]
 output = "shown"
@@ -267,7 +286,7 @@ role = "secondary"
 surfaces = ["cli"]
 output = "heard"
 next = ["model.model.list"]
-fail = ["model.model.list", "agent.model.status"]
+fail = ["measure.measure.list", "model.model.list", "agent.model.status"]
 
 [actions."model.model.transcribe".args]
 json = { x-link-cli = { shared = "json" } }
@@ -290,7 +309,7 @@ role = "secondary"
 surfaces = ["cli"]
 output = "core.report"
 next = ["model.model.list"]
-fail = ["model.model.list", "model.model.delete"]
+fail = ["model.model.list", "model.model.delete", "model.runtime.add"]
 
 [actions."model.model.delete".args]
 model = { type = "string", description = "The model, as `lnk model list` names it (qwen3 finds qwen3:8b)", required = true, x-link-cli = { position = 1 } }
@@ -303,7 +322,7 @@ role = "secondary"
 surfaces = ["cli"]
 output = "usage"
 next = ["model.model.list"]
-fail = ["model.model.list", "agent.model.status"]
+fail = ["measure.measure.list", "model.model.list", "agent.model.status"]
 
 [actions."model.model.usage".args]
 json = { x-link-cli = { shared = "json" } }
@@ -321,6 +340,7 @@ docs = "/agents/harnesses/link/commands#model-commands"
 role = "secondary"
 output = "core.report"
 surfaces = []
+fail = ["agent.model.set"]
 
 [actions."model.model.get".route]
 bridge = "harness"
@@ -333,6 +353,7 @@ docs = "/agents/harnesses/link/commands#model-commands"
 role = "secondary"
 output = "core.report"
 surfaces = []
+fail = ["agent.model.set"]
 
 [actions."model.model.help".route]
 bridge = "harness"
@@ -356,6 +377,7 @@ docs = "/agents/harnesses/link/commands/models#switch-this-conversation"
 role = "secondary"
 output = "core.report"
 surfaces = []
+fail = ["agent.model.set"]
 
 [actions."model.model.set".args]
 model = { type = "string", description = "The model, as its provider names it, or an alias", x-link-cli = { position = 1 } }
@@ -369,3 +391,28 @@ bridge = "harness"
 callers = ["agent"]
 command = true
 names = ["/model"]
+
+[actions."model.recommendations.list"]
+spec = "recommendations"
+description = """
+List the models Link recommends through a service, cheapest first
+
+Shows the rows the picker shows for an agent's level, with the recommended
+one labelled. `--all` lists every model your policy's filters and `--maker` leave, and `--rows` sets how many
+rows the short table holds. Nothing here reaches the network.
+"""
+docs = "/agents/models/recommendations#list-recommendations"
+role = "secondary"
+surfaces = ["cli"]
+output = "recommended"
+next = ["model.model.list"]
+fail = ["model.model.list"]
+
+[actions."model.recommendations.list".args]
+spec = { type = "string", x-link-path = true, description = "A recommendations specification to preview instead of the saved policy" }
+json = { x-link-cli = { shared = "json" } }
+service = { type = "string", description = "Who serves the models: openai, anthropic, openrouter, or an installed service", required = true, x-link-cli = { position = 1 } }
+level = { type = "string", enum = ["min", "low", "medium", "high", "max"], description = "The level whose score floor the recommendations reach", default = "low" }
+maker = { type = "string", description = "Only this maker's models, by its key or the name the table prints" }
+rows = { type = "integer", minimum = 1, description = "How many rows the short table holds; Link's default is 6" }
+all = { type = "boolean", description = "List every model your policy's filters and --maker leave, with every column" }

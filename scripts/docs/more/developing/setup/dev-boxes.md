@@ -14,7 +14,7 @@ Use macOS or Linux on ARM64 or x86-64, with the `bundle` and `box`
 modules installed, Rust installed through `rustup`, Git, `tar`, `curl`
 and OpenSSH 8.1 or later. Connect your cloud account in `lnk` first,
 with permission to create and remove machines. A box costs money while
-running, and its disk costs money until removed, and [`lnk box create`](../../../../../modules/compute/box/docs/services/boxes/guide.md#create-a-box)
+running, and its disk costs money until removed, and [`lnk box create`](../../../../../modules/compute/box/docs/services/boxes/README.md#create-a-box)
 asks before it makes one.
 
 ### Set Up a Mac

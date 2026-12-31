@@ -130,6 +130,73 @@ fn a_refused_upstream_socket_is_logged_with_why() {
     assert_eq!(logged[1].cells()[4], "failed");
 }
 
+/// Each call that ends early, is refused or fails says why in Link's own
+/// words: an [`Ending`], an idle call, or the kind of socket error
+/// beneath; never the words an error carries from a request, its path, a
+/// secret or a body. A call that ended whole says nothing more.
+#[test]
+fn each_ending_says_why_in_links_own_words() {
+    let dir = link_test_kit::TempDir::new("wire-endings");
+    let wire: &'static Wire = Box::leak(Box::new(Wire::new("run-6", dir.to_path_buf())));
+    let secret = "sk-0123456789abcdef";
+    let reset = || std::io::Error::new(std::io::ErrorKind::ConnectionReset, secret);
+    let ended = |allowed: bool, result: anyhow::Result<()>| {
+        let mut call = Call::on(Some(wire));
+        call.verb = Some("model");
+        call.to = "provider".into();
+        if allowed {
+            call.allowed();
+        }
+        call.end(&result);
+    };
+    ended(
+        true,
+        Err(anyhow::Error::new(reset())
+            .context(format!("GET /v1/chat?token={secret}"))
+            .context(Ending("the model route's answer broke off".into()))),
+    );
+    ended(
+        true,
+        Err(anyhow::Error::new(link_sandbox_route::io::Idle(
+            std::time::Duration::from_secs(600),
+        ))
+        .context("ended")),
+    );
+    ended(
+        false,
+        Err(anyhow::Error::new(Ending("by the model route's bridge".into())).context("refused")),
+    );
+    ended(
+        false,
+        Err(anyhow::anyhow!("refused: nothing at /_link/{secret}")),
+    );
+    ended(false, Err(anyhow::Error::new(reset()).context(secret)));
+    ended(true, Ok(()));
+    let logged: Vec<_> = read(&dir)
+        .into_iter()
+        .filter(|e| e.outcome != Outcome::Allowed)
+        .map(|e| (e.outcome, e.why))
+        .collect();
+    let said = |why: &str| Some(why.to_string());
+    use Outcome::*;
+    assert_eq!(
+        logged,
+        [
+            (
+                Ended,
+                said("the model route's answer broke off: connection reset")
+            ),
+            (Ended, said("nothing crossed for 600s")),
+            (Refused, said("by the model route's bridge")),
+            (Refused, None),
+            (Failed, said("connection reset")),
+            (Ended, None),
+        ]
+    );
+    let text = std::fs::read_to_string(log_file(&dir)).unwrap();
+    assert!(!text.contains(secret) && !text.contains("/_link"), "{text}");
+}
+
 /// Whatever its calls end in, a wire logs at most so many lines of each
 /// outcome a minute, then says how many it left out; a flood of
 /// failures hides neither the first failures nor another outcome's
@@ -315,6 +382,11 @@ fn a_metadata_service_pauses_at_once() {
         assert!(is_metadata(ip.parse().unwrap()), "{ip}");
     }
     assert!(!is_metadata("169.254.1.1".parse().unwrap()));
+    // One a learned prefix covers is still one, and so is what it covers.
+    crate::tests::taught();
+    for ip in ["fd00:ec2::254", "2a00:99::a9fe:a9fe"] {
+        assert!(is_metadata(ip.parse().unwrap()), "{ip}");
+    }
 }
 
 #[test]

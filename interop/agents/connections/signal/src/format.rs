@@ -163,4 +163,41 @@ mod tests {
         }
         assert_eq!(seen, words);
     }
+
+    /// Every character of a question reaches the owner, whatever markup it
+    /// holds and however many messages it takes.
+    #[test]
+    fn a_question_is_shown_whole() {
+        use link_connection_contract::questions;
+        for review in questions::fake::reviews() {
+            let asked = questions::fake::asked(&review);
+            let messages: Vec<_> = pieces(&questions::markdown(&asked))
+                .iter()
+                .map(|message| {
+                    let monospace = message.styles.iter();
+                    let code = monospace
+                        .filter(|s| s.style == Style::Monospace)
+                        .map(|s| message.text[s.start..s.end].to_string())
+                        .collect();
+                    (message.text.clone(), code)
+                })
+                .collect();
+            questions::fake::shown_whole(&asked, &messages);
+        }
+    }
+
+    /// Signal's apps show the first 800 characters or so of a message, and
+    /// `signal-cli` sends one of 2,000 bytes or more as a file.
+    #[test]
+    fn a_question_is_cut_where_signal_shows_all_of_it() {
+        use link_connection_contract::questions;
+        let asked = questions::fake::asked(&"\u{e9}\u{4e2d}".repeat(2_000));
+        for message in pieces(&questions::markdown(&asked)) {
+            assert!(message.text.chars().count() <= 750, "{}", message.text);
+            assert!(message.text.len() < 2_000, "{}", message.text);
+        }
+        for message in pieces(&"\u{4e2d}".repeat(5_000)) {
+            assert!(message.text.len() < 2_000, "{} bytes", message.text.len());
+        }
+    }
 }

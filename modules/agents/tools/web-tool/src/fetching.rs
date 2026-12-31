@@ -1,17 +1,19 @@
 //! Fetching a page: which addresses it may reach, and the answer read by
 //! its kind.
 
+use std::time::Instant;
+
 use super::*;
-use link_sandbox_contract::owner_network::OwnerNetwork;
+use crate::tunnel::Unanswered;
+use link_sandbox_contract::{nat64, net, owner_network::OwnerNetwork};
 
 impl Web {
-    /// Whether `host` is one you named, its addresses fetched wherever
-    /// they are.
-    fn named_private(&self, host: &str) -> bool {
-        let host = host.trim_start_matches('[').trim_end_matches(']');
+    /// Whether `host` at `port` is one you named, its addresses fetched
+    /// wherever they are: a host named with a port is that port alone.
+    fn named_private(&self, host: &str, port: u16) -> bool {
         self.private_hosts
             .iter()
-            .any(|h| h.eq_ignore_ascii_case(host))
+            .any(|named| names(named, host, port))
     }
 
     /// The addresses `url` is fetched from: each the name resolves to,
@@ -59,24 +61,36 @@ impl Web {
             "{} resolves to no address",
             link_format::clean(bare)
         );
-        if self.named_private(host) {
+        if self.named_private(host, port) {
             return Ok(addresses);
+        }
+        // One that isn't here as written may still be, by how this network
+        // translates IPv4.
+        let here = |ip| net::forbidden(ip) || net::this_machine(ip);
+        if addresses
+            .iter()
+            .any(|a| nat64::may_be(a.ip()) && !here(a.ip()))
+        {
+            nat64::learn(nat64::ask);
         }
         for address in &addresses {
             let ip = address.ip();
-            if link_sandbox_contract::net::forbidden(ip)
-                || link_sandbox_contract::net::this_machine(ip)
-            {
+            if here(ip) {
                 let host = link_format::clean(bare);
-                let provider = self.search.as_ref().map(|search| search.provider);
-                let key = provider
-                    .map(|p| format!(", {} holding its search key", p.key_env()))
-                    .unwrap_or_default();
+                let search = self.search.as_ref().map(Search::variables);
+                let variables = search.unwrap_or_default();
+                let key = match variables[..] {
+                    [] => String::new(),
+                    [key] => format!(", {key} holding its search key"),
+                    [key, ..] => format!(
+                        ", {key} holding its search key and {SEARCH_URL_ENV} its search's address"
+                    ),
+                };
                 bail!(
                     "{host} is on this machine or its networks ({ip}), which this tool reaches \
                      only on a host its owner names, with \"{}\"{key}: Web is defined again \
                      with the private hosts it reaches now kept, and the next fetch reaches it",
-                    reaching(provider, &self.private_hosts, &host)
+                    reaching(&variables, &self.private_hosts, &host)
                 );
             }
         }
@@ -87,7 +101,7 @@ impl Web {
     /// the owner's network this program was started with
     /// ([`OwnerNetwork::proxy_for`]), shown without any login in it. None
     /// where it's fetched directly.
-    fn proxy(&self, url: &Url) -> Option<String> {
+    pub(super) fn proxy(&self, url: &Url) -> Option<String> {
         let proxy = OwnerNetwork::here()
             .proxy_for(url.scheme(), url.host_str().unwrap_or_default())?
             .to_string();
@@ -132,7 +146,7 @@ impl Web {
         let page = self.fetch(url, hosts)?;
         let mut kept = self.pages.0.lock().unwrap_or_else(|e| e.into_inner());
         kept.retain(|(asked, _, _)| asked != url);
-        kept.push((url.to_string(), std::time::Instant::now(), page.clone()));
+        kept.push((url.to_string(), Instant::now(), page.clone()));
         let over = kept.len().saturating_sub(crate::limits().pages);
         kept.drain(..over);
         Ok(page)
@@ -145,72 +159,137 @@ impl Web {
         let mut url = Url::parse(url.trim())
             .with_context(|| format!("{:?} isn't a URL", link_format::clean(url)))?;
         url.set_fragment(None);
+        let asked = link_format::clean(url.as_str());
         // One deadline for the page, its redirects and its body.
         let limits = crate::limits();
-        let deadline = std::time::Instant::now() + limits.timeout();
-        for _ in 0..=limits.redirects {
+        let deadline = Instant::now() + limits.timeout();
+        for redirects in 0..=limits.redirects {
             let left = deadline
-                .checked_duration_since(std::time::Instant::now())
+                .checked_duration_since(Instant::now())
                 .filter(|left| !left.is_zero())
                 .with_context(|| format!("no page in {}s", limits.timeout().as_secs()))?;
-            let addresses = self.addresses(&url, left, hosts)?;
-            let host = url.host_str().unwrap_or_default().to_string();
-            // Connect to the addresses checked, never resolve again.
-            let response = self
-                .clients
-                .pages(&host, &addresses)?
-                .get(url.clone())
-                .timeout(left)
-                .header(
-                    reqwest::header::ACCEPT,
-                    "text/html,application/xhtml+xml,text/markdown;q=0.9,text/plain;q=0.9,*/*;q=0.5",
-                )
-                .send()
-                .map_err(|err| anyhow::anyhow!("{}", without_url(&err)))
-                .with_context(|| match self.proxy(&url) {
-                    Some(proxy) => format!(
-                        "fetching {} through your proxy {proxy}, which refused it or \
-                         couldn't reach it",
-                        link_format::clean(url.as_str())
-                    ),
-                    None => format!("fetching {}", link_format::clean(url.as_str())),
-                })?;
-            let status = response.status();
-            if status.is_redirection() {
-                let to = response
-                    .headers()
-                    .get(reqwest::header::LOCATION)
-                    .and_then(|l| l.to_str().ok())
-                    .context("a redirect without where to")?;
-                let next = url
-                    .join(to)
-                    .with_context(|| format!("a redirect to {:?}", link_format::clean(to)))?;
-                // Never from https to http, where what's sent and read
-                // can be seen and changed on the way.
-                ensure!(
-                    !(url.scheme() == "https" && next.scheme() == "http"),
-                    "{} redirects to {}, without https: not followed",
-                    link_format::clean(url.as_str()),
-                    link_format::clean(next.as_str())
-                );
-                url = next;
-                url.set_fragment(None);
-                continue;
-            }
-            if !status.is_success() {
-                match self.proxy(&url) {
-                    Some(proxy) => bail!(
-                        "{} answered {status} through your proxy {proxy}, which may have \
-                         refused it",
-                        link_format::clean(url.as_str())
-                    ),
-                    None => bail!("{} answered {status}", link_format::clean(url.as_str())),
+            match self.answer(&url, left, deadline, hosts) {
+                Ok(Answer::Page(page)) => return Ok(page),
+                Ok(Answer::Moved(next)) => url = next,
+                Err(err) if redirects == 0 => return Err(err),
+                // Where it was sent, and all that's said of it, is the
+                // server's: fetched by itself, the same address is refused
+                // in the tool's own words, with the way on.
+                Err(err) => {
+                    let said = format!(
+                        "{}: {}",
+                        link_format::clean(url.as_str()),
+                        crate::said::unfenced(&err)
+                    );
+                    return Err(crate::said::error(
+                        &format!(
+                            "{asked} redirected to an address that wasn't read (fetch \
+                             that address itself for what it needs). The address, and why"
+                        ),
+                        &asked,
+                        &said,
+                    ));
                 }
             }
-            return read_page(url, response, deadline);
         }
         bail!("more than {} redirects", limits.redirects)
     }
+
+    /// What `url` answers in `left`: its page, read by `deadline`, or the
+    /// address it redirects to.
+    fn answer(
+        &self,
+        url: &Url,
+        left: Duration,
+        deadline: Instant,
+        hosts: Option<&[String]>,
+    ) -> anyhow::Result<Answer> {
+        let shown = link_format::clean(url.as_str());
+        let addresses = self.addresses(url, left, hosts)?;
+        let host = url.host_str().unwrap_or_default().to_string();
+        // Connect to the addresses checked, never resolve again.
+        let request = self
+            .clients
+            .pages(&host, &addresses)?
+            .get(url.clone())
+            .timeout(left)
+            .header(
+                reqwest::header::ACCEPT,
+                "text/html,application/xhtml+xml,text/markdown;q=0.9,text/plain;q=0.9,*/*;q=0.5",
+            );
+        let response = crate::tunnel::send(request, url, deadline).map_err(|unanswered| {
+            let err = match unanswered {
+                Unanswered::Failed(err) => err,
+                Unanswered::Refused(refusal) => {
+                    let proxy = self.proxy(url).unwrap_or_default();
+                    return refusal.error(&format!("fetching {shown}"), &proxy);
+                }
+            };
+            let doing = match self.proxy(url) {
+                Some(proxy) => format!(
+                    "fetching {shown} through your proxy {proxy}, which refused it or \
+                         couldn't reach it"
+                ),
+                None => format!("fetching {shown}"),
+            };
+            crate::said::failed(&doing, &shown, &err)
+        })?;
+        let status = response.status();
+        if status.is_redirection() {
+            let to = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|l| l.to_str().ok())
+                .context("a redirect without where to")?;
+            let mut next = url.join(to).map_err(|err| {
+                let words = format!("{shown} redirects to what isn't an address ({err})");
+                crate::said::error(&words, &shown, to)
+            })?;
+            // Never from https to http, where what's sent and read
+            // can be seen and changed on the way.
+            if url.scheme() == "https" && next.scheme() == "http" {
+                let words =
+                    format!("{shown} redirects to an address without https, which isn't followed");
+                return Err(crate::said::error(&words, &shown, next.as_str()));
+            }
+            next.set_fragment(None);
+            return Ok(Answer::Moved(next));
+        }
+        if !status.is_success() {
+            match self.proxy(url) {
+                Some(proxy) => bail!(
+                    "{shown} answered {status} through your proxy {proxy}, which may have \
+                     refused it"
+                ),
+                None => bail!("{shown} answered {status}"),
+            }
+        }
+        read_page(url, response, deadline).map(Answer::Page)
+    }
+}
+
+/// What an address answered.
+enum Answer {
+    Page(Page),
+    /// It redirects here.
+    Moved(Url),
+}
+
+/// Whether `named`, a host you named (`--private-host`), is `host` at
+/// `port`: a name or an address, and a port after it where it's one port
+/// alone (`localhost:8080`, `[::1]:8080`).
+fn names(named: &str, host: &str, port: u16) -> bool {
+    let bare = |host: &str| {
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase()
+    };
+    // An IPv6 address without brackets holds colons and names no port.
+    let (only, at) = match named.rsplit_once(':') {
+        Some((only, at)) if !only.contains(':') || only.ends_with(']') => (only, Some(at)),
+        _ => (named, None),
+    };
+    bare(only) == bare(host) && at.is_none_or(|at| at.parse() == Ok(port))
 }
 
 /// A proxy's address as a person may see it: its login, if any, left out.
@@ -235,7 +314,7 @@ fn listed(url: &Url, hosts: Option<&[String]>) -> anyhow::Result<()> {
     let host = url.host_str().unwrap_or_default();
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     let bare = link_format::clean(bare);
-    if link_sandbox_contract::net::host_allowed(&bare, hosts) {
+    if net::host_allowed(&bare, hosts) {
         return Ok(());
     }
     Err(link_format::refused(anyhow::anyhow!(
@@ -264,12 +343,15 @@ fn quoted(host: &str) -> String {
 
 /// The command that defines Web again reaching `host` on this machine
 /// or its networks, as its developing page gives it: its search kept
-/// (`provider`), and each private host it reaches now (`private`) named
-/// again, since a definition replaces the one before.
-fn reaching(provider: Option<Provider>, private: &[String], host: &str) -> String {
+/// (by its `variables`), and each private host it reaches now (`private`)
+/// named again, since a definition replaces the one before.
+fn reaching(variables: &[&str], private: &[String], host: &str) -> String {
     let mut words = vec!["lnk sandbox tool add web --add fetch".to_string()];
-    if let Some(provider) = provider {
-        words.push(format!("--add search --env {}", provider.key_env()));
+    if !variables.is_empty() {
+        words.push("--add search".into());
+    }
+    for variable in variables {
+        words.push(format!("--env {variable}"));
     }
     words.push("-- lnk-web-tool serve".into());
     for named in private.iter().map(String::as_str).chain([host]) {
@@ -281,11 +363,16 @@ fn reaching(provider: Option<Provider>, private: &[String], host: &str) -> Strin
 /// The addresses name `host` resolves to at `port`, looked up within
 /// `left`: the system's lookup has no deadline of its own, so it runs on
 /// a thread of its own, left to end alone when it takes longer.
-fn resolved(host: &str, port: u16, left: Duration) -> anyhow::Result<Vec<SocketAddr>> {
+pub(super) fn resolved(host: &str, port: u16, left: Duration) -> anyhow::Result<Vec<SocketAddr>> {
     let (tx, rx) = std::sync::mpsc::channel();
     let name = host.to_string();
     std::thread::spawn(move || {
-        let _ = tx.send((name.as_str(), port).to_socket_addrs().map(Vec::from_iter));
+        if tx
+            .send((name.as_str(), port).to_socket_addrs().map(Vec::from_iter))
+            .is_err()
+        {
+            link_format::aside_failed("send to a listener", &"nothing is listening");
+        }
     });
     match rx.recv_timeout(left) {
         Ok(found) => found
@@ -329,7 +416,10 @@ pub(super) fn without_url(err: &reqwest::Error) -> String {
 enum Kind {
     Html,
     Text,
+    /// Not text, of the type its server says.
     Other(String),
+    /// Not text, and its server said no type.
+    Untyped,
 }
 
 /// The types that say nothing of what a body is, so it's read by how
@@ -339,7 +429,7 @@ const UNSAID: [&str; 2] = ["application/octet-stream", "binary/octet-stream"];
 
 fn kind(content_type: Option<&str>, start: &[u8]) -> Kind {
     let Some(content_type) = content_type else {
-        return sniffed(start, "a file of no type");
+        return sniffed(start, None);
     };
     let mime = content_type
         .split(';')
@@ -349,7 +439,7 @@ fn kind(content_type: Option<&str>, start: &[u8]) -> Kind {
         .to_ascii_lowercase();
     match mime.as_str() {
         "text/html" | "application/xhtml+xml" => Kind::Html,
-        _ if UNSAID.contains(&mime.as_str()) => sniffed(start, &mime),
+        _ if UNSAID.contains(&mime.as_str()) => sniffed(start, Some(&mime)),
         _ if mime.starts_with("text/")
             || mime.ends_with("+json")
             || mime.ends_with("+xml")
@@ -360,7 +450,7 @@ fn kind(content_type: Option<&str>, start: &[u8]) -> Kind {
         {
             Kind::Text
         }
-        _ => Kind::Other(link_format::clean(&mime)),
+        _ => Kind::Other(mime),
     }
 }
 
@@ -368,8 +458,8 @@ fn kind(content_type: Option<&str>, start: &[u8]) -> Kind {
 /// like it, text if it has no NUL and every byte reads (a character cut
 /// at the end of what's read still counts) in the set its byte order
 /// mark names (UTF-8's or UTF-16's), or in UTF-8 when it has none, else
-/// `what`, a kind it doesn't read.
-fn sniffed(start: &[u8], what: &str) -> Kind {
+/// one it doesn't read, of the type `said`.
+fn sniffed(start: &[u8], said: Option<&str>) -> Kind {
     let start = &start[..start.len().min(crate::limits::limits().sniff_bytes)];
     let marked = encoding_rs::Encoding::for_bom(start).map(|(encoding, len)| {
         let mut rest = &start[len..];
@@ -397,16 +487,16 @@ fn sniffed(start: &[u8], what: &str) -> Kind {
     match () {
         _ if head.starts_with("<!doctype html") || head.starts_with("<html") => Kind::Html,
         _ if text => Kind::Text,
-        _ => Kind::Other(what.into()),
+        _ => said.map_or(Kind::Untyped, |said| Kind::Other(said.into())),
     }
 }
 
 /// A response's page: up to `page-max-bytes` of it, as markdown or
 /// text, read by `deadline`.
 fn read_page(
-    url: Url,
+    url: &Url,
     response: reqwest::blocking::Response,
-    deadline: std::time::Instant,
+    deadline: Instant,
 ) -> anyhow::Result<Page> {
     let header = |name| {
         response
@@ -417,17 +507,11 @@ fn read_page(
     };
     let content_type = header(reqwest::header::CONTENT_TYPE);
     let encoding = header(reqwest::header::CONTENT_ENCODING);
-    let not_text = |what: String| {
-        anyhow::anyhow!(
-            "{} is {what}, not a page of text, which this tool doesn't read",
-            link_format::clean(url.as_str())
-        )
-    };
     // Its type said: one it doesn't read is refused before its body.
     if content_type.is_some()
-        && let Kind::Other(what) = kind(content_type.as_deref(), &[])
+        && let Kind::Other(said) = kind(content_type.as_deref(), &[])
     {
-        return Err(not_text(what));
+        return Err(not_text(url, Some(&said)));
     }
     let page_max = crate::limits().page_max_bytes;
     let mut body = Vec::new();
@@ -436,7 +520,7 @@ fn read_page(
     // A page sent a little at a time still ends at the deadline.
     loop {
         ensure!(
-            std::time::Instant::now() < deadline,
+            Instant::now() < deadline,
             "the page didn't come within {}s",
             crate::limits().timeout().as_secs()
         );
@@ -449,29 +533,65 @@ fn read_page(
     }
     let sent_cut = body.len() as u64 > page_max;
     body.truncate(page_max as usize);
-    let mut body = crate::inflating::inflated(encoding.as_deref(), body, page_max + 1)?;
-    let cut = sent_cut || body.len() as u64 > page_max;
+    let mut body =
+        crate::inflating::inflated(encoding.as_deref(), body, page_max + 1, url.as_str())?;
+    let read_cut = sent_cut || body.len() as u64 > page_max;
     body.truncate(page_max as usize);
     let mut text = decoded(content_type.as_deref(), &body);
     // A set of one byte a character can grow to three as UTF-8: the page
     // read stays within the most it reads.
-    let cut = cut || text.len() as u64 > page_max;
+    let read_cut = read_cut || text.len() as u64 > page_max;
     text.truncate(text.floor_char_boundary(page_max as usize));
-    let (title, text) = match kind(content_type.as_deref(), &body) {
+    let (title, text, made_cut) = match kind(content_type.as_deref(), &body) {
         Kind::Html => {
             // Its tree takes many times the page: a few at once.
-            let _converting = CONVERTING.take();
-            (title(&text), markdown(&text, &url))
+            let _converting = CONVERTING.take_until(deadline).with_context(|| {
+                format!(
+                    "the page waited {}s behind others being made markdown: fetch it again",
+                    crate::limits().timeout().as_secs()
+                )
+            })?;
+            let within = Within {
+                markdown: crate::limits().markdown_max_bytes,
+                tree: crate::limits().tree_max,
+                until: deadline,
+            };
+            let (made, cut) = markdown(&text, url, &within);
+            (title(&text), made, cut)
         }
-        Kind::Text => (None, text),
-        Kind::Other(what) => return Err(not_text(what)),
+        Kind::Text => (None, text, None),
+        Kind::Other(said) => return Err(not_text(url, Some(&said))),
+        Kind::Untyped => return Err(not_text(url, None)),
     };
     Ok(Page {
         url: url.to_string(),
         title,
         text,
-        cut,
+        cut: made_cut.or(read_cut.then_some(Cut::Read)),
     })
+}
+
+/// The refusal of a page at `url` that isn't text, of the type its server
+/// `said`: one the tool knows is in its own words, any other fenced.
+fn not_text(url: &Url, said: Option<&str>) -> anyhow::Error {
+    let url = link_format::clean(url.as_str());
+    let named = match said {
+        None => Some("a file of no type"),
+        Some(said) => crate::said::known(said, &crate::limits().known_types),
+    };
+    match (named, said) {
+        (Some(named), _) => {
+            anyhow::anyhow!("{url} is {named}, not a page of text, which this tool doesn't read")
+        }
+        (None, said) => crate::said::error(
+            &format!(
+                "{url} is not a page of text, which is all this tool reads. The type its \
+                 server says"
+            ),
+            &url,
+            said.unwrap_or_default(),
+        ),
+    }
 }
 
 /// `body`'s text, in the character set it's written in: its byte order
@@ -535,394 +655,4 @@ fn meta_charset(body: &[u8]) -> Option<String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A refusal names the proxy it came through, never the login in
-    /// its address.
-    #[test]
-    fn a_proxy_is_shown_without_its_login() {
-        assert_eq!(
-            shown_proxy("http://me:pw@10.0.0.1:3128/"),
-            "http://10.0.0.1:3128"
-        );
-        assert_eq!(
-            shown_proxy("http://127.0.0.1:3128"),
-            "http://127.0.0.1:3128"
-        );
-        assert_eq!(shown_proxy("proxy.corp:8080"), "proxy.corp:8080");
-    }
-
-    /// A session's fetches share one client, its connections kept, and a
-    /// host is connected to at the addresses it was checked at, never
-    /// resolved again.
-    #[test]
-    #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-    fn fetches_share_a_client_pinned_to_the_addresses_checked() {
-        // This fixture exercises a direct connection to a deliberately
-        // unresolvable name. An inherited proxy would resolve it itself.
-        // Isolate the test in a child rather than mutate the process-wide
-        // environment while other tests use their HTTP clients.
-        const PROXIES: &[&str] = &[
-            "HTTP_PROXY",
-            "HTTPS_PROXY",
-            "ALL_PROXY",
-            "NO_PROXY",
-            "http_proxy",
-            "https_proxy",
-            "all_proxy",
-            "no_proxy",
-        ];
-        if PROXIES.iter().any(|name| std::env::var_os(name).is_some()) {
-            let mut child = std::process::Command::new(std::env::current_exe().unwrap());
-            child.args([
-                "--exact",
-                "fetching::tests::fetches_share_a_client_pinned_to_the_addresses_checked",
-                "--nocapture",
-            ]);
-            for name in PROXIES {
-                child.env_remove(name);
-            }
-            let output = child.output().unwrap();
-            assert!(
-                output.status.success()
-                    && String::from_utf8_lossy(&output.stdout).contains("1 passed;"),
-                "{}{}",
-                String::from_utf8_lossy(&output.stdout),
-                String::from_utf8_lossy(&output.stderr)
-            );
-            return;
-        }
-        link_fetch::install_crypto_provider();
-        use std::io::{BufRead, BufReader, Write};
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = listener.local_addr().unwrap();
-        let connections = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let counted = connections.clone();
-        std::thread::spawn(move || {
-            for stream in listener.incoming() {
-                let Ok(mut stream) = stream else { continue };
-                counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                std::thread::spawn(move || {
-                    let mut reader = BufReader::new(stream.try_clone().unwrap());
-                    loop {
-                        let mut line = String::new();
-                        loop {
-                            line.clear();
-                            if reader.read_line(&mut line).unwrap_or(0) == 0 {
-                                return;
-                            }
-                            if line == "\r\n" {
-                                break;
-                            }
-                        }
-                        let body = "kept";
-                        let _ = write!(
-                            stream,
-                            "HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: {}\r\n\r\n{body}",
-                            body.len()
-                        );
-                    }
-                });
-            }
-        });
-        let web = Web {
-            private_hosts: vec!["127.0.0.1".into()],
-            ..Web::default()
-        };
-        let url = format!("http://{address}/");
-        for _ in 0..3 {
-            assert_eq!(web.fetch(&url, None).unwrap().text, "kept");
-        }
-        assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 1);
-        // A name is answered with its pinned addresses: one no resolver
-        // knows reaches the server it was pinned to.
-        let client = web.clients.pages("pinned.invalid", &[address]).unwrap();
-        let body = client
-            .get(format!("http://pinned.invalid:{}/", address.port()))
-            .send()
-            .unwrap()
-            .text()
-            .unwrap();
-        assert_eq!(body, "kept");
-    }
-
-    #[test]
-    fn this_machine_and_its_networks_are_never_fetched() {
-        let web = Web::default();
-        for url in [
-            "http://127.0.0.1/",
-            "http://localhost:8080/admin",
-            "http://10.0.0.1/",
-            "http://192.168.1.1/",
-            "http://172.16.0.5/",
-            "http://169.254.169.254/latest/meta-data/",
-            "http://[::1]/",
-            "http://[::ffff:127.0.0.1]/",
-            "http://[fd00::1]/",
-            "http://100.100.100.100/",
-            "http://0.0.0.0/",
-            "http://2130706433/",
-            "http://0x7f.1/",
-            "file:///etc/passwd",
-            "ftp://example.com/",
-            "http://user:secret@example.com/",
-        ] {
-            let url = Url::parse(url).unwrap();
-            assert!(
-                web.addresses(&url, crate::limits().timeout(), None)
-                    .is_err(),
-                "{url}"
-            );
-        }
-        // A host you named is fetched wherever it is.
-        let web = Web {
-            private_hosts: vec!["127.0.0.1".into(), "localhost".into()],
-            ..Web::default()
-        };
-        for url in ["http://127.0.0.1:9/", "http://localhost:9/"] {
-            assert!(
-                web.addresses(&Url::parse(url).unwrap(), crate::limits().timeout(), None)
-                    .is_ok(),
-                "{url}"
-            );
-        }
-        // Naming one doesn't name another.
-        assert!(
-            web.addresses(
-                &Url::parse("http://10.0.0.1/").unwrap(),
-                crate::limits().timeout(),
-                None
-            )
-            .is_err()
-        );
-    }
-
-    /// Where the agent's spec names hosts (`[tool.web] hosts`), a fetch
-    /// reaches those alone, a `*.` one holding the names under it, and a
-    /// private host you named is held to them too; naming none allows
-    /// any.
-    #[test]
-    fn a_fetch_reaches_only_the_specs_hosts() {
-        let web = Web {
-            private_hosts: vec!["127.0.0.1".into()],
-            ..Web::default()
-        };
-        let hosts = ["docs.example.org".to_string(), "*.example.com".to_string()];
-        let reaches = |url: &str, hosts: Option<&[String]>| {
-            web.addresses(&Url::parse(url).unwrap(), crate::limits().timeout(), hosts)
-        };
-        for url in [
-            "http://www.example.net/",
-            "http://example.com/",
-            "http://127.0.0.1:9/",
-        ] {
-            let refused = format!("{:#}", reaches(url, Some(&hosts)).unwrap_err());
-            assert!(refused.contains("[tool.web] hosts"), "{url}: {refused}");
-        }
-        assert!(reaches("http://127.0.0.1:9/", None).is_ok());
-        let named = ["127.0.0.1".to_string()];
-        assert!(reaches("http://127.0.0.1:9/", Some(&named)).is_ok());
-        // A kept page is held to them as a fetched one is.
-        let url = "http://127.0.0.1:9/kept";
-        web.pages.0.lock().unwrap().push((
-            url.into(),
-            std::time::Instant::now(),
-            Page {
-                url: url.into(),
-                title: None,
-                text: "kept".into(),
-                cut: false,
-            },
-        ));
-        assert_eq!(web.page(url, true, Some(&named)).unwrap().text, "kept");
-        assert!(web.page(url, true, Some(&hosts)).is_err());
-        assert!(listed(&Url::parse("https://a.example.com/").unwrap(), Some(&hosts)).is_ok());
-        assert!(
-            listed(
-                &Url::parse("https://docs.example.org/x").unwrap(),
-                Some(&hosts)
-            )
-            .is_ok()
-        );
-    }
-
-    /// A page on this machine, refused, names the command that lets Web
-    /// reach it, the private hosts it reaches already and its search
-    /// kept: the one way in, as its developing page gives it.
-    #[test]
-    fn a_refusal_of_this_machine_names_the_command_that_reaches_it() {
-        let web = Web::default();
-        let refused = |web: &Web, url: &str| {
-            format!(
-                "{:#}",
-                web.addresses(&Url::parse(url).unwrap(), crate::limits().timeout(), None)
-                    .unwrap_err()
-            )
-        };
-        let said = refused(&web, "http://127.0.0.1:8000/terms.html");
-        assert!(
-            said.contains("\"lnk sandbox tool add web --add fetch -- lnk-web-tool serve --private-host 127.0.0.1\""),
-            "{said}"
-        );
-        let web = Web {
-            private_hosts: vec!["nas.lan".into()],
-            ..Web::default()
-        };
-        let said = refused(&web, "http://192.168.1.9/");
-        assert!(
-            said.contains("serve --private-host nas.lan --private-host 192.168.1.9\""),
-            "{said}"
-        );
-        assert_eq!(
-            reaching(Some(Provider::Tavily), &[], "10.0.0.2"),
-            "lnk sandbox tool add web --add fetch --add search --env TAVILY_API_KEY -- lnk-web-tool serve --private-host 10.0.0.2"
-        );
-    }
-
-    /// A host off the spec's list, refused, names the start that adds it
-    /// with every host kept, since `--tool.web.hosts` replaces the list.
-    #[test]
-    fn a_refusal_of_an_unlisted_host_names_every_host_kept() {
-        let hosts = ["docs.rs".to_string(), "*.example.org".to_string()];
-        let said = format!(
-            "{:#}",
-            listed(
-                &Url::parse("https://www.thekitchn.com/a").unwrap(),
-                Some(&hosts)
-            )
-            .unwrap_err()
-        );
-        assert!(said.contains("[tool.web] hosts"), "{said}");
-        assert!(
-            said.contains(
-                "\"lnk agent start --agent <agent> --tool.web.hosts docs.rs --tool.web.hosts '*.example.org' --tool.web.hosts www.thekitchn.com\""
-            ),
-            "{said}"
-        );
-    }
-
-    /// A page is read in the character set it's written in: its byte
-    /// order mark's, its `Content-Type`'s, then its `<meta>`'s, else UTF-8.
-    #[test]
-    fn a_page_is_read_in_its_character_set() {
-        let (shift_jis, _, _) = encoding_rs::SHIFT_JIS.encode("日本語のページ");
-        assert_eq!(
-            decoded(Some("text/html; charset=Shift_JIS"), &shift_jis),
-            "日本語のページ"
-        );
-        let (windows, _, _) = encoding_rs::WINDOWS_1252.encode("café – naïve");
-        assert_eq!(
-            decoded(Some("text/plain; charset=\"windows-1252\""), &windows),
-            "café – naïve"
-        );
-        let mut page = b"<html><head><meta charset='windows-1252'></head><body>".to_vec();
-        page.extend_from_slice(&windows);
-        assert!(decoded(Some("text/html"), &page).ends_with("café – naïve"));
-        let mut equiv =
-            b"<meta http-equiv=\"Content-Type\" content=\"text/html; charset=shift_jis\">".to_vec();
-        equiv.extend_from_slice(&shift_jis);
-        assert!(decoded(None, &equiv).ends_with("日本語のページ"));
-        // A mark wins over what's declared, and is dropped.
-        let marked = [b"\xEF\xBB\xBF".as_slice(), "é".as_bytes()].concat();
-        assert_eq!(
-            decoded(Some("text/plain; charset=windows-1252"), &marked),
-            "é"
-        );
-        // Nothing said: UTF-8, a byte it can't read replaced.
-        assert_eq!(decoded(None, b"ok \xff"), "ok \u{fffd}");
-        // A parameter's name is any case, with space about its `=`.
-        assert_eq!(
-            decoded(Some("text/plain; Charset = windows-1252"), &windows),
-            "café – naïve"
-        );
-        // A `<meta>` naming UTF-16 is read as UTF-8, x-user-defined as
-        // windows-1252.
-        let utf16 = "<meta charset=\"utf-16\"><p>café</p>";
-        assert_eq!(decoded(None, utf16.as_bytes()), utf16);
-        let mut user = b"<meta charset=x-user-defined>".to_vec();
-        user.extend_from_slice(&windows);
-        assert!(decoded(None, &user).ends_with("café – naïve"));
-    }
-
-    #[test]
-    fn a_response_is_read_by_its_kind() {
-        assert_eq!(kind(Some("text/html; charset=utf-8"), b""), Kind::Html);
-        assert_eq!(kind(Some("application/json"), b"{}"), Kind::Text);
-        assert_eq!(kind(Some("text/markdown"), b"#"), Kind::Text);
-        assert_eq!(kind(Some("application/rss+xml"), b"<"), Kind::Text);
-        assert!(matches!(
-            kind(Some("application/pdf"), b"%PDF"),
-            Kind::Other(_)
-        ));
-        assert!(matches!(kind(Some("image/png"), b""), Kind::Other(_)));
-        assert_eq!(kind(None, b"<!DOCTYPE html><p>"), Kind::Html);
-        assert_eq!(kind(None, b"plain words"), Kind::Text);
-        // A mark followed by what its set reads as NUL is no text.
-        assert!(matches!(kind(None, &[0xff, 0xfe, 0, 0]), Kind::Other(_)));
-        assert!(matches!(kind(None, b"\xef\xbb\xbf\0\x01"), Kind::Other(_)));
-    }
-
-    /// A failed request says why, not only that sending failed.
-    #[test]
-    fn a_failed_request_keeps_its_cause() {
-        link_fetch::install_crypto_provider();
-        let port = link_test_kit::net::HeldNumber::port();
-        let err = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .build()
-            .unwrap()
-            .get(format!("http://127.0.0.1:{}/x", port.port_number()))
-            .send()
-            .unwrap_err();
-        let words = without_url(&err).to_ascii_lowercase();
-        assert!(words.contains("refused"), "{words}");
-        assert!(!words.contains("127.0.0.1"), "{words}");
-    }
-
-    /// A name's lookup is held to the time left.
-    #[test]
-    fn a_lookup_is_held_to_the_time_left() {
-        let err = resolved("example.invalid", 80, Duration::ZERO).unwrap_err();
-        let words = format!("{err:#}");
-        assert!(
-            words.contains("didn't resolve") || words.contains("isn't a name"),
-            "{words}"
-        );
-    }
-
-    /// A body sent as octet-stream, a type that says nothing, is read by
-    /// how it begins: text and HTML are read, a binary file refused by
-    /// the type it was sent as, and nothing refused before its body.
-    #[test]
-    fn an_octet_stream_is_read_by_how_it_begins() {
-        let octets = Some("application/octet-stream");
-        assert_eq!(kind(octets, b""), Kind::Text);
-        assert_eq!(kind(octets, b"# Notes\n\nplain words"), Kind::Text);
-        assert_eq!(kind(Some("binary/octet-stream"), b"<html><p>"), Kind::Html);
-        // A character cut where the read stopped is still text.
-        assert_eq!(kind(octets, &"caf\u{e9}".as_bytes()[..4]), Kind::Text);
-        assert_eq!(
-            kind(octets, b"\x7fELF\x02\x01\x01\0"),
-            Kind::Other("application/octet-stream".into())
-        );
-        // A UTF-16 page, its NULs and all, is read by its byte order mark,
-        // as HTML when it reads as HTML in its set, and read whole.
-        let utf16 = |text: &str, bom: [u8; 2], le: bool| {
-            let mut bytes = bom.to_vec();
-            for unit in text.encode_utf16() {
-                bytes.extend(if le {
-                    unit.to_le_bytes()
-                } else {
-                    unit.to_be_bytes()
-                });
-            }
-            bytes
-        };
-        let notes = utf16("plain words", [0xff, 0xfe], true);
-        assert_eq!(kind(octets, &notes), Kind::Text);
-        assert_eq!(decoded(octets, &notes), "plain words");
-        let page = utf16("<!DOCTYPE html><p>hi", [0xfe, 0xff], false);
-        assert_eq!(kind(octets, &page), Kind::Html);
-    }
-}
+mod tests;

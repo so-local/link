@@ -36,6 +36,37 @@ retries = 5
 # each time.
 retry_after_secs = 60
 
+# The wait before a firing its harness says it can't tell yet was made is
+# asked again, in seconds: no failed try.
+ask_again_secs = 1
+
+# The wait before a job its owner's stops hold is looked at again, in
+# seconds, by a runner that stays.
+held_look_secs = 5
+
+# The same on a machine that runs the agent only while it answers, which
+# each look wakes, in seconds.
+held_wake_secs = 300
+
+# The wait before a job its bridge holds, since nobody would hear its
+# answer, is asked again, in seconds: each ask wakes a machine that runs
+# only while its agent answers.
+unheard_look_secs = 3600
+
+# The wait before a message to a teammate that isn't running is first asked
+# again, in seconds, before its sender is told: one restarting is up by then.
+unreached_first_secs = 5
+
+# The wait before a message to a teammate that isn't running is asked
+# again, in seconds: no failed try, so it's had soon after a start.
+unreached_look_secs = 15
+# How long a message waits for a teammate that isn't running, in seconds:
+# a day. Then it's given up, and whoever sent it is told.
+unreached_most_secs = 86400
+# How long a recurring schedule whose next time can't be worked out (its
+# zone isn't on this machine) waits before it's tried again, in seconds.
+unknown_time_retry_secs = 3600
+
 # An ended job.
 
 # How long an ended job is kept, with its outcome, for the jobs that wait
@@ -46,8 +77,9 @@ ended_keep_secs = 604800
 # The most ended jobs kept: past it, the longest ended go first.
 ended_max = 256
 
-# The most of an ended job's answer kept, in bytes.
-result_max = 16384
+# The most of an ended job's answer kept, in bytes. One past it ends by
+# saying it was cut.
+result_max = 524288
 
 # A message to a teammate.
 
@@ -74,12 +106,3 @@ look_every_ms = 1000
 # The longest the runner sleeps between two looks at every job, in
 # seconds.
 look_at_most_secs = 60
-
-# A team's relay.
-
-# The most of a relay's messages put as jobs at one look, so a full
-# mailbox never crowds out what's due.
-pulls_at_a_look = 4
-
-# How long before its end a kept token is made again, in seconds.
-token_margin_secs = 60

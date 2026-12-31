@@ -20,6 +20,12 @@
 # that the sandboxed program's environment points at: Go's own scratch
 # (`GOTMPDIR`), where `go test` links the test it runs, would otherwise be
 # in `/tmp`, which runs nothing. The first project found sets each one.
+# Its `runs_written`, `true` where it compiles to programs of the machine's
+# own, lets run what's made in the folders the sandbox writes, wherever a
+# compiler is told to put it (`cc hello.c -o hello`), but for a temporary
+# folder every program shares. A compiler runs a project's code inside
+# itself already (a plugin, a build script), so this adds a name to start it
+# by, and nothing it reaches.
 # Its `developer_tools`, `true` where its programs on a Mac are the
 # developer tools' (`/usr/bin/git`, `python3` and `cc` run Xcode's or the
 # Command Line Tools' through xcrun), grants them as `[commands]
@@ -90,6 +96,7 @@ programs = [
 # its own linker and helpers in lib/rustlib.
 folders = ["~/.rustup/toolchains/", "/usr/local/lib/rustlib/", "/usr/lib/rustlib/", "/usr/lib/gcc/", "/usr/libexec/gcc/"]
 builds = [{ folder = "target/", beside = "Cargo.toml" }]
+runs_written = true
 # Where rustup keeps its settings and toolchains, and Cargo its programs,
 # downloaded crates and settings, as rustup's proxies find them: those in
 # the home its programs were found in, read only. Of Cargo's home, never
@@ -124,6 +131,7 @@ folders = ["/usr/local/go/", "/usr/lib/go/"]
 # `go run` link what they run, is pointed into one beside `go.mod`, whose
 # leading dot keeps it out of `./...`.
 builds = [{ folder = ".go-build/", beside = "go.mod", variables = { GOTMPDIR = "tmp/" } }]
+runs_written = true
 
 [c]
 installs = []
@@ -136,6 +144,7 @@ programs = [
 ]
 folders = ["/usr/lib/gcc/", "/usr/libexec/gcc/"]
 builds = [{ folder = "build/", beside = "CMakeLists.txt" }, { folder = "build/", beside = "Makefile" }]
+runs_written = true
 developer_tools = true
 
 [desktop]

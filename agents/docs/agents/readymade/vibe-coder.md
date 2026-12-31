@@ -1,6 +1,6 @@
 # Vibe Coder
 
-Vibe Coder is a readymade coding agent that explores, plans, tests, reviews, and commits its own changes in one repository. Vibe Coder works in Rust, Python, TypeScript, Go, Java and Kotlin, or C and C++, and pushes each finished branch with a draft pull request.
+**Vibe Coder is a readymade coding agent for one repository.** Vibe Coder explores, plans, tests, reviews, and commits its own changes. Vibe Coder works in Rust, Python, TypeScript, Go, Java and Kotlin, or C and C++, and pushes each finished branch with a draft pull request.
 
 ## Who Vibe Coder Is For
 
@@ -26,7 +26,7 @@ repository's folder.
 
 Bring Vibe Coder in as [Readymade Agents](README.md#bring-one-in) describes:
 `--run.files .` makes your repository its files folder, which Vibe Coder
-keeps for later starts. Its first start asks for your Anthropic API key.
+keeps for later starts. Its first start asks for your model service, then its model and any missing API key.
 It worked when [`lnk agent chat`](../../../../modules/agents/agent/docs/agents/chat/README.md#manage-history) answers your first message.
 
 ```sh
@@ -110,7 +110,7 @@ Connect a Telegram bot, make a group of your own with topics turned on,
 and add the bot as the group's admin. Each topic is then a chat of its
 own, and every message you write there goes to Vibe Coder with no
 mention, as its `groups = "all"` says, which
-[Telegram's guide](../../../../interop/agents/connections/telegram/docs/agents/connections/telegram/guide.md#every-message-with-no-mention)
+[Telegram's page](../../../../interop/agents/connections/telegram/docs/agents/connections/telegram/README.md#every-message-with-no-mention)
 explains. It worked when Vibe Coder answers a plain message in a topic.
 
 ```sh
@@ -148,7 +148,7 @@ checkout.
 **Vibe Coder can live on a Google Cloud box, so it works while your
 computer is off.** One command makes Vibe Coder here, makes a box on
 your Google Cloud account, and moves Vibe Coder there.
-[`lnk cloud connect gcp`](../../../../modules/cloud/cloud/docs/services/cloud/guide.md#connect-a-cloud-account) connects the account first, once. Google Cloud
+[`lnk cloud connect gcp`](../../../../modules/cloud/cloud/docs/services/cloud/README.md#connect-a-cloud-account) connects the account first, once. Google Cloud
 bills the box while it runs, so the command asks before it makes one.
 [`lnk agent list`](../../../../modules/agents/agent/docs/agents/start/show.md#list-your-agents) then names the box in its `MACHINE` column, as
 `gcp-1`.
@@ -172,7 +172,7 @@ lnk box run gcp-1 -- secret add GITHUB_API_TOKEN --to agent:vibe-coder
 
 ### Connect Telegram and Clone
 
-[`lnk agent connect telegram --agent vibe-coder`](../../../../modules/agents/agent/docs/agents/connections/connect/README.md#choose-an-app) reaches Vibe Coder on its
+[`lnk agent connect telegram --agent vibe-coder`](../../../../modules/agents/connections/docs/agents/connections/README.md#connect-an-app) reaches Vibe Coder on its
 box, as Step 5 says. Then ask Vibe Coder, in a topic, to clone your
 repository, with the name and email its commits carry, such as
 `Clone https://github.com/you/app, and commit as Sam Lee, sam@example.com`.
@@ -215,11 +215,18 @@ The token is missing, sealed for another host, or lacks write access to
 the repository. [`lnk secret list`](../../../../modules/security/secret/contract/docs/config/secrets/more/contract.md#listed-for-lnk-secret-list) shows each secret and its host, and
 Step 4 lists the four commands.
 
+### Git Can't Connect to `127.0.0.1`
+
+The checkout's origin is an address of Link's proxy, which an earlier Link
+left there when an agent cloned. Vibe Coder can still use that checkout in
+its sandbox on Linux, and nothing else can. Give the origin its real
+address once, in the repository, with
+`git remote set-url origin https://github.com/<owner>/<repo>.git`.
+
 ## What Vibe Coder Comes With
 
-Vibe Coder runs on Link Harness with `claude-sonnet-5-5` on Anthropic, the
-current Sonnet, at medium thinking. Its settings allow 40 rounds and 80
-tool calls a turn, and let each call wait up to 10 minutes, since a
+Vibe Coder runs on Link Harness and recommends medium intelligence,
+with medium thinking effort. Its settings let each call wait up to 10 minutes, since a
 build or a test suite outlasts Link's defaults. Its tools are run, for
 builds, tests, and Git, file, scheduler, code, which answers from language
 servers, and Link MCP, which reads Link's manual.
@@ -228,8 +235,8 @@ servers, and Link MCP, which reads Link's manual.
 
 Vibe Coder has a browser and a desktop of its own, to see the page or
 program it built running. The browser
-needs Chromium, Google Chrome, Microsoft Edge, or Brave, and the desktop
-needs Linux with Xvfb, so it's off on a Mac.
+needs Chromium, Google Chrome, Microsoft Edge, or Brave, and is off
+without one. The desktop needs Linux with Xvfb, so it's off on a Mac.
 
 ### Workflow Skills
 
@@ -280,7 +287,7 @@ so Vibe Coder can work the way your team works.
 The repository's own `AGENTS.md` or `CLAUDE.md` reaches Vibe Coder before it
 edits, so rules for one project belong there. A skill for your team's
 toolchain or review habits goes in Vibe Coder's skills folder, as
-[Make an Agent Worth Sharing](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md) describes.
+[Prepare an Agent](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md) describes.
 
 ## Contribute Here
 

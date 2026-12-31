@@ -1,5 +1,6 @@
 //! Pinned state clones and the temporary namespace that maps ownership.
 
+use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
@@ -192,9 +193,9 @@ pub(super) fn mapping(controller: &Controller, account: &Account) -> anyhow::Res
 /// ID, so the controller's inodes are the worker's (`uid`, `groups`).
 /// Root's stay root's, as they are outside: unmapped, they'd show as the
 /// overflow ID, and a program that trusts a folder only when it's root's,
-/// as X trusts its sockets' `/tmp/.X11-unix`, would refuse it (QA's
-/// desktop readme-background cases, on a Google Cloud box: "Cannot
-/// establish any listening sockets"). A root controller, or one in root's
+/// as X trusts its sockets' `/tmp/.X11-unix`, would refuse it (a desktop
+/// on a Google Cloud box once said "Cannot establish any listening
+/// sockets"). A root controller, or one in root's
 /// group, has its own line instead.
 fn maps(controller: &Controller, uid: u32, groups: &[(String, u32)]) -> (String, String) {
     let mut uids = String::new();
@@ -353,23 +354,31 @@ fn shared(path: &str) -> bool {
 /// the permissions of an existing directory, including a mounted state inode.
 /// Each of `covers`, a controller's folder bubblewrap would cover with
 /// root's tmpfs, is bound from its view, an empty folder of the worker's.
+/// A parent is made once, until a mount covers it: bubblewrap reads only so
+/// many words.
 pub(super) fn directories(argv: &[String], covers: &[(PathBuf, PathBuf)]) -> Vec<String> {
     let mut out = Vec::new();
+    let mut made = BTreeSet::new();
     let mut i = 0;
     while i < argv.len() {
         if matches!(
             argv[i].as_str(),
             "--bind" | "--ro-bind" | "--bind-try" | "--ro-bind-try"
         ) {
-            parents(Path::new(&argv[i + 2]), &mut out);
+            let path = Path::new(&argv[i + 2]);
+            parents(path, &mut made, &mut out);
             out.extend_from_slice(&argv[i..i + 3]);
+            covered(path, &mut made);
+            if !argv[i].ends_with("-try") {
+                made.insert(path.to_path_buf());
+            }
             i += 3;
         } else if argv[i] == "--tmpfs" {
             let path = Path::new(&argv[i + 1]);
             if let Some((original, view)) = covers.iter().find(|(original, _)| original == path) {
                 // A bind's missing parent is made 0700, root's: the
                 // worker couldn't cross it into its folder.
-                parents(original, &mut out);
+                parents(original, &mut made, &mut out);
                 out.extend([
                     "--bind".into(),
                     view.display().to_string(),
@@ -381,6 +390,8 @@ pub(super) fn directories(argv: &[String], covers: &[(PathBuf, PathBuf)]) -> Vec
                 }
                 out.extend_from_slice(&argv[i..i + 2]);
             }
+            covered(path, &mut made);
+            made.insert(path.to_path_buf());
             i += 2;
         } else {
             out.push(argv[i].clone());
@@ -390,21 +401,35 @@ pub(super) fn directories(argv: &[String], covers: &[(PathBuf, PathBuf)]) -> Vec
     out
 }
 
-/// `--dir` for each of `path`'s parents but `/`, outermost first, each
-/// 0755: bubblewrap makes a bind's missing parent 0700.
-fn parents(path: &Path, out: &mut Vec<String>) {
+/// `--dir` for each of `path`'s parents but `/` that isn't in `made` yet,
+/// outermost first, each 0755: bubblewrap makes a bind's missing parent 0700.
+fn parents(path: &Path, made: &mut BTreeSet<PathBuf>, out: &mut Vec<String>) {
     let parents: Vec<_> = path
         .ancestors()
         .skip(1)
         .filter(|p| *p != Path::new("/"))
         .collect();
     for parent in parents.into_iter().rev() {
-        out.extend([
-            "--perms".into(),
-            "0755".into(),
-            "--dir".into(),
-            parent.display().to_string(),
-        ]);
+        if made.insert(parent.to_path_buf()) {
+            out.extend([
+                "--perms".into(),
+                "0755".into(),
+                "--dir".into(),
+                parent.display().to_string(),
+            ]);
+        }
+    }
+}
+
+/// Leaves out of `made` what a mount at `path` covers: it, and all in it.
+fn covered(path: &Path, made: &mut BTreeSet<PathBuf>) {
+    let under: Vec<PathBuf> = made
+        .range(path.to_path_buf()..)
+        .take_while(|at| at.starts_with(path))
+        .cloned()
+        .collect();
+    for at in under {
+        made.remove(&at);
     }
 }
 
@@ -416,8 +441,7 @@ mod tests {
     /// The view keeps root's inodes root's, beside the controller's made
     /// the worker's: X refuses a sockets folder that isn't root's or its
     /// own, so Xvfb on an ordinary box couldn't listen in `/tmp/.X11-unix`
-    /// (QA's desktop readme-background cases, "Cannot establish any
-    /// listening sockets"). A root controller keeps only its own line, as
+    /// ("Cannot establish any listening sockets"). A root controller keeps only its own line, as
     /// two lines can't map one ID.
     #[test]
     fn roots_inodes_stay_roots_in_a_worker_s_view() {
@@ -519,8 +543,7 @@ mod tests {
     /// with only `CAP_SETUID` and `CAP_SETGID`: no capability crosses a
     /// folder of the worker's alone (0700), so their cover stays root's
     /// open one, or every worker's start is "bwrap: execvp
-    /// /usr/local/lib/lnk/lnk-sandbox: Permission denied" (QA, Dec 5 and
-    /// 6 2026).
+    /// /usr/local/lib/lnk/lnk-sandbox: Permission denied".
     #[test]
     fn roots_programs_cover_stays_roots_for_the_launcher() {
         let programs = link_files::layout::SystemRoot::Exec.path();
@@ -545,6 +568,35 @@ mod tests {
                 .any(|w| w[0] == "--bind" && w[2] == programs),
             "{args:?}"
         );
+    }
+
+    /// The folders above a mount are made once, or a few hundred mounts are
+    /// more words than bubblewrap reads; and again once a later mount
+    /// covers them.
+    #[test]
+    fn the_folders_above_a_mount_are_made_once() {
+        let mounts = |rest: &[&str]| {
+            let argv: Vec<String> = [
+                &["bwrap", "--ro-bind", "/view-0", "/work/app/a/one"],
+                &["--ro-bind", "/view-1", "/work/app/a/two"][..],
+                rest,
+                &["--ro-bind", "/view-2", "/work/app/a/three"],
+            ]
+            .concat()
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+            let args = directories(&argv, &[]);
+            let made = args.windows(2).filter(|pair| pair[0] == "--dir");
+            made.map(|pair| pair[1].clone()).collect::<Vec<_>>()
+        };
+        let once = ["/work", "/work/app", "/work/app/a"];
+        assert_eq!(mounts(&[]), once);
+        let twice = [&once[..], &once[1..]].concat();
+        assert_eq!(mounts(&["--tmpfs", "/work"]), twice);
+        // What isn't there yet is made by no optional mount of it.
+        let optional = ["--bind-try", "/gone", "/work/app/a"];
+        assert_eq!(mounts(&optional), [&once[..], &once[2..]].concat());
     }
 
     #[test]

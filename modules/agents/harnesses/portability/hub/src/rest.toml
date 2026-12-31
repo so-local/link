@@ -1,0 +1,8 @@
+# How often the hub looks whether its harness's gateway still runs, and
+# whether the gateway's client has gone unused for as long as `[run]
+# rest_after` allows.
+look_seconds = 30
+# How long a message waits to look a second time, in milliseconds, when its
+# harness's gateway is gone and another message is still under way in the
+# gateway's client. If it's still gone, the client is ended.
+again_ms = 1000

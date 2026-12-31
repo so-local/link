@@ -4,6 +4,10 @@
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::PathBuf};
 
+/// The key of a tool list's `_meta` that's true where a provider behind
+/// the namespace didn't answer: its actions may be missing from the list.
+pub const INCOMPLETE_META: &str = "link.local/incomplete";
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Namespace {

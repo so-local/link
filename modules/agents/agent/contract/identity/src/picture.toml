@@ -1,0 +1,6 @@
+# The largest agent picture carried in an archive, move, or hosted record.
+# Base64 fits comfortably inside the existing settings-file limit.
+max_bytes = 1048576
+# The picture's file in an agent's own folder, before its format's
+# extension: `picture.svg` or `picture.png`.
+file_stem = "picture"

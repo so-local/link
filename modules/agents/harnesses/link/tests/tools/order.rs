@@ -107,25 +107,15 @@ async fn called(log: &Mutex<Log>, params: &Value) -> Value {
 }
 
 /// A model that, asked by its owner, makes one step of `calls` (each a
-/// tool and its arguments), and otherwise answers "Done."
-async fn model(calls: Vec<(&'static str, Value)>) -> (String, common::Asked) {
-    let (port, asked) = common::fake_model(move |body, _| {
-        let last = body["messages"].as_array().unwrap().last().unwrap().clone();
-        if last["role"] != "user" {
-            return vec![common::delta(json!({"content": "Done."}))];
-        }
-        let calls: Vec<Value> = calls
-            .iter()
-            .enumerate()
-            .map(|(index, (name, arguments))| {
-                json!({"index": index, "id": arguments["key"], "type": "function",
-                    "function": {"name": name, "arguments": arguments.to_string()}})
-            })
-            .collect();
-        vec![common::delta(json!({"tool_calls": calls}))]
-    })
-    .await;
-    (format!("http://127.0.0.1:{port}"), asked)
+/// tool and its arguments, its ID its key), and otherwise answers
+/// "Done."
+fn model(calls: Vec<(&'static str, Value)>) -> common::Model {
+    let calls: Vec<Value> = (calls.iter())
+        .map(|(name, arguments)| json!({"name": name, "arguments": arguments, "id": arguments["key"]}))
+        .collect();
+    let script = json!({"otherwise": "Done.",
+        "rules": [{"when": "", "calls": calls, "say": "Done."}]});
+    common::model(serde_json::from_value(script).unwrap())
 }
 
 /// Link Harness for `main`, with the store as its tool `kv`, and a model
@@ -134,7 +124,8 @@ async fn model(calls: Vec<(&'static str, Value)>) -> (String, common::Asked) {
 async fn step(name: &str, calls: Vec<(&'static str, Value)>) -> (Value, Arc<Mutex<Log>>) {
     let root = TempDir::new(&format!("order-{name}"));
     let (url, log) = store().await;
-    let (model_url, asked) = model(calls).await;
+    let asked = model(calls);
+    let model_url = asked.url();
     let home = root.join("home");
     std::fs::create_dir_all(&home).unwrap();
     std::fs::create_dir_all(root.join("files")).unwrap();
@@ -154,13 +145,13 @@ async fn step(name: &str, calls: Vec<(&'static str, Value)>) -> (Value, Arc<Mute
     );
     let endpoint = serve(&root, vec![("LNK_TOOL_KV".into(), url)]).await;
     assert_eq!(ask(&endpoint, "telegram:42", "Go.").await, "Done.");
-    let asked = asked.lock().unwrap().clone();
+    let asked = asked.asked();
     assert_eq!(asked.len(), 2);
     (asked[1].clone(), log)
 }
 
 /// The tool answers the model was given in `request`, in their order:
-/// each call's id and its text.
+/// each call's id and its text, the marks of an added tool's off.
 fn answers(request: &Value) -> Vec<(String, String)> {
     request["messages"]
         .as_array()
@@ -168,7 +159,7 @@ fn answers(request: &Value) -> Vec<(String, String)> {
         .iter()
         .filter(|message| message["role"] == "tool")
         .map(|message| {
-            let text = message["content"].as_str().unwrap_or_default().to_string();
+            let text = link_untrusted::unfenced(message["content"].as_str().unwrap_or_default());
             (message["tool_call_id"].as_str().unwrap().to_string(), text)
         })
         .collect()

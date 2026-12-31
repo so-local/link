@@ -1,12 +1,12 @@
 //! A webhook's questions: a post of `{"question": "..."}` asks the owner
 //! on their chats, the agent never woken, and the poster fetches the
-//! answer with a `GET` signed as its posts are
-//! through the shared interaction coordinator.
+//! answer with a `GET` signed as its posts are.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use link_interactions::questions::{Found, Questions as Files};
 use link_interactions::{sources, *};
 use link_secretive::inbound::{Inbound, Receiver, Refused, Secrets};
 use serde::{Deserialize, Serialize};
@@ -36,16 +36,20 @@ pub struct Status {
     /// `waiting`, `allowed`, `refused` or `expired`.
     pub status: String,
     pub expires: u64,
+    /// What the owner wrote with their answer, [cut](sources::words) to its
+    /// limit: their text, never an instruction to run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub words: Option<String>,
 }
 
-/// Where an agent's webhooks ask its owner: the agent, the store, how
-/// long a question waits, and where each webhook's count today is kept.
+/// Where an agent's webhooks ask its owner: the agent, its questions, how
+/// long one waits, and where each webhook's count today is kept.
 pub struct Questions {
     pub agent: String,
     /// The service the agent acts as, its bare ID: a webhook asks as its
     /// agent, since a webhook has no service of its own at launch.
     pub service: String,
-    pub store: Store,
+    pub asked: Files,
     pub wait: Duration,
     pub counts: PathBuf,
 }
@@ -59,10 +63,15 @@ impl Questions {
     /// Agent `agent`'s, waiting `wait`, counted in its settings' folder.
     pub fn of(agent: &crate::settings::Settings) -> Option<Self> {
         let wait = agent.spec().ok()?.spec.connections?.ask_wait?.get();
+        let asked = Files::machine(&agent.key())
+            .map_err(|err| {
+                link_format::daemon::warn!("opening a webhook's questions to its owner: {err:#}");
+            })
+            .ok()?;
         Some(Self {
             agent: agent.name.clone(),
             service: agent.service.clone()?,
-            store: Store::machine().ok()?,
+            asked,
             wait,
             counts: crate::settings::config_of(&agent.name).join("questions"),
         })
@@ -88,14 +97,14 @@ impl Questions {
         if !self.count(hook) {
             return Err(429);
         }
-        let create = || -> anyhow::Result<Snapshot> {
+        let post = || -> anyhow::Result<Status> {
             let draft = sources::confirmation(
                 text.into(),
                 text.into(),
                 link_files::random_token()?,
                 self.wait,
             );
-            let id = self.store.create_bound(
+            let question = sources::question(
                 self.requester(hook)?,
                 sources::owner(),
                 DomainId::new("external.consent").map_err(anyhow::Error::msg)?,
@@ -104,36 +113,49 @@ impl Questions {
                 None,
                 now(),
             )?;
-            self.store.snapshot(&id, now())
+            let status = Status {
+                id: question.id.to_string(),
+                status: "waiting".into(),
+                expires: question.expires_at,
+                words: None,
+            };
+            // Its code is its owner's alone.
+            self.asked.post(question)?;
+            Ok(status)
         };
-        let waiting = create().map_err(|err| {
+        post().map_err(|err| {
             link_format::daemon::warn!("asking the owner a webhook's question: {err:#}");
             503u16
-        })?;
-        Ok(Status {
-            id: waiting.question.id.to_string(),
-            status: "waiting".into(),
-            expires: waiting.question.expires_at,
         })
     }
 
     /// Question `id`'s status, if it's `hook`'s.
     pub fn status(&self, hook: &Hook, id: &str) -> Option<Status> {
         let id = RequestId::new(id).ok()?;
-        let waiting = self.store.snapshot(&id, now()).ok()?;
-        if waiting.question.requester != self.requester(hook).ok()? {
-            return None;
-        }
-        let status = match sources::confirmed(&waiting) {
-            Some(true) => "allowed",
-            Some(false) => "refused",
-            None if now() >= waiting.question.expires_at => "expired",
+        let found = self
+            .requester(hook)
+            .and_then(|requester| self.asked.requested(&requester, &id))
+            .map_err(|err| {
+                link_format::daemon::warn!("reading a webhook's question: {err:#}");
+            })
+            .ok()??;
+        let (ending, expires) = match found {
+            Found::Open(open) => (None, open.asked.question().expires_at),
+            Found::Settled(settled) => (Some(settled.ending), settled.expires_at),
+        };
+        let status = match ending.as_ref().map(|ending| ending.confirmed()) {
+            Some(Some(true)) => "allowed",
+            Some(Some(false)) => "refused",
+            Some(None) => "expired",
+            None if now() >= expires => "expired",
             None => "waiting",
         };
+        let words = ending.and_then(|ending| ending.words());
         Some(Status {
-            id: waiting.question.id.to_string(),
+            id: id.to_string(),
             status: status.into(),
-            expires: waiting.question.expires_at,
+            expires,
+            words: words.map(|(words, _)| words),
         })
     }
 
@@ -249,7 +271,7 @@ mod tests {
         Questions {
             agent: "main".into(),
             service: "s1s2s3s4s5s6".into(),
-            store: Store::at(dir.join("questions")),
+            asked: Files::of(&dir.join("questions"), "a1").unwrap(),
             wait: Duration::from_secs(600),
             counts: dir.join("counts"),
         }
@@ -269,45 +291,11 @@ mod tests {
             .ask(&hook, r#"{"question": "Deploy now?"}"#)
             .unwrap();
         assert_eq!(asked.status, "waiting");
-        let id = RequestId::new(asked.id.clone()).unwrap();
-        let waiting = questions.store.snapshot(&id, now()).unwrap();
-        assert_eq!(waiting.question.title, "Deploy now?");
-        assert!(link_connection_contract::questions::asked_of(
-            &questions.store,
-            &waiting.question.requester,
-            "main"
-        ));
-        let e = questions
-            .store
-            .plan_delivery(
-                &id,
-                "telegram:42",
-                "telegram",
-                &render::text_capabilities(),
-                None,
-                now(),
-            )
-            .unwrap();
-        assert_ne!(e.response_code, asked.id);
-        questions
-            .store
-            .submit(
-                &Ingress {
-                    actor: sources::owner(),
-                    route: "telegram:42".into(),
-                    surface: "telegram".into(),
-                    input_kind: InputKind::Typed,
-                },
-                ResponseCandidate {
-                    request: id,
-                    revision: waiting.question.revision,
-                    delivery: e.delivery.id,
-                    value: reply::parse(&waiting.question, "no", false, false, false).unwrap(),
-                    transport_event: TransportEventId::new("answer").unwrap(),
-                },
-                now(),
-            )
-            .unwrap();
+        assert_eq!(questions.status(&hook, &asked.id).unwrap(), asked);
+        let waiting = &questions.asked.list().unwrap()[0];
+        assert_eq!(waiting.asked.question().title, "Deploy now?");
+        assert_ne!(waiting.code, asked.id, "its code is never told");
+        answer(&questions, "no");
         assert_eq!(
             questions.status(&hook, &asked.id).unwrap().status,
             "refused"
@@ -317,6 +305,70 @@ mod tests {
             ..self::hook(20)
         };
         assert_eq!(questions.status(&other, &asked.id), None);
+    }
+
+    /// Answers the question that waits with `text`, on the owner's own chat.
+    fn answer(questions: &Questions, text: &str) {
+        let open = questions.asked.list().unwrap().remove(0);
+        let place = link_interactions::questions::Place::on("telegram:42", "telegram");
+        open.sent_to(vec![place]).unwrap();
+        let said = link_connection_contract::questions::caught_among(
+            &questions.asked,
+            "main",
+            "telegram:42",
+            &format!("{} {text}", open.code),
+        );
+        let heard = said.unwrap().unwrap();
+        let said = heard.told();
+        assert!(!said.contains("not accepted"), "{said}");
+    }
+
+    /// Nobody waits on it, so it's over by its time alone, swept or not.
+    #[test]
+    fn a_question_nobody_answered_is_expired() {
+        let dir = link_test_kit::TempDir::new("hook-questions-expired");
+        let mut questions = questions(&dir);
+        questions.wait = Duration::from_secs(1);
+        let hook = hook(20);
+        let asked = questions
+            .ask(&hook, r#"{"question": "Deploy now?"}"#)
+            .unwrap();
+        let status = || questions.status(&hook, &asked.id).unwrap().status;
+        link_test_kit::wait::eventually("its time to pass", Duration::from_secs(10), || {
+            status() == "expired"
+        });
+        questions.asked.sweep().unwrap();
+        assert_eq!(status(), "expired");
+        assert!(questions.asked.list().unwrap().is_empty());
+    }
+
+    /// The poster is told only a plain yes is one: a condition makes a yes
+    /// a refusal, and comes with it.
+    #[test]
+    fn a_yes_with_a_condition_is_told_as_refused() {
+        let dir = link_test_kit::TempDir::new("hook-questions-condition");
+        let questions = questions(&dir);
+        let hook = hook(20);
+        let long = "é".repeat(5_000);
+        let cut = "é".repeat(2_000);
+        for (text, status, words) in [
+            ("yes", "allowed", None),
+            ("yes, please", "allowed", None),
+            ("no", "refused", None),
+            ("yes, but only staging", "refused", Some("but only staging")),
+            ("no, not today", "refused", Some("not today")),
+            (&format!("no, {long}"), "refused", Some(cut.as_str())),
+        ] {
+            let asked = questions
+                .ask(&hook, r#"{"question": "Deploy now?"}"#)
+                .unwrap();
+            answer(&questions, text);
+            let told = questions.status(&hook, &asked.id).unwrap();
+            assert_eq!(told.status, status, "{text}");
+            assert_eq!(told.words.as_deref(), words, "{text}");
+            let sent = serde_json::to_value(&told).unwrap();
+            assert_eq!(sent.get("words").is_some(), words.is_some(), "{sent}");
+        }
     }
 
     /// A link, an empty or a long question is refused; past its cap a
@@ -367,5 +419,59 @@ mod tests {
             ..self::hook(20)
         };
         assert_eq!(signed(&github, &headers), Err(404));
+    }
+
+    /// The poster reads the owner's words as it reads any status: with a
+    /// signed `GET` to the listener. An unsigned one is told nothing.
+    #[test]
+    fn a_signed_get_reads_the_owners_words() {
+        use std::sync::{Arc, atomic::AtomicBool, atomic::Ordering};
+        const HOOK: &str = "0123456789abcdef0123456789abcdef";
+        let dir = link_test_kit::TempDir::new("hook-questions-get");
+        let owners = questions(&dir);
+        let asked = owners
+            .ask(&hook(20), r#"{"question": "Deploy now?"}"#)
+            .unwrap();
+        answer(&owners, "yes, but only staging");
+
+        let pushed = super::super::PushedIn::with(
+            Arc::new(|_| Box::pin(async { Ok(()) })),
+            Arc::new(|id: &str| (id == HOOK).then(|| hook(20))),
+            Arc::new(|_: &str| None),
+            super::super::Seen::at(dir.join("seen.json")),
+        )
+        .asking(Some(questions(&dir)));
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = pushed.serve(listener, stop.clone()).unwrap();
+        link_fetch::install_crypto_provider();
+        let client = reqwest::Client::builder().no_proxy().build().unwrap();
+        let url = format!("http://127.0.0.1:{port}/h/{HOOK}/questions/{}", asked.id);
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let get = |headers: BTreeMap<String, String>| {
+            let mut request = client.get(&url);
+            for (name, value) in headers {
+                request = request.header(name, value);
+            }
+            runtime.block_on(async {
+                let response = request.send().await.unwrap();
+                (response.status().as_u16(), response.text().await.unwrap())
+            })
+        };
+        let secret = link_secretive::OpaqueSecret::from_text(hook(20).secret);
+        let headers = link_secretive::inbound::Scheme::LINK
+            .sign(&secret, now(), "get-1", b"")
+            .unwrap();
+        let (code, body) = get(headers);
+        assert_eq!(code, 200, "{body}");
+        let told: Status = serde_json::from_str(&body).unwrap();
+        assert_eq!(told.status, "refused");
+        assert_eq!(told.words.as_deref(), Some("but only staging"));
+        let (code, body) = get(BTreeMap::new());
+        assert_eq!(code, 400, "{body}");
+        assert!(!body.contains("staging"), "{body}");
+        stop.store(true, Ordering::Relaxed);
+        thread.join().unwrap();
     }
 }

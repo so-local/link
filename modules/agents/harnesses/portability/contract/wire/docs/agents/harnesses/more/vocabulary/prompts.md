@@ -9,7 +9,7 @@ and harnesses outside Link.
 ## Prompts
 
 A `Prompt` is a message for one `Conversation`: an agent, named by its
-owner and ID, and one of its threads, such as `link:main`. It carries
+owner and ID, and one of its threads, such as `chat:k7m2p9q4r8s3`. It carries
 its text and media, its `Sender`, how many agent-sent messages led to
 it, and optional choices for the conversation from now on: the tools it
 may use and the model it answers with.

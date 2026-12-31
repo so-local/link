@@ -2,7 +2,11 @@ link_test_kit::program!(system);
 
 mod conformance;
 mod credentials;
+mod moves;
+mod patience;
+mod schedules;
 mod stopped;
+mod tools;
 
 /// The Node release Link pins for `dsh`, from the adapter's pins.
 fn node_version() -> String {

@@ -220,13 +220,16 @@ pub fn roll(
 
 /// Removes webhook `name`; its secrets go from your secrets as it's saved.
 pub fn remove(agent: &mut Settings, name: &str) -> anyhow::Result<()> {
-    if agent.webhooks.remove(name).is_none() {
+    if !agent.webhooks.contains_key(name) {
         return Err(link_format::refused(anyhow!(
             "{} has no webhook {name}: lnk agent webhook list",
             agent.name
         )));
     }
-    agent.save()
+    agent.losing(|agent| {
+        agent.webhooks.remove(name);
+        agent.save_held()
+    })
 }
 
 /// One webhook as `list` shows it: never its secret.

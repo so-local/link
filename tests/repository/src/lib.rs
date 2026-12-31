@@ -15,22 +15,30 @@ pub mod flakes;
 pub mod legacy;
 mod licenses;
 pub mod lints;
+pub mod locks;
 pub mod manifest_order;
+pub mod model_ids;
+pub mod nexts;
+pub mod paid_tests;
 pub mod placed;
 pub mod program_names;
 pub mod readymades;
 pub mod refusals;
 pub mod saved;
 pub mod shapes;
+pub mod sizes;
 pub mod state_roots;
 pub mod test_kit;
 pub mod tool_names;
+pub mod tool_texts;
 pub mod tracked;
 mod trust;
+mod upgrades;
 pub mod versions;
 
 pub use licenses::{ALLOWED, licenses, npm_licenses, permitted};
 pub use trust::{refresh, refresh_in, trust, trust_in};
+pub use upgrades::upgrades;
 
 /// Where the trust check reads lock files: a Cargo workspace's root, its
 /// `Cargo.lock` and `[workspace.metadata]`, and the folder whose tracked

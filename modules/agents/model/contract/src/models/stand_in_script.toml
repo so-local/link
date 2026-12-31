@@ -1,0 +1,14 @@
+# How the stand-in answers a provider stood in for (`lnk model provider
+# set <provider> --kind stand-in`): the package's script
+# (`link-model-stand-in`'s `types.toml`), with the cues a person types
+# to have it answer slowly, fail with a status, call a tool, say what the
+# tools returned, or say whether its instructions hold some text. A line of
+# the owner's message that begins with one of these words is the cue, and
+# nothing else is.
+slow = "stand-in-slow"
+status = "stand-in-status"
+
+[cues]
+call = "stand-in-call"
+results = "stand-in-results"
+holds = "stand-in-holds"

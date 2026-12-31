@@ -1,6 +1,6 @@
 # Investor
 
-Investor is a readymade financial analyst that reads price charts, trends, and company financials with Python, and writes each analysis as a report. Investor helps you decide where to put your money, from one stock to a whole portfolio.
+**Investor is a readymade financial analyst that reads price charts, trends, and company financials with Python.** Investor writes each analysis as a report. Investor helps you decide where to put your money, from one stock to a whole portfolio.
 
 ## Who Investor Is For
 
@@ -58,8 +58,7 @@ lnk agent permission add --agent investor --tools.names prices
 
 ## What Investor Comes With
 
-Investor runs on Link Harness with `claude-sonnet-5-5` on Anthropic,
-the current Sonnet, since an analysis is Python to write and numbers to
+Investor runs on Link Harness and recommends medium intelligence, since an analysis is Python to write and numbers to
 check. Its tools are file, scheduler, run, in a shell with Python, and
 web. Python's pandas and
 matplotlib go in a `venv/` folder in its files folder the first time
@@ -93,7 +92,7 @@ data provider's secret, so it analyzes and you decide.
 **One skill teaches Investor your way of investing.** A skill for
 dividend income, for index funds, or for one sector holds the measures
 you trust, and Investor reads it before every analysis in that area.
-[Make an Agent Worth Sharing](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md)
+[Prepare an Agent](../../../../modules/agents/agent/docs/agents/share/worth-sharing.md)
 shows how to change each part.
 
 ## Contribute Here

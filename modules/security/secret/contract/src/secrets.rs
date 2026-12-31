@@ -24,7 +24,7 @@ mod granting;
 mod removing;
 mod sealing;
 mod stored;
-pub use changing::{Added, LeftItem};
+pub use changing::{Added, LeftItem, for_a_tools_server};
 use changing::{add_in, copied_in, gone_from_in, grant_in, owner};
 pub use granting::{
     Action, GRANTEE, Grant, Grantee, GranteeAt, Use, away, grantee, located, service_principal,
@@ -95,8 +95,8 @@ pub fn list() -> anyhow::Result<Vec<Listed>> {
 }
 
 /// What the service whose ID is `id` is granted, of `which`, each as
-/// it's given: its own or what `lnk secret add --to` gave it. Only those
-/// are read. A value the Keychain should hold and doesn't is an error,
+/// it's given: its own or what `lnk secret add --to` gave it, or one of
+/// either. Only those are read. A value the Keychain should hold and doesn't is an error,
 /// naming it.
 pub fn for_service(id: &str, which: Which) -> anyhow::Result<Vec<ForService>> {
     holder()?
@@ -248,29 +248,71 @@ pub fn gone_from_without(id: &str, from: &Place, without: Vec<Use>) -> anyhow::R
 
 /// Every secret kept for you gone, and their store: by `lnk uninstall`,
 /// which removes your own files itself, and so the keeper's for you.
-/// First each copy a move left elsewhere is removed through `reach`, as
-/// [`remove`] does: one it can't reach is refused, its note and the
-/// store kept, so the store is never cleared of the only note that a key
-/// is still on a box. A copy on a cloud account goes with the workload
-/// it was moved for, as [`remove`] says, and doesn't hold it.
+/// First each copy a move left elsewhere is removed through `reach`, all
+/// asked at once, and no longer noted: one it can't reach is refused, its
+/// note, the store and every secret here kept as they were, so the store
+/// is never cleared of the only note that a key is still on a box. A copy
+/// on a cloud account goes with the workload it was moved for, as
+/// [`remove`] says, and doesn't hold it.
 pub fn clear(reach: &Reach<'_>) -> anyhow::Result<()> {
-    let mut left = Vec::new();
-    for listed in list()?.into_iter().filter(|l| !l.copies.is_empty()) {
-        let removed = remove(&Removal::Secret(Called::Id(listed.id)), Some(reach))?;
-        left.extend(
-            removed
-                .unreached
-                .into_iter()
-                .map(|(place, why)| format!("{place}: {why}")),
-        );
+    let holder = holder()?;
+    let (mut ids, mut copies) = (Vec::new(), Vec::new());
+    let kept = holder.ask(Request::List).and_then(|reply| reply.listed());
+    for listed in kept.map_err(|err| unread(&holder, err))? {
+        let Some(owner) = listed.owner else {
+            continue; // only an own secret is ever copied
+        };
+        for place in listed.copies {
+            ids.push(listed.id.clone());
+            let owner = owner.clone();
+            copies.push(Copy { owner, place });
+        }
     }
-    anyhow::ensure!(
-        left.is_empty(),
-        "your secrets stay until the copies a move left are removed, so a key on a box \
-         is never forgotten: {}",
-        left.join("; ")
-    );
-    holder()?.ask(Request::Clear)?.done()
+    let found = match copies.is_empty() {
+        true => Vec::new(),
+        false => reach(&copies),
+    };
+    let unsaid = std::iter::repeat(Reached::Unreached("not reached".into()));
+    let mut left = Vec::new();
+    let mut gone: BTreeMap<String, Vec<Copy>> = BTreeMap::new();
+    for ((id, copy), found) in ids
+        .into_iter()
+        .zip(copies)
+        .zip(found.into_iter().chain(unsaid))
+    {
+        match found {
+            Reached::Removed => gone.entry(id).or_default().push(copy),
+            Reached::Unreached(why) if !copy.place.cloud => {
+                left.push(format!("{}: {why}", copy.place));
+            }
+            // An account removes it with its service.
+            Reached::WithService | Reached::Unreached(_) => {}
+        }
+    }
+    for (id, reached) in gone {
+        holder.ask(Request::Reached { id, reached })?.done()?;
+    }
+    if !left.is_empty() {
+        return Err(link_format::refused(anyhow::anyhow!(
+            "your secrets stay until the copies a move left are removed, so a key on a box \
+             is never forgotten: {}",
+            left.join("; ")
+        )));
+    }
+    holder.ask(Request::Clear)?.done()
+}
+
+/// Why secrets that can't be read stay, with the way out where they're a
+/// file of yours.
+fn unread(holder: &Holder, err: anyhow::Error) -> anyhow::Error {
+    match holder {
+        Holder::Files(store) => link_format::refused(anyhow::anyhow!(
+            "your secrets can't be read, so a key on a box may be forgotten: {err:#}. Mend {}, \
+             or delete it, which forgets any copy on a box, then uninstall again",
+            store.file().display()
+        )),
+        Holder::Keeper(_) => err,
+    }
 }
 
 /// The name a sealed secret has on the proxy: `stripe-key` for

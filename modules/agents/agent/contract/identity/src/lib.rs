@@ -7,6 +7,7 @@ pub mod access;
 mod constants;
 pub mod own;
 pub mod owner;
+pub mod picture;
 
 pub use link_machine::names;
 pub use link_secret_contract::place;

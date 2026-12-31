@@ -22,6 +22,8 @@ fn its_installs_hosts_are_listed() {
         installer,
         "github.com",
         "release-assets.githubusercontent.com",
+        // On a Mac alone, the ffmpeg its package manager must have.
+        "ffmpeg.martin-riedl.de",
     ] {
         let hosts: Vec<String> = HOSTS.iter().map(|h| h.to_string()).collect();
         assert!(

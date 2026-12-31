@@ -21,8 +21,9 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail, ensure};
-use link_store_contract::files::{Store, Version, index};
+use link_store_contract::files::{Capacity, Expect, Object, Store, Version, index};
 use rusqlite::Connection;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use index::{MANIFEST, Manifest, SEGMENT};
 
@@ -84,9 +85,15 @@ fn place(file: &Path, part: Part) -> PathBuf {
 /// Removes the parts of the index `file` beside it: its words and its
 /// vectors. Its SQLite file and log are the caller's.
 pub fn remove_parts(file: &Path) {
-    let _ = std::fs::remove_dir_all(place(file, Part::Words));
+    link_format::aside_unless_missing(
+        AsRef::<std::path::Path>::as_ref(&place(file, Part::Words)),
+        std::fs::remove_dir_all(place(file, Part::Words)),
+    );
     for part in [Part::Codes, Part::Small] {
-        let _ = std::fs::remove_file(place(file, part));
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(&place(file, part)),
+            std::fs::remove_file(place(file, part)),
+        );
     }
 }
 
@@ -117,8 +124,9 @@ pub fn version(files: &dyn Store) -> Result<Option<Version>> {
 /// version is still the manifest's, so the index made again from Home is
 /// written back over it. Words that aren't whole are left out, made again
 /// from the files ([`crate::index::words::Words::reconcile`]), and vectors
-/// that aren't are embedded again.
-pub fn fetch(files: &dyn Store, file: &Path) -> Result<Option<Version>> {
+/// that aren't are embedded again. Nor is a copy larger than `most`
+/// unpacked, which none is written past ([`write_back`]).
+pub fn fetch(files: &dyn Store, file: &Path, most: u64) -> Result<Option<Version>> {
     if let Some(dir) = file.parent() {
         link_files::create_private_dir(dir)?;
     }
@@ -127,23 +135,23 @@ pub fn fetch(files: &dyn Store, file: &Path) -> Result<Option<Version>> {
     // segment gone may be another writer's, whose manifest replaced the
     // one read.
     let fetch = || -> Result<Option<Version>> {
-        let _ = std::fs::remove_dir_all(&aside);
+        link_format::aside_unless_missing(&aside, std::fs::remove_dir_all(&aside));
         link_files::create_private_dir(&aside)?;
         let Some((reader, version)) = index::open(files, ENGINE)? else {
             return Ok(None);
         };
-        unpack(reader, &aside)?;
+        unpack(reader, &aside, most)?;
         Ok(Some(version))
     };
     let version = match fetch().or_else(|_| fetch()) {
         Ok(Some(version)) => version,
         Ok(None) => {
-            let _ = std::fs::remove_dir_all(&aside);
+            link_format::aside_unless_missing(&aside, std::fs::remove_dir_all(&aside));
             return Ok(None);
         }
         Err(err) => {
             // The bridge answers, but the copy isn't whole: made again.
-            let _ = std::fs::remove_dir_all(&aside);
+            link_format::aside_unless_missing(&aside, std::fs::remove_dir_all(&aside));
             let version = self::version(files)?;
             crate::warn(sentence!("The index's copy isn't used."), &err);
             return Ok(version);
@@ -151,7 +159,7 @@ pub fn fetch(files: &dyn Store, file: &Path) -> Result<Option<Version>> {
     };
     if let Err(err) = crate::check_copy(&aside.join(Part::Index.name())) {
         crate::warn(sentence!("The index's copy isn't used."), &err);
-        let _ = std::fs::remove_dir_all(&aside);
+        link_format::aside_unless_missing(&aside, std::fs::remove_dir_all(&aside));
         return Ok(Some(version));
     }
     let words = aside.join(Part::Words.name());
@@ -159,7 +167,7 @@ pub fn fetch(files: &dyn Store, file: &Path) -> Result<Option<Version>> {
         && let Err(err) = crate::index::words::check_copy(&words)
     {
         crate::warn(sentence!("The index's words aren't used."), &err);
-        let _ = std::fs::remove_dir_all(&words);
+        link_format::aside_unless_missing(&words, std::fs::remove_dir_all(&words));
     }
     remove_parts(file);
     for part in [Part::Words, Part::Codes, Part::Small, Part::Index] {
@@ -169,16 +177,18 @@ pub fn fetch(files: &dyn Store, file: &Path) -> Result<Option<Version>> {
                 .with_context(|| format!("putting {} in place", from.display()))?;
         }
     }
-    let _ = std::fs::remove_dir_all(&aside);
+    link_format::aside_unless_missing(&aside, std::fs::remove_dir_all(&aside));
     Ok(Some(version))
 }
 
 /// Unpacks the copy's archive, `reader`, into the folder `to`: each part
 /// in its own file, the words' in `words/`. An entry no part names, or one
-/// that isn't a plain file, refuses the copy.
-fn unpack(reader: impl Read, to: &Path) -> Result<()> {
+/// that isn't a plain file, refuses the copy, as parts larger than `most`
+/// together do.
+fn unpack(reader: impl Read, to: &Path, most: u64) -> Result<()> {
     let mut archive = tar::Archive::new(reader);
     let mut indexed = false;
+    let mut left = most;
     for entry in archive.entries().context("reading the index's copy")? {
         let mut entry = entry.context("reading the index's copy")?;
         let name = entry.path()?.to_string_lossy().into_owned();
@@ -193,6 +203,9 @@ fn unpack(reader: impl Read, to: &Path) -> Result<()> {
             "the index's copy holds {} as no file",
             part.name()
         );
+        left = left
+            .checked_sub(entry.size())
+            .with_context(|| format!("the index's copy is larger than {most} bytes"))?;
         let target = match word {
             Some(word) => {
                 let words = to.join(Part::Words.name());
@@ -231,7 +244,7 @@ pub(crate) fn write_back(
     scratch: &Path,
     most: u64,
 ) -> Result<Written> {
-    let _ = std::fs::remove_dir_all(scratch);
+    link_format::aside_unless_missing(scratch, std::fs::remove_dir_all(scratch));
     link_files::create_private_dir(scratch)?;
     let written = (|| -> Result<Written> {
         let sqlite = scratch.join(Part::Index.name());
@@ -294,8 +307,60 @@ pub(crate) fn write_back(
         }
         Ok(Written::Copy(copy.finish()?))
     })();
-    let _ = std::fs::remove_dir_all(scratch);
+    link_format::aside_unless_missing(scratch, std::fs::remove_dir_all(scratch));
     written
+}
+
+/// A store that counts the bytes written to it.
+pub(crate) struct Counted<'a> {
+    store: &'a dyn Store,
+    sent: &'a AtomicU64,
+}
+
+impl<'a> Counted<'a> {
+    pub(crate) fn new(store: &'a dyn Store, sent: &'a AtomicU64) -> Self {
+        Self { store, sent }
+    }
+}
+
+impl Store for Counted<'_> {
+    fn put_bounded(
+        &self,
+        name: &str,
+        data: &[u8],
+        expect: &Expect,
+        capacity: &Capacity,
+    ) -> Result<Version> {
+        self.sent.fetch_add(data.len() as u64, Ordering::Relaxed);
+        self.store.put_bounded(name, data, expect, capacity)
+    }
+    fn delete_bounded(&self, name: &str, expect: &Expect, capacity: &Capacity) -> Result<()> {
+        self.store.delete_bounded(name, expect, capacity)
+    }
+    fn get_to(&self, name: &str, out: &mut dyn Write) -> Result<Option<Version>> {
+        self.store.get_to(name, out)
+    }
+    fn put_file(&self, name: &str, file: &std::fs::File, expect: &Expect) -> Result<Version> {
+        self.sent
+            .fetch_add(file.metadata()?.len(), Ordering::Relaxed);
+        self.store.put_file(name, file, expect)
+    }
+    fn get(&self, name: &str) -> Result<Option<(Vec<u8>, Version)>> {
+        self.store.get(name)
+    }
+    fn put(&self, name: &str, data: &[u8], expect: &Expect) -> Result<Version> {
+        self.sent.fetch_add(data.len() as u64, Ordering::Relaxed);
+        self.store.put(name, data, expect)
+    }
+    fn delete(&self, name: &str, expect: &Expect) -> Result<()> {
+        self.store.delete(name, expect)
+    }
+    fn list(&self, prefix: &str) -> Result<Vec<Object>> {
+        self.store.list(prefix)
+    }
+    fn size(&self, name: &str) -> Result<Option<u64>> {
+        self.store.size(name)
+    }
 }
 
 /// What writing an index back did.

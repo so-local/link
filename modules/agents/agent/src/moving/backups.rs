@@ -1,6 +1,8 @@
 //! `lnk agent backup` and its restore: an agent's files and state in
 //! one archive, and back in place from it.
 
+mod left_behind;
+
 use std::process::Stdio;
 
 use anyhow::{anyhow, ensure};
@@ -12,31 +14,41 @@ use link_agent::settings::{self, Settings};
 use link_agent::transfer::{self};
 use link_files::nofollow::{Dir, Kind, Links};
 use link_format::{
-    Done, Exit, Foreign, Name, Note, Out, Path, Question, Report, Sentence, Text, WithinExt, cmd,
-    prose, sentence,
+    Done, Exit, Foreign, Name, Note, Out, Path, Question, Report, Sentence, Text, Value, WithinExt,
+    cmd, prose, sentence,
 };
 
 use super::buckets::a_cloud;
+use super::journal::{Restore, note_restore, restoring};
+use super::lock::{MovingLock, being_moved, try_moving_lock};
 use super::state_of;
 
 /// `lnk agent restore`: agent `name` (`id` when two have it) back here
 /// from its bucket, found by its labels in your cloud accounts: a key
 /// reaching only its buckets, its files pulled, and its harness's state
 /// from its last backup (`Backups/<harness>.tar`) unpacked in the
-/// harness's home. Returns its settings, with no model yet.
+/// harness's home. One cut short goes on as it's run again. Returns its
+/// settings, with no model yet.
 pub fn restore(
     out: &mut Out,
     name: &str,
     id: Option<&str>,
-) -> anyhow::Result<(Settings, Sentence)> {
+) -> Result<(Settings, Sentence), Report> {
     link_machine::machine::check_name(name)?;
     if let Some(id) = id {
         link_machine::machine::check_id(id)?;
     }
-    ensure!(
-        !Settings::path_of(name).exists(),
-        "there's an agent named {name} here already"
-    );
+    let begun = half_restored_here(name)?;
+    let free = match &begun {
+        Some(begun) => id.is_none_or(|id| begun.agent_id() == Some(id)),
+        None => {
+            settings::check_new_name("agents", name)?;
+            !Settings::path_of(name).exists()
+        }
+    };
+    if !free {
+        return Err(anyhow::anyhow!("there's an agent named {name} here already").into());
+    }
     // Its secrets are granted by its ID: no other agent here may have it,
     // nor lose them if this restore fails.
     let not_another = |id: &str| -> anyhow::Result<()> {
@@ -49,31 +61,44 @@ pub fn restore(
         }
         Ok(())
     };
+    // Nor one that answers on a box, which would then run in both places.
+    let cut_short = begun.is_some();
+    let may_come = |id: &str| -> Result<(), Report> {
+        not_another(id)?;
+        not_on_a_box(name, id, cut_short)
+    };
     if let Some(id) = id {
         not_another(id)?;
     }
     link_core::ensure("storage", "lnk agent restore")?;
     // The storage module finds its buckets, asks their password, puts them
     // in place and pulls its files; the rest is the agent's.
-    let settings_of = Settings::new(name);
+    let settings_of = begun.unwrap_or_else(|| Settings::new(name));
     let files = settings_of.files();
     let made = !settings_of.dir().exists();
-    link_files::create_private_dir(&settings_of.dir())?;
+    link_files::create_private_dir(&settings_of.dir()).within("making its folder")?;
     // Its ID, as its buckets' labels say, when they name one: the agent
     // is here by it before its files are pulled, so its files folder is
     // one of the folders storage pulls into, as this module answers them.
-    let known = match id {
+    let known = match id.or(settings_of.agent_id()) {
         Some(id) => Some(id.to_string()),
         None => labelled_id(name),
     };
     let mut settings = settings_of;
+    // Held from here, and noted before anything of it is here, until all
+    // of it is.
+    let mut _held = None;
     if let Some(known) = &known {
-        if let Err(err) = not_another(known) {
+        if let Err(err) = may_come(known) {
             if made {
-                let _ = std::fs::remove_dir_all(settings.dir());
+                link_format::aside_unless_missing(
+                    AsRef::<std::path::Path>::as_ref(&settings.dir()),
+                    std::fs::remove_dir_all(settings.dir()),
+                );
             }
             return Err(err);
         }
+        _held = Some(begin(known, name)?);
         settle(&mut settings, known)?;
     }
     // By its ID when it's known (two agents may have had the name), else
@@ -97,15 +122,15 @@ pub fn restore(
     let output = match output {
         Ok(output) if output.status.success() => output,
         failed => {
-            if known.is_some() {
-                settings.forget_keys_or_warn();
-                let _ = std::fs::remove_file(settings.path());
+            if let Some(known) = &known {
+                undo(&settings, known);
             }
             let output = failed?;
             return Err(link_format::child_failed(
                 output.status,
                 anyhow::anyhow!("{name} couldn't be restored from its buckets (above)"),
-            ));
+            )
+            .into());
         }
     };
     let restored: serde_json::Value =
@@ -115,47 +140,86 @@ pub fn restore(
         .as_str()
         // Not a refusal: lnk storage restore's own output lacks its owner.
         .within("lnk storage restore named no owner")?
-        .parse()?;
-    // Not a refusal: lnk storage restore restored a kind this move never asked for.
-    ensure!(
-        owner.kind().as_str() == link_agent::owners::AGENT,
-        "lnk storage restore restored {owner}, not an agent's buckets"
-    );
+        .parse()
+        .within("reading its owner")?;
+    if owner.kind().as_str() != link_agent::owners::AGENT {
+        // Not a refusal: lnk storage restore restored a kind this move never asked for.
+        return Err(anyhow::anyhow!(
+            "lnk storage restore restored {owner}, not an agent's buckets"
+        )
+        .into());
+    }
     let id = owner.id().to_string();
     link_machine::machine::check_id(&id)?;
-    // Not a refusal: lnk storage restore restored another owner than the one asked.
-    ensure!(
-        known.as_deref().is_none_or(|known| known == id),
-        "lnk storage restore restored {owner}, not the agent asked for"
-    );
+    if known.as_deref().is_some_and(|known| known != id) {
+        // Not a refusal: lnk storage restore restored another owner than the one asked.
+        return Err(anyhow::anyhow!(
+            "lnk storage restore restored {owner}, not the agent asked for"
+        )
+        .into());
+    }
     if known.is_none() {
-        if let Err(err) = not_another(&id) {
-            // What it pulled is the other agent's: not left here.
+        if let Err(err) = may_come(&id) {
+            // What it pulled isn't to be here: not left.
             if made {
-                let _ = std::fs::remove_dir_all(settings.dir());
+                link_format::aside_unless_missing(
+                    AsRef::<std::path::Path>::as_ref(&settings.dir()),
+                    std::fs::remove_dir_all(settings.dir()),
+                );
             }
             return Err(err);
         }
+        _held = Some(begin(&id, name)?);
         settle(&mut settings, &id)?;
     }
     // A machine that's gone: it runs here from now on.
-    if let Some(note) = moved::of_id(&id)? {
+    let note = moved::any_of(&id)?;
+    if let Some(note) = note.as_ref().filter(|note| !note.returned) {
         out.block(Report::warning(sentence!(
             "{} went to {} from this computer: it runs here again, and a copy still there would \
              answer its bot too.",
             Name::new("agent", name),
             Foreign::new(&note.place())
         )));
-        note.remove();
     }
     let restored = unpack_backup(&settings);
     match restored {
         Ok(harness) => {
             settings.harness = Some(harness.clone());
-            settings.save()?;
+            match note {
+                Some(mut note) => {
+                    link_format::Reported::reported(
+                        moved::picture_back(&note, &settings),
+                        "put its picture back",
+                    );
+                    note.back(&mut settings)?;
+                }
+                None => settings.save()?,
+            }
+            super::receiving::rest_of_home(out, &settings)?;
+            note_restore(&id, None)?;
             out.block(Note(sentence!(
                 "Its files are in {}.",
                 Path::new(settings.files())
+            )));
+            // Its record of them went with its deletion, or its machine.
+            match link_agent::archives::note_chats_in_its_bucket(&settings) {
+                Ok(0) => {}
+                Ok(1) => out.block(Note(sentence!("1 chat is in its bucket."))),
+                Ok(chats) => out.block(Note(sentence!(
+                    "{} chats are in its bucket.",
+                    Value::from(chats)
+                ))),
+                Err(err) => out.block(
+                    Report::warning(sentence!(
+                        "Whether its bucket holds chats couldn't be told, so each start asks it."
+                    ))
+                    .why(Sentence::adopt(&format!("{err:#}"))),
+                ),
+            }
+            out.block(Note(sentence!(
+                "A backup holds no schedules, so none came back: make each again with lnk agent \
+                 cron create."
             )));
             let restored = sentence!(
                 "Restored {}: its files and {}'s memory are back.",
@@ -165,11 +229,73 @@ pub fn restore(
             Ok((settings, restored))
         }
         Err(err) => {
-            settings.forget_keys_or_warn();
-            let _ = std::fs::remove_file(settings.path());
-            Err(err)
+            undo(&settings, &id);
+            Err(err.into())
         }
     }
+}
+
+/// Refused where this computer's note puts agent `name` (`id`) on a box
+/// that answers and has it: a move brings it from there, and a restore
+/// `cut_short` is given up first. One on a box that doesn't answer, or has
+/// it no more, is restored here.
+fn not_on_a_box(name: &str, id: &str, cut_short: bool) -> Result<(), Report> {
+    use super::there::{There, there};
+    let Some(note) = moved::of_id(id)?.filter(|note| !note.to.cloud) else {
+        return Ok(());
+    };
+    match there(&Some(note.to.name.clone()), name, id) {
+        There::Absent | There::Partial | There::Unreachable => Ok(()),
+        There::Running(_) | There::Stopped(_) | There::Unknown => {
+            let shown = Name::new("agent", name);
+            let refusal = Report::error(sentence!(
+                "{} is on {}, so it isn't restored here, where it would run too.",
+                &shown,
+                Foreign::new(&note.place())
+            ));
+            Err(match cut_short {
+                true => refusal.next(
+                    cmd!("lnk agent delete {}", &shown),
+                    "give this restore up, and keep that one",
+                ),
+                false => refusal.next(
+                    cmd!("lnk agent move here --agent {}", &shown),
+                    "bring it back",
+                ),
+            })
+        }
+    }
+}
+
+/// Agent `name` here by a restore of it that was cut short, if it is.
+pub(crate) fn half_restored_here(name: &str) -> anyhow::Result<Option<Settings>> {
+    if !Settings::path_of(name).exists() {
+        return Ok(None);
+    }
+    let agent = Settings::load(name)?;
+    let begun = match agent.agent_id() {
+        Some(id) => restoring(id)? == Some(Restore::Agent),
+        None => false,
+    };
+    Ok(begun.then_some(agent))
+}
+
+/// A restore of agent `name` (`id`) begun: its lock, held to the
+/// restore's end, and its note, which stays when the restore is cut short.
+fn begin(id: &str, name: &str) -> anyhow::Result<MovingLock> {
+    let lock = try_moving_lock(id)?.ok_or_else(|| being_moved(name))?;
+    note_restore(id, Some(Restore::Agent))?;
+    Ok(lock)
+}
+
+/// A restore of agent `settings` (`id`) that failed: the agent isn't here.
+fn undo(settings: &Settings, id: &str) {
+    settings.forget_keys_or_warn();
+    link_format::aside_unless_missing(
+        AsRef::<std::path::Path>::as_ref(&settings.path()),
+        std::fs::remove_file(settings.path()),
+    );
+    link_format::Reported::reported(note_restore(id, None), "note that its restore is over");
 }
 
 /// The ID of agent `name`'s buckets, as their labels in your cloud
@@ -181,7 +307,6 @@ fn labelled_id(name: &str) -> Option<String> {
         .args(["storage", "find", "--owner"])
         .arg(format!("{}:{name}", link_agent::owners::AGENT))
         .stdin(Stdio::null())
-        .stderr(Stdio::null())
         .output()
         .ok()
         .filter(|o| o.status.success())?;
@@ -209,9 +334,15 @@ fn labelled_id(name: &str) -> Option<String> {
 /// out and its settings saved: listed from now on, so its files folder is
 /// one storage pulls into.
 fn settle(settings: &mut Settings, id: &str) -> anyhow::Result<()> {
-    link_agent::settings::ids::restore(id)?;
-    if let Some(service) = &settings.service {
-        link_agent::settings::ids::SERVICES.restore(service)?;
+    use link_agent::settings::ids::{AGENTS, SERVICES};
+    // Its own already, where a restore cut short goes on.
+    if AGENTS.of(&settings.name).as_deref() != Some(id) {
+        AGENTS.restore(id)?;
+    }
+    if let Some(service) = &settings.service
+        && SERVICES.of(&settings.name).as_ref() != Some(service)
+    {
+        SERVICES.restore(service)?;
     }
     settings.id = Some(link_agent::settings::ids::workload(id)?);
     layout::lay_out(settings)?;
@@ -280,6 +411,7 @@ pub(crate) fn unpack_backup(settings: &Settings) -> anyhow::Result<String> {
     let archive = folder.join(&name);
     let file = open_archive(&dir, &name, &archive)?;
     let state = state_of(&Adapter::find_or_add(&harness)?, settings)?;
+    link_agent::adapter::set_aside::arrives(&settings.name)?;
     transfer::replace_state(file, &settings.box_of(&harness), &state, Links::Keep)
         .within(format!("unpacking {}", archive.display()))?;
     unpack_own(&dir, &folder, settings)?;
@@ -331,23 +463,55 @@ pub(crate) fn data_state() -> link_harness_contract::harness::State {
     }
 }
 
+/// Agent `settings`' own folder's archive and its data's, each with where it
+/// goes and what of it a backup holds.
+fn own_archives(
+    settings: &Settings,
+) -> [(
+    &'static str,
+    std::path::PathBuf,
+    link_harness_contract::harness::State,
+); 2] {
+    let own = settings.folder();
+    [
+        (OWN_ARCHIVE, own.agent, own_state()),
+        (DATA_ARCHIVE, own.data, data_state()),
+    ]
+}
+
+/// Those of `own` that a backup in `dir` (at `folder`) holds, open, as
+/// [`transfer::replace_states`] takes them.
+fn open_own<'a>(
+    dir: &Dir,
+    folder: &std::path::Path,
+    own: &'a [(
+        &'static str,
+        std::path::PathBuf,
+        link_harness_contract::harness::State,
+    )],
+) -> anyhow::Result<
+    Vec<(
+        std::fs::File,
+        &'a std::path::Path,
+        &'a link_harness_contract::harness::State,
+        Links,
+    )>,
+> {
+    let names = dir.names()?;
+    own.iter()
+        .filter(|(name, ..)| names.iter().any(|n| n == name))
+        .map(|(name, to, state)| {
+            let file = open_archive(dir, name, &folder.join(name))?;
+            Ok((file, to.as_path(), state, Links::Refuse))
+        })
+        .collect()
+}
+
 /// Puts back what a backup in `dir` (at `folder`) holds of the agent's
 /// own folder and its data, each where the backup holds one.
 fn unpack_own(dir: &Dir, folder: &std::path::Path, settings: &Settings) -> anyhow::Result<()> {
-    let names = dir.names()?;
-    let own = settings.folder();
-    for (name, to, state) in [
-        (OWN_ARCHIVE, &own.agent, own_state()),
-        (DATA_ARCHIVE, &own.data, data_state()),
-    ] {
-        if names.iter().any(|n| n == name) {
-            let archive = folder.join(name);
-            let file = open_archive(dir, name, &archive)?;
-            transfer::replace_state(file, to, &state, Links::Refuse)
-                .within(format!("unpacking {}", archive.display()))?;
-        }
-    }
-    Ok(())
+    let own = own_archives(settings);
+    transfer::replace_states(open_own(dir, folder, &own)?, || Ok(()))
 }
 
 /// Writes archive `name` in the backup folder `open` (at `folder`) with
@@ -450,13 +614,18 @@ pub fn backup(out: &mut Out, settings: &Settings, yes: bool) -> Result<Done, Rep
         .why(prose!("Stop it there first."))
         .exit(Exit::Usage));
     }
-    let running = service::running(&settings.name);
+    // Held to its end, and only where nothing else holds it: part of it, or
+    // a copy a move left, would take its last backup's place.
+    let held = crate::launching::holding::to_restart(settings)?;
+    // Half brought in, its copy may hold secrets not taken out of it yet.
+    crate::migrate::check_in(&settings.name)?;
+    let running = link_agent::losses::serves(&settings.name);
     if running {
         out.block(Note(sentence!(
             "Stopping your agent while its files are copied."
         )));
-        service::stop(&settings.name)?;
     }
+    service::stop(&settings.name)?;
     let files = settings.files();
     let name = settings.harness();
     out.hand_over();
@@ -506,20 +675,24 @@ pub fn backup(out: &mut Out, settings: &Settings, yes: bool) -> Result<Done, Rep
         }
         Ok(archive)
     })();
+    // Read while nothing changes them: the agent isn't back yet.
+    let schedules = left_behind::schedules_missing(settings);
+    let left =
+        link_storage_contract::left_out(&files).within(format!("reading {}", files.display()));
+    drop(held);
     if running {
         start_again(out, settings);
     }
     let archive = pushed?;
+    let left = left?;
     out.block(Note(sentence!(
         "Its files, {}, and {}'s state and its own folder in them, {}, are in your clouds.",
         Path::new(&files),
         Name::new("harness", name),
         Path::new(&archive)
     )));
-    Ok(Done::success(sentence!(
-        "Backed up {}.",
-        Name::new("agent", &settings.name)
-    )))
+    let agent = Name::new("agent", &settings.name);
+    Ok(left_behind::said(out, agent, schedules, &left))
 }
 
 /// Starts agent `settings` again after a backup or a restore stopped it.
@@ -586,15 +759,20 @@ pub fn restore_state(
     let archive = settings.files().join(BACKUP).join(&name);
     let own_archive = settings.files().join(BACKUP).join(OWN_ARCHIVE);
     let data_archive = settings.files().join(BACKUP).join(DATA_ARCHIVE);
+    // Held to its end, and only where nothing else holds it. One cut short
+    // goes on, from the backup that came then where none comes now.
+    let held = crate::launching::holding::to_restore(settings)?;
+    let id = settings.agent_id();
+    let cut = id.map(restoring).transpose()?.flatten().is_some();
     // Stopped first: its owner running, storage pulls nothing into its
     // folder, which the agent could change meanwhile.
-    let running = service::running(&settings.name);
+    let running = link_agent::losses::serves(&settings.name);
     if running {
         out.block(Note(sentence!(
             "Stopping your agent while its state is replaced."
         )));
-        service::stop(&settings.name)?;
     }
+    service::stop(&settings.name)?;
     // The clouds' copy is the last backup: it replaces any here.
     out.hand_over();
     let pulled = link_core::lnk()
@@ -605,11 +783,15 @@ pub fn restore_state(
         .stdin(Stdio::inherit())
         .status()
         .within("running lnk storage pull");
-    if !pulled
-        .as_ref()
-        .is_ok_and(|p| p.success() && archive.is_file())
-    {
-        if running && !no_start {
+    let came = pulled.as_ref().is_ok_and(|p| p.success());
+    if !came && cut && archive.is_file() {
+        out.block(Note(sentence!(
+            "No newer backup came: going on from {}, which came before.",
+            Path::new(&archive)
+        )));
+    } else if !came || !archive.is_file() {
+        drop(held);
+        if running && !no_start && !cut {
             start_again(out, settings);
         }
         pulled?;
@@ -621,19 +803,49 @@ pub fn restore_state(
     // Opened only now, by handle: the harness ran until `stop`, and could
     // have put a link to another agent's backup in place of the folder.
     // Its own folder's conversations go back with the harness's state:
-    // what was said since the backup is lost from both, as asked.
+    // what was said since the backup is lost from both, as asked. Noted
+    // before anything of it goes, until all of it is in place.
     let replaced = open_backup_folder(&settings.files())
         .within(format!(
             "opening {} (a folder, not a link)",
             settings.files().join(BACKUP).display()
         ))
         .and_then(|folder| {
-            let file = open_archive(&folder, &name, &archive)?;
-            transfer::replace_state(file, &settings.box_of(harness), &state, Links::Keep)?;
-            unpack_own(&folder, &settings.files().join(BACKUP), settings)
+            let home = settings.box_of(harness);
+            let own = own_archives(settings);
+            let mut states = vec![(
+                open_archive(&folder, &name, &archive)?,
+                home.as_path(),
+                &state,
+                Links::Keep,
+            )];
+            states.extend(open_own(&folder, &settings.files().join(BACKUP), &own)?);
+            // Noted first, so one cut off after this isn't started: then
+            // whose doing its home is, which only what replaces it changes.
+            transfer::replace_states(states, || {
+                if let Some(id) = id {
+                    note_restore(id, Some(Restore::State))?;
+                }
+                link_agent::adapter::set_aside::arrives(&settings.name)
+            })
         });
-    if running && !no_start {
+    if let (Ok(()), Some(id)) = (&replaced, id) {
+        note_restore(id, None)?;
+    }
+    // One that failed with only part of it back runs again only once it's
+    // whole; one that replaced nothing is as it was.
+    let whole = id.map(restoring).transpose()?.flatten().is_none();
+    drop(held);
+    if running && !no_start && whole {
         start_again(out, settings);
+    }
+    if let (Err(err), false) = (&replaced, whole) {
+        return Err(Report::error(sentence!(
+            "Only part of {}'s last backup is back, so it doesn't start.",
+            &agent
+        ))
+        .why(Sentence::adopt(&format!("{err:#}")))
+        .next(cmd!("lnk agent restore {}", &agent), "go on with it"));
     }
     replaced?;
     out.block(Note(sentence!(

@@ -17,15 +17,21 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
+use std::time::Instant;
 
 use anyhow::{Context, bail, ensure};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use toml_edit::DocumentMut;
 
-use crate::layout::map::{Entry, Roots};
-use crate::schema::{Encoding, Format, Holds, Place, Specification, Transfer};
+use crate::layout::map::Roots;
+use crate::schema::{Encoding, Format, Holds, Specification, Transfer};
 
+mod constants;
+pub(crate) use constants::LOCK_RETRY;
+pub use constants::{LOCKS_WAIT, STATE_BYTES};
+mod files;
+use files::{at, found, locked, replace, text};
 mod journal;
 
 /// The upgrade protocol, which each request and answer states.
@@ -352,7 +358,7 @@ pub fn under_way(roots: &Roots) -> anyhow::Result<bool> {
 /// Where the transfers' journal is in `roots`, which an upgrade keeps
 /// with the files its transfers write, to put back if a step fails.
 pub fn journal(roots: &Roots) -> anyhow::Result<PathBuf> {
-    journal::path(roots)
+    journal::kept(roots)
 }
 
 /// The roots of this user's map: their home folder and `~/.lnk`.
@@ -373,156 +379,56 @@ pub fn run(
     roots: &Roots,
     given: &[Change],
 ) -> anyhow::Result<Vec<Change>> {
-    let mut changes = Vec::new();
+    let until = Instant::now() + LOCKS_WAIT;
+    let mut changes: Vec<Change> = Vec::new();
     for owned in saved {
-        match stage {
+        let made = match stage {
             Stage::Plan => {
-                changes.extend(transfers(owned, roots, None)?);
-                changes.extend(conversions(owned, roots, given, false)?);
+                let mut planned = transfers(owned, roots, None, until)?;
+                planned.extend(conversions(owned, roots, given, None)?);
+                planned
             }
-            Stage::Transfer => changes.extend(transfers(owned, roots, Some(given))?),
-            Stage::Convert => changes.extend(conversions(owned, roots, given, true)?),
+            Stage::Transfer => transfers(owned, roots, Some(given), until)?,
+            Stage::Convert => conversions(owned, roots, given, Some(until))?,
+        };
+        for change in made {
+            if !changes.contains(&change) {
+                changes.push(change);
+            }
         }
     }
     Ok(changes)
 }
 
-/// Where the location named `name` is, by this machine's map, checked.
-fn location(name: &str, roots: &Roots) -> anyhow::Result<PathBuf> {
-    use crate::layout::Hidden;
-    // The map itself is at its fixed path, never mapped.
-    if name == Entry::Hidden(Hidden::Map).name() {
-        return Ok(Hidden::Map.at_default(&roots.hidden));
-    }
-    let key = Entry::parse(name)?;
-    Ok(crate::layout::map::load(&roots.user_home, &roots.hidden)?.path(key, roots))
-}
-
-/// Whether `err` is only that the file isn't there.
-fn absent(err: &std::io::Error) -> bool {
-    matches!(
-        err.kind(),
-        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
-    )
-}
-
-/// Each file at `place`, with what each `*` stood for.
-fn found(place: &Place, roots: &Roots) -> anyhow::Result<Vec<(PathBuf, Vec<String>)>> {
-    let mut at = vec![(location(&place.location, roots)?, Vec::new())];
-    for segment in place.segments() {
-        let mut next = Vec::new();
-        for (dir, names) in at {
-            let Some((before, after)) = segment.split_once('*') else {
-                next.push((dir.join(segment), names));
-                continue;
-            };
-            let reading = || format!("reading {}", dir.display());
-            let entries = match std::fs::read_dir(&dir) {
-                Err(err) if absent(&err) => continue,
-                entries => entries.with_context(reading)?,
-            };
-            let mut entries = entries
-                .collect::<Result<Vec<_>, _>>()
-                .with_context(reading)?;
-            entries.sort_by_key(|entry| entry.file_name());
-            for entry in entries {
-                let Some(name) = entry.file_name().to_str().map(str::to_string) else {
-                    continue;
-                };
-                // Never a link, a hidden name or one being written.
-                if name.starts_with('.')
-                    || crate::layout::is_temporary(&name)
-                    || entry.file_type().with_context(reading)?.is_symlink()
-                {
-                    continue;
-                }
-                let Some(stood) = name
-                    .strip_prefix(before)
-                    .and_then(|rest| rest.strip_suffix(after))
-                    .filter(|stood| !stood.is_empty())
-                else {
-                    continue;
-                };
-                let mut names = names.clone();
-                names.push(stood.to_string());
-                next.push((dir.join(name), names));
-            }
-        }
-        at = next;
-    }
-    let mut files = Vec::new();
-    for (path, names) in at {
-        match std::fs::symlink_metadata(&path) {
-            Ok(meta) if meta.file_type().is_file() => files.push((path, names)),
-            Ok(_) => {}
-            Err(err) if absent(&err) => {}
-            Err(err) => return Err(err).with_context(|| format!("reading {}", path.display())),
-        }
-    }
-    Ok(files)
-}
-
-/// `place`'s file for what each `*` stands for.
-fn at(place: &Place, roots: &Roots, names: &[String]) -> anyhow::Result<PathBuf> {
-    let mut path = location(&place.location, roots)?;
-    let mut names = names.iter();
-    for segment in place.segments() {
-        match segment.split_once('*') {
-            Some((before, after)) => {
-                let stood = names.next().context("a name for each *")?;
-                path.push(format!("{before}{stood}{after}"));
-            }
-            None => path.push(segment),
-        }
-    }
-    Ok(path)
-}
-
-/// A control file's text, trusted as settings are.
-fn text(path: &Path) -> anyhow::Result<Option<String>> {
-    crate::settings::text_optional(path)
-}
-
-/// `path` written whole with `text`, keeping its permissions where it
-/// was there.
-fn replace(path: &Path, text: &str) -> anyhow::Result<()> {
-    let permissions = std::fs::metadata(path).ok().map(|m| m.permissions());
-    crate::write_private(path, text.as_bytes())
-        .with_context(|| format!("writing {}", path.display()))?;
-    if let Some(permissions) = permissions {
-        std::fs::set_permissions(path, permissions)?;
-    }
-    Ok(())
-}
-
 /// The oldest schema a file of `format` written as `encoding` holds.
 fn schema_of(format: &Format, encoding: Encoding, text: &str) -> anyhow::Result<u32> {
-    let number = |value: Option<&serde_json::Value>| -> anyhow::Result<u32> {
-        match value {
+    /// A JSON file's schema alone: the rest is passed over as it's read,
+    /// never held, since a value takes many times its text.
+    #[derive(Deserialize)]
+    struct Named {
+        schema: Option<u64>,
+    }
+    let number = |schema: Option<u64>| -> anyhow::Result<u32> {
+        match schema {
             None => Ok(format.current),
-            Some(value) => value
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .filter(|n| *n > 0)
+            Some(schema) => u32::try_from(schema)
+                .ok()
+                .filter(|schema| *schema > 0)
                 .context("schema must be a positive integer"),
         }
     };
     let from = match encoding {
         // Its number alone: a step may refuse what a transfer takes first.
         // An error names the line, never what's there.
-        Encoding::Toml => number(
-            crate::fs::from_toml::<toml::Table>(text, Path::new("the file"))?
-                .get("schema")
-                .map(serde_json::to_value)
-                .transpose()?
-                .as_ref(),
-        )?,
-        Encoding::Json => number(serde_json::from_str::<serde_json::Value>(text)?.get("schema"))?,
+        Encoding::Toml => {
+            number(crate::fs::from_toml::<Named>(text, Path::new("the file"))?.schema)?
+        }
+        Encoding::Json => number(serde_json::from_str::<Named>(text)?.schema)?,
         Encoding::Lines => {
             let mut oldest = format.current;
             for line in text.lines().filter(|line| !line.trim().is_empty()) {
-                let value: serde_json::Value = serde_json::from_str(line)?;
-                oldest = oldest.min(number(value.get("schema"))?);
+                let named: Named = serde_json::from_str(line)?;
+                oldest = oldest.min(number(named.schema)?);
             }
             oldest
         }
@@ -534,22 +440,8 @@ fn schema_of(format: &Format, encoding: Encoding, text: &str) -> anyhow::Result<
         format.oldest,
         format.current
     );
-    if from > format.current {
-        return Err(crate::refused(anyhow::anyhow!(
-            "{} schema {from} needs a newer lnk; run lnk upgrade (this lnk reads schema {})",
-            format.kind,
-            format.current
-        )));
-    }
+    format.check_not_newer(from)?;
     Ok(from)
-}
-
-/// `file`'s writer lock, as its encoding's writers hold it.
-fn lock(file: &Path, encoding: Encoding) -> anyhow::Result<crate::saved::Held> {
-    match encoding {
-        Encoding::Toml => crate::settings::lock(file),
-        Encoding::Json | Encoding::Lines => crate::saved::lock(file),
-    }
 }
 
 /// `text`, a TOML file, without the paths each of `given`'s transfers
@@ -580,116 +472,142 @@ fn refused(err: &anyhow::Error) -> Option<&crate::schema::Refused> {
 }
 
 /// Each file of `owned` behind its current schema, converted in memory:
-/// written, when `apply` and `given`, the agreed plan, names it, else
-/// only named. For the plan, each is tried as `given`'s transfers leave
-/// it, so one that won't convert is named before the yes. A file a step
-/// refuses is kept and named, as is one this release can't read or
-/// convert, and the rest go on. A spec, which a person writes, is only
-/// ever offered.
+/// written, when `apply` says until when to wait for its lock and
+/// `given`, the agreed plan, names it, else only named. For the plan,
+/// each is tried as `given`'s transfers leave it, so one that won't
+/// convert is named before the yes. A file a step refuses is kept and
+/// named, as is one this release can't read or convert, and the rest go
+/// on. A spec, which a person writes, is only ever offered.
 fn conversions(
     owned: &Saved,
     roots: &Roots,
     given: &[Change],
-    apply: bool,
+    apply: Option<Instant>,
 ) -> anyhow::Result<Vec<Change>> {
     let format = owned.format;
     if format.holds == Holds::History {
         return Ok(Vec::new());
     }
     let mut changes = Vec::new();
-    let unread = |file: PathBuf, err: anyhow::Error| Change::Unread {
-        file,
-        kind: format.kind.clone(),
-        why: format!("{err:#}"),
-    };
     for place in &format.files {
-        for (file, _) in found(place, roots)? {
-            // Read under its writers' lock, and held until it's written.
-            let _lock = match apply && !format.named {
-                true => match lock(&file, place.encoding) {
-                    Ok(held) => Some(held),
-                    Err(err) => {
-                        changes.push(unread(file, err));
-                        continue;
-                    }
-                },
-                false => None,
-            };
-            let Some(original) = text(&file)? else {
-                continue;
-            };
-            if format.named {
-                // A spec this release can't read is its commands' to say.
-                if let Ok(from) = schema_of(format, place.encoding, &original)
-                    && from < format.current
-                {
-                    changes.push(Change::Offer {
-                        file,
-                        kind: format.kind.clone(),
-                        from,
-                        to: format.current,
-                    });
-                }
-                continue;
+        let found = found(place, roots)?;
+        let mut unread = found.unread;
+        for (file, _) in found.files {
+            match conversion(owned, place.encoding, &file, given, apply) {
+                Ok(change) => changes.extend(change),
+                // A write that fails in a safe is the machine's fault, a
+                // full disk's as a rule: nothing after it would do better.
+                Err(Failed::Writing(err)) if crate::in_a_safe(&file) => return Err(err),
+                Err(Failed::Writing(err) | Failed::Unread(err)) => unread.push((file, err)),
             }
-            let from = match schema_of(format, place.encoding, &original) {
-                Ok(from) => from,
-                Err(err) => {
-                    changes.push(unread(file, err));
-                    continue;
-                }
-            };
-            if from == format.current {
-                continue;
-            }
-            let tried = match apply || place.encoding != Encoding::Toml {
-                true => original.clone(),
-                false => left(&file, &original, given)?,
-            };
-            let converted = match (owned.convert)(format, place.encoding, &tried) {
-                Ok(converted) => converted,
-                Err(err) => match refused(&err) {
-                    Some(refused) => {
-                        changes.push(Change::Kept {
-                            file,
-                            kind: format.kind.clone(),
-                            from,
-                            to: format.current,
-                            why: refused.to_string(),
-                        });
-                        continue;
-                    }
-                    None => {
-                        changes.push(unread(file, err));
-                        continue;
-                    }
-                },
-            };
-            let change = Change::Convert {
-                file: file.clone(),
-                kind: format.kind.clone(),
-                from,
-                to: format.current,
-            };
-            if apply {
-                if !given.contains(&change) {
-                    return Err(crate::refused(anyhow::anyhow!(
-                        "{} isn't as it was when you agreed to the upgrade: run lnk upgrade again",
-                        file.display()
-                    )));
-                }
-                if text(&file)?.as_deref() != Some(original.as_str()) {
-                    return Err(crate::refused(anyhow::anyhow!(
-                        "{} changed while it was converted; run lnk upgrade again",
-                        file.display()
-                    )));
-                }
-                replace(&file, &converted)?;
-            }
-            changes.push(change);
+        }
+        // A spec this release can't read is its commands' to say.
+        if !format.named {
+            changes.extend(
+                unread
+                    .into_iter()
+                    .map(|(file, err)| unread_as(&format.kind, file, &err)),
+            );
         }
     }
     Ok(changes)
+}
+
+fn unread_as(kind: &str, file: PathBuf, err: &anyhow::Error) -> Change {
+    Change::Unread {
+        file,
+        kind: kind.to_string(),
+        why: format!("{err:#}"),
+    }
+}
+
+/// Why a file wasn't converted.
+enum Failed {
+    /// It can't be read or converted, or isn't as it was.
+    Unread(anyhow::Error),
+    /// It converts, and couldn't be written.
+    Writing(anyhow::Error),
+}
+
+impl From<anyhow::Error> for Failed {
+    fn from(err: anyhow::Error) -> Failed {
+        Failed::Unread(err)
+    }
+}
+
+/// [`conversions`] of one file, written as `encoding`: none when it's
+/// current.
+fn conversion(
+    owned: &Saved,
+    encoding: Encoding,
+    file: &Path,
+    given: &[Change],
+    apply: Option<Instant>,
+) -> Result<Option<Change>, Failed> {
+    let format = owned.format;
+    // Read under its writers' lock, and held until it's written.
+    let _lock = apply
+        .filter(|_| !format.named)
+        .map(|until| locked(file, until))
+        .transpose()?;
+    let Some(original) = text(file, encoding)? else {
+        return Ok(None);
+    };
+    let from = schema_of(format, encoding, &original)?;
+    if from == format.current {
+        return Ok(None);
+    }
+    if original.len() as u64 > constants::DATA_JSON_BYTES && !crate::in_a_safe(file) {
+        return Err(Failed::Unread(anyhow::anyhow!(
+            "it's too long to convert: more than {} MiB",
+            constants::DATA_JSON_BYTES >> 20
+        )));
+    }
+    let (file, kind, to) = (file.to_path_buf(), format.kind.clone(), format.current);
+    if format.named {
+        return Ok(Some(Change::Offer {
+            file,
+            kind,
+            from,
+            to,
+        }));
+    }
+    let tried = match apply.is_some() || encoding != Encoding::Toml {
+        true => original.clone(),
+        false => left(&file, &original, given)?,
+    };
+    let converted = match (owned.convert)(format, encoding, &tried) {
+        Ok(converted) => converted,
+        Err(err) => {
+            return match refused(&err) {
+                Some(refused) => Ok(Some(Change::Kept {
+                    file,
+                    kind,
+                    from,
+                    to,
+                    why: refused.to_string(),
+                })),
+                None => Err(err.into()),
+            };
+        }
+    };
+    let change = Change::Convert {
+        file: file.clone(),
+        kind,
+        from,
+        to,
+    };
+    if apply.is_none() {
+        return Ok(Some(change));
+    }
+    // Read through its steps until the next upgrade converts it.
+    if !given.contains(&change) || text(&file, encoding)?.as_deref() != Some(original.as_str()) {
+        return Err(Failed::Unread(crate::refused(anyhow::anyhow!(
+            "it isn't as it was when you agreed to the upgrade: run lnk upgrade again"
+        ))));
+    }
+    replace(&file, &converted).map_err(Failed::Writing)?;
+    Ok(Some(change))
 }
 
 /// What a transfer makes of one source file: the destination's text with
@@ -844,11 +762,15 @@ fn add(
 }
 
 /// Each transfer of `owned` with records left in its source: run, when
-/// given `agreed`, the agreed plan, else only named.
+/// given `agreed`, the agreed plan, waiting `until` then for its files'
+/// locks, else only named. One into a file outside a safe, where an agent
+/// may write, is named when it can't be made, its source keeping its
+/// records; one in a safe stops the upgrade.
 fn transfers(
     owned: &Saved,
     roots: &Roots,
     agreed: Option<&[Change]>,
+    until: Instant,
 ) -> anyhow::Result<Vec<Change>> {
     let format = owned.format;
     let mut changes = Vec::new();
@@ -857,7 +779,14 @@ fn transfers(
             .files
             .first()
             .context("a format that takes records lists its file")?;
-        for (source, names) in found(&transfer.source, roots)? {
+        let found = found(&transfer.source, roots)?;
+        changes.extend(
+            found
+                .unread
+                .into_iter()
+                .map(|(file, err)| unread_as(&transfer.from, file, &err)),
+        );
+        for (source, names) in found.files {
             let into = at(place, roots, &names)?;
             ensure!(
                 source != into,
@@ -866,18 +795,18 @@ fn transfers(
                 transfer.from,
                 into.display()
             );
-            let paths = match agreed {
-                Some(agreed) => journal::run(owned, transfer, &names, roots, agreed)?,
-                None => {
-                    let Some(original) = text(&source)? else {
-                        continue;
-                    };
-                    let held = text(&into)?;
-                    take(owned, transfer, &original, held.as_deref())
-                        .with_context(|| format!("taking from {}", source.display()))?
-                        .map(|taken| taken.paths)
-                        .unwrap_or_default()
+            let taken = match agreed {
+                Some(agreed) => journal::run(owned, transfer, &names, roots, agreed, until),
+                None => planned(owned, transfer, &source, &into)
+                    .with_context(|| format!("taking from {}", source.display())),
+            };
+            let paths = match taken {
+                Ok(paths) => paths,
+                Err(err) if !crate::in_a_safe(&into) => {
+                    changes.push(unread_as(&format.kind, into, &err));
+                    continue;
                 }
+                Err(err) => return Err(err),
             };
             if paths.is_empty() {
                 continue;
@@ -892,6 +821,22 @@ fn transfers(
         }
     }
     Ok(changes)
+}
+
+/// The source paths `transfer` would take from `source` into `into`.
+fn planned(
+    owned: &Saved,
+    transfer: &Transfer,
+    source: &Path,
+    into: &Path,
+) -> anyhow::Result<Vec<String>> {
+    let Some(original) = text(source, Encoding::Toml)? else {
+        return Ok(Vec::new());
+    };
+    let held = text(into, Encoding::Toml)?;
+    Ok(take(owned, transfer, &original, held.as_deref())?
+        .map(|taken| taken.paths)
+        .unwrap_or_default())
 }
 
 #[cfg(test)]

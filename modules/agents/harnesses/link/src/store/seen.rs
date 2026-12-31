@@ -8,8 +8,9 @@
 use std::collections::BTreeMap;
 use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::event::Event;
 
@@ -17,6 +18,11 @@ use crate::event::Event;
 /// is forgotten. A conversation's turns read it again and again; one
 /// left alone costs a whole read when it's next taken up.
 const LOGS_MAX: usize = 64;
+
+/// The most bytes of lines a process remembers the events of, all told,
+/// forgetting as [`LOGS_MAX`] does: a window's own answers of tools can be
+/// a megabyte each. The log just read is held whatever its size.
+const BYTES_MAX: u64 = 32 << 20;
 
 /// How many bytes of a log's first and last lines read are compared
 /// with the file before what was read is used: a log put in its place
@@ -27,6 +33,9 @@ const ENDS: u64 = 256;
 #[derive(Default)]
 pub(super) struct Logs {
     held: Mutex<(u64, BTreeMap<PathBuf, Seen>)>,
+    /// The logs being read now, each with the lock its readers take in
+    /// turn ([`Self::one_at_a_time`]).
+    reading: Mutex<BTreeMap<PathBuf, Arc<Mutex<()>>>>,
     /// The bytes of lines parsed into events, all told.
     parsed: AtomicU64,
 }
@@ -45,9 +54,31 @@ pub(super) struct Seen {
     /// Where each of `events` starts in the file.
     pub(super) starts: Vec<u64>,
     used: u64,
+    /// When it was last read.
+    at: Instant,
 }
 
 impl Logs {
+    /// Runs `read` of the log at `path` once no other read of it runs:
+    /// what one remembers, the next goes on from. Two at once would each
+    /// parse all of it, since what's remembered is taken out while it's
+    /// read.
+    pub(super) fn one_at_a_time<T>(&self, path: &Path, read: impl FnOnce() -> T) -> T {
+        let reading = || self.reading.lock().unwrap_or_else(|e| e.into_inner());
+        let turns = reading().entry(path.to_path_buf()).or_default().clone();
+        let read = {
+            let _turn = turns.lock().unwrap_or_else(|e| e.into_inner());
+            read()
+        };
+        drop(turns);
+        // The last to read it leaves nothing behind.
+        let mut reading = reading();
+        if (reading.get(path)).is_some_and(|turns| Arc::strong_count(turns) == 1) {
+            reading.remove(path);
+        }
+        read
+    }
+
     /// What was read of the log at `path`, taken out while it's read
     /// again: none when it wasn't, or not of `file` as it is now (put in
     /// its place, or cut shorter than was read).
@@ -85,7 +116,10 @@ impl Logs {
     ) {
         let before = before_window(&events);
         events.drain(..before);
+        // Room for a whole log isn't kept for what a window holds of it.
+        events.shrink_to_fit();
         starts.drain(..before);
+        starts.shrink_to_fit();
         let Some(&start) = starts.first() else {
             return;
         };
@@ -115,9 +149,12 @@ impl Logs {
                 events,
                 starts,
                 used: *tick,
+                at: Instant::now(),
             },
         );
-        while logs.len() > LOGS_MAX {
+        while logs.len() > LOGS_MAX
+            || (logs.len() > 1 && logs.values().map(Seen::bytes).sum::<u64>() > BYTES_MAX)
+        {
             let Some(oldest) = logs
                 .iter()
                 .min_by_key(|(_, seen)| seen.used)
@@ -146,6 +183,19 @@ impl Logs {
         held.1.values().map(|seen| seen.events.len()).sum()
     }
 
+    /// The bytes of the lines it holds the events of, of every log.
+    #[cfg(test)]
+    pub(super) fn held_bytes(&self) -> u64 {
+        let held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        held.1.values().map(Seen::bytes).sum()
+    }
+
+    /// Forgets each log no one has read for `idle`.
+    pub(super) fn rest(&self, idle: Duration) {
+        let mut held = self.held.lock().unwrap_or_else(|e| e.into_inner());
+        held.1.retain(|_, seen| seen.at.elapsed() < idle);
+    }
+
     /// Forgets the log at `path`: it's gone.
     pub(super) fn forget(&self, path: &Path) {
         self.held
@@ -172,5 +222,10 @@ impl Seen {
     /// Where its first event's line starts, and where its last one ends.
     pub(super) fn span(&self) -> (u64, u64) {
         (self.start, self.end)
+    }
+
+    /// How many bytes its events' lines are.
+    fn bytes(&self) -> u64 {
+        self.end - self.start
     }
 }

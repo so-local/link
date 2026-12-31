@@ -16,11 +16,12 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
+use std::time::Duration;
 
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::io::{AsyncRead, AsyncWrite, BufReader, ReadBuf};
 
-use crate::serve::{Places, busy, envelope, peer_of};
+use crate::serve::{Peer, Places, busy, envelope};
 use crate::take::{line_async, prove, write_async};
 use crate::{Binding, Failure, Identity, Keys, Why, parsed};
 
@@ -37,9 +38,22 @@ pub struct Stream {
     /// Its verdict is written: from then on what it writes is its answer,
     /// and a failure is no longer answered with the envelope.
     said: Arc<AtomicBool>,
+    key: crate::Secret,
 }
 
 impl Stream {
+    /// The key its caller proved it with, which may be bound no more by the
+    /// time the call is answered.
+    pub fn proved_with(&self) -> &crate::Secret {
+        &self.key
+    }
+
+    /// The process at its other end, where the system says.
+    pub fn peer(&self) -> Option<u32> {
+        let pid = self.conn.peer_cred().ok()?.pid()?;
+        u32::try_from(pid).ok().filter(|pid| *pid != 0)
+    }
+
     /// Writes `verdict`, the bridge's own answer to the call, before
     /// anything else it answers.
     pub async fn verdict(&mut self, verdict: &impl Serialize) -> std::io::Result<()> {
@@ -102,21 +116,68 @@ impl AsyncWrite for Stream {
     }
 }
 
-/// One stream call on `stream`, proved, held and handed to `handle`.
+/// Returns, with why, once `who` is no longer bound by `key`, the one its
+/// open call was proved with, looked up in `keys` `every` so often, where
+/// that may block. Its program may be stopped while others' go on. A look
+/// that fails says nothing of the caller, so the next one asks again, and
+/// [`crate::LOOK_TRIES`] in a row that fail end the call, which would
+/// outlive its grant.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the bridge's own period of looking"
+)]
+async fn unbound(
+    keys: &Arc<dyn Keys>,
+    who: &Identity,
+    key: &crate::Secret,
+    every: Duration,
+) -> String {
+    let mut failed = 0;
+    loop {
+        tokio::time::sleep(every).await;
+        let (keys, named) = (keys.clone(), who.clone());
+        let bound = tokio::task::spawn_blocking(move || keys.look_up(&named, None)).await;
+        match bound.map_err(anyhow::Error::from).flatten() {
+            // Compared whole, in constant time (`Secret`'s `==`).
+            Ok(bound) if bound.as_ref() == Some(key) => failed = 0,
+            Ok(_) => return format!("agent {} isn't bound here any more", who.agent),
+            Err(err) => {
+                failed += 1;
+                link_format::daemon::warn!(
+                    "looking up agent {}'s key while its call is open, try {failed} of {}: {err:#}",
+                    who.agent,
+                    crate::LOOK_TRIES
+                );
+                if failed == crate::LOOK_TRIES {
+                    return format!(
+                        "agent {}'s key couldn't be read {failed} times in a row",
+                        who.agent
+                    );
+                }
+            }
+        }
+    }
+}
+
+/// One stream call on `stream`, proved, held and handed to `handle`, for
+/// as long as its caller is bound, looked up `every` so often: whether
+/// it was taken.
 pub(crate) async fn one<A, F, Fut>(
     stream: tokio::net::UnixStream,
     keys: &Arc<dyn Keys>,
     places: &Places,
+    every: Duration,
     handle: &F,
-) where
+) -> bool
+where
     A: DeserializeOwned,
     F: Fn(u32, Identity, A, Stream) -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<()>>,
 {
-    let peer = peer_of(&stream);
+    let peer = Peer::of(&stream);
     let keys: Arc<dyn Keys> = Arc::new(crate::PeerKeys {
         keys: keys.clone(),
-        peer,
+        peer: peer.user,
     });
     let mut stream = stream;
     let limits = &places.limits;
@@ -124,8 +185,8 @@ pub(crate) async fn one<A, F, Fut>(
     let mut read = BufReader::new(read);
     let taken = async {
         let waiting = places.wait(peer).ok_or_else(|| busy(limits))?;
-        let who = tokio::select! {
-            who = prove(&mut read, &mut write, &keys) => who?,
+        let (who, key) = tokio::select! {
+            proved = prove(&mut read, &mut write, &keys) => proved?,
             () = waiting.closed() => return Err(busy(limits)),
         };
         drop(waiting);
@@ -137,17 +198,20 @@ pub(crate) async fn one<A, F, Fut>(
         .await
         .map_err(|_| Failure::new(Why::Refused, "the call's action didn't come in time"))??;
         let action: A = parsed(&action, "the call's action")?;
-        Ok((who, action, held))
+        Ok((who, key, action, held))
     };
-    let (who, action, _held) = match taken.await {
+    let (who, key, action, _held) = match taken.await {
         Ok(taken) => taken,
         Err(failure) => {
-            let _ = tokio::time::timeout(
-                limits.answer_wait,
-                write_async(&mut write, &envelope(&failure)),
-            )
-            .await;
-            return;
+            link_format::Reported::reported(
+                tokio::time::timeout(
+                    limits.answer_wait,
+                    write_async(&mut write, &envelope(&failure)),
+                )
+                .await,
+                "tell the caller the bridge call failed",
+            );
+            return false;
         }
     };
     let early = read.buffer().to_vec();
@@ -166,17 +230,29 @@ pub(crate) async fn one<A, F, Fut>(
         early,
         conn: stream,
         said: said.clone(),
+        key: key.duplicate(),
     };
-    if let Err(err) = handle(peer, who, action, stream).await
+    let handled = {
+        let call = handle(peer.user, who.clone(), action, stream);
+        tokio::select! {
+            handled = call => handled,
+            why = unbound(&keys, &who, &key, every) => {
+                link_format::daemon::warn!("the bridge ended an open call: {why}");
+                Err(Failure::new(Why::Refused, format!("{why}: its call is ended")).into())
+            }
+        }
+    };
+    if let Err(err) = handled
         && !said.load(Ordering::SeqCst)
         && let Some(mut spare) = spare
     {
         use std::io::Write;
-        let mut line = serde_json::to_vec(&envelope(&Failure::of(err))).unwrap_or_default();
+        let mut line = serde_json::to_vec(&envelope(&Failure::of_taken(err))).unwrap_or_default();
         line.push(b'\n');
         // Small, on a connection nothing else was written to: it fits.
-        let _ = spare.write_all(&line);
+        link_format::Reported::reported(spare.write_all(&line), "write to a stream");
     }
+    true
 }
 
 /// Answers a stream call `failure`, the error envelope, as its verdict:
@@ -226,7 +302,6 @@ where
 #[cfg(test)]
 mod tests {
     use std::sync::atomic::AtomicUsize;
-    use std::time::Duration;
 
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -363,5 +438,194 @@ mod tests {
             .unwrap_or_else(|| panic!("{err:#}"));
         assert!(failure.error.contains("it failed, as asked"), "{failure:?}");
         let _ = std::fs::remove_dir_all(socket.parent().unwrap());
+    }
+
+    /// Two agents each with a call open: unbinding one ends its own, though
+    /// the bridge still serves the other, whose call goes on. One bound
+    /// again with a new key, as it is when it starts again, isn't who the
+    /// call was proved as either.
+    #[test]
+    fn a_call_ends_once_its_caller_is_unbound_and_no_other_does() {
+        struct Changing(std::sync::Mutex<Vec<Binding>>);
+        impl Keys for Changing {
+            fn key_of(&self, identity: &Identity) -> Option<crate::Secret> {
+                self.0
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .find_map(|b| b.key_of(identity))
+            }
+        }
+        let dir = link_test_kit::TempDir::short("stream-unbound");
+        let socket = dir.join("bridge.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let keys = Arc::new(Changing((1..=3).map(agent).collect::<Vec<_>>().into()));
+        let (ended, endings) = std::sync::mpsc::channel();
+        let served = keys.clone();
+        let every = Duration::from_millis(20);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.spawn(async move {
+            let listener = tokio::net::UnixListener::from_std(listener).unwrap();
+            let stop = AtomicBool::new(false);
+            let call = |_, who: Identity, _: serde_json::Value, mut stream: Stream| {
+                // Dropped with its call, however it ends.
+                struct Ended(std::sync::mpsc::Sender<String>, String);
+                impl Drop for Ended {
+                    fn drop(&mut self) {
+                        self.0.send(std::mem::take(&mut self.1)).unwrap();
+                    }
+                }
+                let here = Ended(ended.clone(), who.agent);
+                async move {
+                    let _here = here;
+                    stream.verdict(&"open").await?;
+                    let mut sent = [0u8; 1];
+                    stream.read_exact(&mut sent).await?;
+                    stream.write_all(&sent).await?;
+                    Ok(())
+                }
+            };
+            crate::serve::serve_streams_every(listener, served, &LIMITS, &stop, every, call).await;
+        });
+        runtime.block_on(async {
+            let mut open = Vec::new();
+            for n in 1..=3 {
+                let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+                super::open(&mut stream, &agent(n), &"hold").await.unwrap();
+                assert_eq!(verdict::<String, _>(&mut stream).await.unwrap(), "open");
+                open.push(stream);
+            }
+            {
+                let mut bound = keys.0.lock().unwrap();
+                bound.retain(|b| b.identity.agent != "agent0000001");
+                bound[1].key = "another-key-of-its-next-start".to_string().into();
+            }
+            let within = Duration::from_secs(10);
+            for ended in [0, 2] {
+                let mut left = Vec::new();
+                let read = tokio::time::timeout(within, open[ended].read_to_end(&mut left)).await;
+                read.expect("an unbound caller's call ends").unwrap();
+                assert!(left.is_empty());
+            }
+            open[1].write_all(b"x").await.unwrap();
+            let mut said = Vec::new();
+            let read = tokio::time::timeout(within, open[1].read_to_end(&mut said)).await;
+            read.expect("the other's call is answered").unwrap();
+            assert_eq!(said, b"x");
+        });
+        let mut order: Vec<String> = (0..3).map(|_| endings.recv().unwrap()).collect();
+        assert_eq!(order.pop().unwrap(), "agent0000002", "{order:?}");
+        runtime.shutdown_background();
+    }
+
+    /// Keys that can't be read say nothing of who is bound. An open call
+    /// goes on past a failure that passes, however many there are in all,
+    /// and ends once [`crate::LOOK_TRIES`] looks in a row fail, saying they
+    /// did, never that its caller was unbound: failing for good, it would
+    /// outlive its grant.
+    #[test]
+    fn a_call_outlives_a_key_that_cant_be_read_once_but_not_for_good() {
+        #[derive(Default)]
+        struct Looks {
+            /// The next looks that fail.
+            failing: u32,
+            /// Those that didn't, since any were last asked for.
+            read: u32,
+        }
+        struct Unread(std::sync::Mutex<Looks>);
+        impl Keys for Unread {
+            fn key_of(&self, identity: &Identity) -> Option<crate::Secret> {
+                self.look_up(identity, None).unwrap_or_default()
+            }
+            fn key_of_peer(&self, identity: &Identity, _: u32) -> Option<crate::Secret> {
+                self.key_of(identity)
+            }
+            fn look_up(
+                &self,
+                identity: &Identity,
+                _: Option<u32>,
+            ) -> anyhow::Result<Option<crate::Secret>> {
+                let mut looks = self.0.lock().unwrap();
+                if looks.failing > 0 {
+                    looks.failing -= 1;
+                    anyhow::bail!("too many open files");
+                }
+                looks.read += 1;
+                Ok(agent(1).key_of(identity))
+            }
+        }
+        let dir = link_test_kit::TempDir::short("stream-unread");
+        let socket = dir.join("bridge.sock");
+        let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let keys = Arc::new(Unread(Default::default()));
+        let (taken, mut takes) = tokio::sync::mpsc::unbounded_channel();
+        let served = keys.clone();
+        let every = Duration::from_millis(5);
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .build()
+            .unwrap();
+        runtime.spawn(async move {
+            let listener = tokio::net::UnixListener::from_std(listener).unwrap();
+            let stop = AtomicBool::new(false);
+            // Holds its call open without a verdict, so why it ends is said.
+            let call = |_, _: Identity, _: serde_json::Value, stream: Stream| {
+                taken.send(()).unwrap();
+                async move {
+                    let _open = stream;
+                    std::future::pending::<anyhow::Result<()>>().await
+                }
+            };
+            crate::serve::serve_streams_every(listener, served, &LIMITS, &stop, every, call).await;
+        });
+        let within = Duration::from_secs(10);
+        let said = runtime.block_on(async {
+            let mut stream = tokio::net::UnixStream::connect(&socket).await.unwrap();
+            super::open(&mut stream, &agent(1), &"hold").await.unwrap();
+            let said = tokio::spawn(async move {
+                verdict::<serde_json::Value, _>(&mut stream)
+                    .await
+                    .unwrap_err()
+            });
+            // Proved already, so each look from here is the open call's.
+            tokio::time::timeout(within, takes.recv())
+                .await
+                .expect("the call is taken")
+                .unwrap();
+            // Failures that pass, twice over: read again after each.
+            for _ in 0..2 {
+                *keys.0.lock().unwrap() = Looks {
+                    failing: crate::LOOK_TRIES - 1,
+                    read: 0,
+                };
+                let read = async {
+                    while keys.0.lock().unwrap().read < 2 && !said.is_finished() {
+                        tokio::task::yield_now().await;
+                    }
+                };
+                tokio::time::timeout(within, read)
+                    .await
+                    .expect("its key is read again");
+                assert!(!said.is_finished(), "a failure that passed ended the call");
+            }
+            keys.0.lock().unwrap().failing = u32::MAX;
+            tokio::time::timeout(within, said)
+                .await
+                .expect("a failure that lasts ends the call")
+                .unwrap()
+        });
+        let said = format!("{said:#}");
+        assert!(said.contains("couldn't be read"), "{said}");
+        assert!(!said.contains("isn't bound"), "{said}");
+        let failed = u32::MAX - keys.0.lock().unwrap().failing;
+        assert_eq!(failed, crate::LOOK_TRIES, "looks before it ended");
+        runtime.shutdown_background();
     }
 }

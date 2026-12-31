@@ -109,8 +109,7 @@ fn the_whole_of_home_is_dot() {
 fn a_need_is_a_spec() {
     let needs: Needs = serde_json::from_str(
         r#"{"needs": [{"spec": {"network": {"mode": "host"}, "internet": {"hosts": ["*"]}},
-                       "why": "its websockets ignore HTTPS_PROXY"}],
-            "unsandboxed": {"why": "it runs ps"}}"#,
+                       "why": "its websockets ignore HTTPS_PROXY"}]}"#,
     )
     .unwrap();
     let checked = needs.checked().unwrap();
@@ -152,7 +151,9 @@ fn a_need_is_a_spec() {
         r#"{"needs": [{"spec": {}, "why": "x"}]}"#,
         r#"{"needs": [{"spec": {"internet": {"hosts": ["b.com"], "per_minute": 1000}}, "why": "x"}]}"#,
         r#"{"needs": [{"spec": {"internet": {"hosts": ["b.com"], "macos": {"per_minute": 1000}}}, "why": "x"}]}"#,
-        r#"{"unsandboxed": {"why": ""}}"#,
+        // No harness asks to run with no sandbox: that's the person's
+        // own choice alone.
+        r#"{"unsandboxed": {"why": "it runs ps"}}"#,
         r#"{"keychain": true}"#,
         r#"{"risks": [{"name": "lan", "why": "x"}]}"#,
         r#"{"risks": [{"name": "unsandboxed", "why": "x"}]}"#,
@@ -188,6 +189,34 @@ fn an_install_that_runs_its_downloads_says_so() {
     }
 }
 
+/// A library is named in one word, its package too, since a package
+/// manager run as root gets it: never an option or a path.
+#[test]
+fn a_library_it_needs_is_one_word() {
+    let needs = |name: &str, package: &str| Needs {
+        libraries: vec![Library {
+            name: name.into(),
+            packages: [("apt".to_owned(), package.to_owned())].into(),
+            why: "its Node loads it".into(),
+        }],
+        ..Default::default()
+    };
+    let fine = needs("libatomic.so.1", "libatomic1");
+    assert_eq!(fine.checked().unwrap(), []);
+    let json = serde_json::to_string(&fine).unwrap();
+    assert_eq!(serde_json::from_str::<Needs>(&json).unwrap(), fine);
+    for (name, package) in [
+        ("libatomic.so.1", "-oDPkg::Pre-Invoke=sh"),
+        ("libatomic.so.1", "./libatomic1.deb"),
+        ("libatomic.so.1", "/somewhere/libatomic1.deb"),
+        ("libatomic.so.1", "libatomic1 other"),
+        ("libatomic.so.1", ""),
+        ("", "libatomic1"),
+    ] {
+        assert!(needs(name, package).checked().is_err(), "{name} {package}");
+    }
+}
+
 #[test]
 fn a_risk_is_the_harnesss_own_name() {
     let needs: Needs = serde_json::from_str(
@@ -209,15 +238,14 @@ fn configure_is_skipped_only_when_nothing_changed() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let config = dir.join("config.json");
-    let stamp = dir.join("configured");
-    let configured = Configured::at(stamp.clone(), "1.0/2026.1", vec![config.clone()]);
+    let configured = Configured::in_home(dir.clone(), "1.0/2026.1", vec![config.clone()]);
     assert!(!configured.unchanged(b"{}"));
     std::fs::write(&config, "a").unwrap();
     configured.done(b"{}").unwrap();
     assert!(configured.unchanged(b"{}"));
     // Other settings, another version, or its file changed: again.
     assert!(!configured.unchanged(b"{\"x\":1}"));
-    assert!(!Configured::at(stamp.clone(), "1.1/2026.1", vec![config.clone()]).unchanged(b"{}"));
+    assert!(!Configured::in_home(dir.clone(), "1.1/2026.1", vec![config.clone()]).unchanged(b"{}"));
     std::fs::write(&config, "b").unwrap();
     assert!(!configured.unchanged(b"{}"));
     configured.done(b"{}").unwrap();
@@ -248,18 +276,34 @@ fn an_adapter_removes_only_the_tools_it_added_that_are_gone() {
             .collect()
     };
     assert!(
-        tools_gone(&record, &tools(&["gh", "memory"]))
-            .unwrap()
-            .is_empty()
+        tools_gone(
+            &home_files::Kept::in_home(&dir, &record),
+            &tools(&["gh", "memory"])
+        )
+        .unwrap()
+        .is_empty()
     );
     assert_eq!(
         std::fs::read_to_string(&record).unwrap(),
         r#"{"tools":["gh","memory"],"schema":1}"#
     );
     assert_eq!(tools_added(&record), ["gh", "memory"]);
-    assert_eq!(tools_gone(&record, &tools(&["memory"])).unwrap(), ["gh"]);
-    assert!(tools_gone(&record, &tools(&[])).unwrap() == ["memory"]);
-    assert!(tools_gone(&record, &tools(&[])).unwrap().is_empty());
+    assert_eq!(
+        tools_gone(
+            &home_files::Kept::in_home(&dir, &record),
+            &tools(&["memory"])
+        )
+        .unwrap(),
+        ["gh"]
+    );
+    assert!(
+        tools_gone(&home_files::Kept::in_home(&dir, &record), &tools(&[])).unwrap() == ["memory"]
+    );
+    assert!(
+        tools_gone(&home_files::Kept::in_home(&dir, &record), &tools(&[]))
+            .unwrap()
+            .is_empty()
+    );
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -297,6 +341,46 @@ fn a_base_port_needs_its_whole_block() {
     }
 }
 
+/// A value whose quotes span lines, or a bare PEM key, is read, replaced
+/// and removed whole: no line of it is left, and every other line stays.
+#[test]
+fn a_value_of_several_lines_is_one_assignment() {
+    let dir = link_test_kit::TempDir::new("env-lines");
+    let path = dir.join(".env");
+    let quoted = "-----BEGIN MADE UP KEY-----\nbodyone\nOTHER=two\n-----END MADE UP KEY-----";
+    let bare = "-----BEGIN BARE KEY-----\nbareone=\n-----END BARE KEY-----";
+    std::fs::write(
+        &path,
+        format!(
+            "# mine\nexport A=\"{quoted}\" # a key\nB='x\ny'\nC={bare}\nOTHER=1\nD=\"open\nE=5"
+        ),
+    )
+    .unwrap();
+    for (key, value) in [
+        ("A", quoted),
+        ("B", "x\ny"),
+        ("C", bare),
+        ("OTHER", "1"),
+        // A quote that never closes is its line's alone.
+        ("E", "5"),
+    ] {
+        assert_eq!(
+            read_env_file(&path, key).unwrap().as_deref(),
+            Some(value),
+            "{key}"
+        );
+    }
+    merge_env_file(
+        &home_files::Kept::in_home(&dir, &path),
+        &[("A", None), ("B", None), ("C", Some("new"))],
+    )
+    .unwrap();
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "# mine\nOTHER=1\nD=\"open\nE=5\nC=\"new\"\n"
+    );
+}
+
 #[test]
 fn env_files_keep_other_lines() {
     let dir = std::env::temp_dir().join(format!("lnk-env-{}", std::process::id()));
@@ -309,7 +393,7 @@ fn env_files_keep_other_lines() {
     )
     .unwrap();
     merge_env_file(
-        &path,
+        &home_files::Kept::in_home(&dir, &path),
         &[
             ("ANTHROPIC_API_KEY", Some("sk-\"new\"")),
             ("TELEGRAM_BOT_TOKEN", None),
@@ -321,8 +405,8 @@ fn env_files_keep_other_lines() {
         text,
         "# mine\nOTHER=1\nANTHROPIC_API_KEY=\"sk-\\\"new\\\"\"\n"
     );
-    assert_eq!(read_env_file(&path, "OTHER").as_deref(), Some("1"));
-    assert_eq!(read_env_file(&path, "TELEGRAM_BOT_TOKEN"), None);
+    assert_eq!(read_env_file(&path, "OTHER").unwrap().as_deref(), Some("1"));
+    assert_eq!(read_env_file(&path, "TELEGRAM_BOT_TOKEN").unwrap(), None);
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -332,7 +416,11 @@ fn env_files_keep_other_lines() {
 
     // A newline would smuggle in a line of its own: refused, file kept.
     for bad in ["sk\nAPI_SERVER_HOST=0.0.0.0", "sk\r", "sk\0", "sk\x1b[2J"] {
-        let err = merge_env_file(&path, &[("ANTHROPIC_API_KEY", Some(bad))]).unwrap_err();
+        let err = merge_env_file(
+            &home_files::Kept::in_home(&dir, &path),
+            &[("ANTHROPIC_API_KEY", Some(bad))],
+        )
+        .unwrap_err();
         assert_eq!(err.kind(), std::io::ErrorKind::InvalidInput);
     }
     assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
@@ -499,11 +587,13 @@ fn settings_round_trip() {
         storage: None,
         tools: Default::default(),
         read_sources: Vec::new(),
+        tool_marks: Vec::new(),
         actions: Default::default(),
         memory: None,
         allowed: Vec::new(),
         unsandboxed: false,
         proxied: false,
+        leaving: false,
         spec: None,
         identity: None,
         remembered: None,
@@ -512,11 +602,8 @@ fn settings_round_trip() {
         fallback: None,
         fallback_facts: None,
         environment: Some(Environment {
-            connections: Vec::new(),
             folders: Folders::default(),
-            commands: Vec::new(),
             teams: Vec::new(),
-            sealed: Vec::new(),
         }),
         connections: Default::default(),
     };
@@ -530,9 +617,11 @@ fn settings_round_trip() {
         "endpoint_key",
         "memory",
         "read_sources",
+        "tool_marks",
         "allowed",
         "unsandboxed",
         "proxied",
+        "leaving",
         "fallback",
     ] {
         assert!(!json.contains(absent), "{json}");
@@ -650,7 +739,7 @@ fn a_failed_command_is_named_without_its_environment() {
     let mut command = link_test_kit::env::command("/bin/sh", &dir);
     command
         .args(["-c", "exit 3"])
-        .env("QA_SECRET_LIKE", "sk-never-said")
+        .env("TEST_SECRET_LIKE", "sk-never-said")
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
     let err = run_quiet(&mut command).unwrap_err().to_string();
@@ -660,4 +749,49 @@ fn a_failed_command_is_named_without_its_environment() {
         !err.contains("sk-never-said") && !err.contains("env -i"),
         "{err}"
     );
+}
+
+/// Every key of the settings that isn't a connection's is one no connection
+/// may take: a new field fails to compile here until it's set.
+#[test]
+fn no_connection_takes_a_settings_own_name() {
+    let full = Settings {
+        actions: Default::default(),
+        files: "/x".into(),
+        agent: Some("/a".into()),
+        data: Some("/d".into()),
+        model: Model::default(),
+        fallback: Some(Model::default()),
+        fallback_facts: Some(Default::default()),
+        telegram: None,
+        slack: None,
+        discord: None,
+        signal: None,
+        endpoint_key: Some("k".to_string().into()),
+        store: None,
+        storage: None,
+        memory: Some("http://127.0.0.1:1".into()),
+        tools: [("kit".into(), "http://127.0.0.1:1".into())].into(),
+        read_sources: Vec::new(),
+        tool_marks: Vec::new(),
+        allowed: vec!["door".into()],
+        unsandboxed: true,
+        proxied: true,
+        leaving: true,
+        spec: Some(Default::default()),
+        identity: Some(Default::default()),
+        remembered: Some(Vec::new()),
+        defaults: vec!["window.max".into()],
+        model_facts: Some(Default::default()),
+        environment: Some(Default::default()),
+        connections: Default::default(),
+    };
+    let serde_json::Value::Object(keys) = serde_json::to_value(&full).unwrap() else {
+        panic!("settings are an object");
+    };
+    // Left out above when they're empty, and hard to make by hand.
+    let more = ["actions", "store", "storage", "read_sources", "tool_marks"];
+    for name in keys.keys().map(String::as_str).chain(more) {
+        assert!(NOT_CONNECTIONS.contains(&name), "{name}");
+    }
 }

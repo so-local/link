@@ -1,0 +1,5 @@
+# How much of one thing is read to tell whether it changed since before the
+# agent's sandbox: one that holds more is taken to have.
+[unchanged]
+entries = 10000
+bytes = 67108864

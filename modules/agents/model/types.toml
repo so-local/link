@@ -1,5 +1,47 @@
 schema = 1
 
+[level]
+type = "string"
+description = "A model intelligence level: a score floor named after the Anthropic model that anchors it, `min` being below the lowest floor"
+enum = ["min", "low", "medium", "high", "max"]
+
+[data]
+type = "string"
+description = "What a host may do with your prompts: `no_training` refuses any host that trains on them, `zero_retention` also refuses any host that keeps them, and `training_allowed` lifts the rule"
+enum = ["no_training", "zero_retention", "training_allowed"]
+
+[choice]
+type = "string"
+description = "Which of a level's three picks a harness uses: the cheapest model, the recommended one, or the top score"
+enum = ["cheapest", "recommended", "top"]
+
+[recommendations]
+type = "object"
+x-link-spec = { kind = "recommendations" }
+x-link-checks = ["recommendations"]
+description = "Which models Link may recommend: Link's default, narrowed by what the owner sets"
+additionalProperties = false
+properties.filter = "recommendations-filter"
+
+[recommendations-filter]
+type = "object"
+description = "What a recommended model must be; every field set must hold"
+additionalProperties = false
+properties.data = "data"
+properties.zero_retention_agreements = { type = "array", items = { type = "string" }, examples = [["anthropic", "gw.example"]], description = "Services you confirm keep none of your prompts, to which your requests are sent under `zero_retention`: a provider your account has a zero-retention agreement with (`anthropic`, `openai`), or the host of a server of your own, which you also confirm doesn't train on them" }
+properties.pick = "choice"
+properties.weights = { type = "string", enum = ["open", "closed"], description = "Only models whose weights are open, or only closed" }
+properties.license = { type = "string", enum = ["permissive"], description = "Only models whose license Link has read as permissive; a restricted one is never recommended" }
+properties.makers = { type = "array", items = { type = "string" }, examples = [["anthropic"]], description = "Only models of these makers, by their keys" }
+properties.not_makers = { type = "array", items = { type = "string" }, examples = [["anthropic"]], description = "Never models of these makers, by their keys" }
+properties.regions = { type = "array", items = { type = "string" }, examples = [["Americas", "Europe"]], description = "Only models of makers whose country is in these regions" }
+properties.countries = { type = "array", items = { type = "string" }, examples = [["US"]], description = "Only models of makers whose country is one of these, as two-letter codes" }
+properties.not_regions = { type = "array", items = { type = "string" }, examples = [["Asia"]], description = "Never models of makers whose country is known to be in these regions; a maker with no known country stays" }
+properties.not_countries = { type = "array", items = { type = "string" }, examples = [["CN"]], description = "Never models of makers whose country is known to be one of these, as two-letter codes; a maker with no known country stays" }
+properties.max_price = { type = "number", minimum = 0, description = "No model that costs more, input plus output, in dollars per million tokens" }
+properties.window_months = { type = "integer", minimum = 1, maximum = 60, description = "How recent a model must be, in months since its release; Link's default is 6" }
+properties.min_score = { type = "number", minimum = 0, maximum = 100, description = "No model that scores less on the pinned index" }
+
 # What the model routes answer, each the action's output: an agent's
 # bridge enforces the route, and `--json` prints the same shape.
 
@@ -18,12 +60,14 @@ properties.loaded = { type = "array", items = { type = "string" }, description =
 
 [tokens]
 type = "object"
-description = "What a response cost in tokens, as the provider counts them"
-required = ["input", "output", "cached"]
+description = "What a response cost in tokens, as the provider counts them: each kind apart, and a kind it didn't report left out"
 additionalProperties = false
-properties.input = { type = "integer", minimum = 0, description = "The whole prompt, cached or not" }
-properties.output = { type = "integer", minimum = 0, description = "The answer, thinking included" }
-properties.cached = { type = "integer", minimum = 0, description = "Of the prompt, those read from the provider's cache" }
+properties.uncached = { type = "integer", minimum = 0, description = "Of the prompt, those neither read from the provider's cache nor written to it" }
+properties.cache_read = { type = "integer", minimum = 0, description = "Of the prompt, those read from the provider's cache" }
+properties.cache_write = { type = "object", additionalProperties = { type = "integer", minimum = 0 }, description = "Of the prompt, those written to the provider's cache, by how long it keeps them (5m, 1h)" }
+properties.cache_write_unsaid = { type = "integer", minimum = 0, description = "Of the prompt, those written to the cache at a lifetime the provider didn't say" }
+properties.output = { type = "integer", minimum = 0, description = "Of the answer, those that aren't its thinking; its thinking too where thinking is left out" }
+properties.thinking = { type = "integer", minimum = 0, description = "Of the answer, its thinking, where the provider counts it apart" }
 
 [usage]
 type = "object"
@@ -31,8 +75,9 @@ description = "The calling agent's measured model usage"
 required = ["requests", "unmetered", "tokens"]
 additionalProperties = false
 properties.requests = { type = "integer", minimum = 0, description = "The calls made" }
-properties.unmetered = { type = "integer", minimum = 0, description = "The calls whose answer gave no usage" }
+properties.unmetered = { type = "integer", minimum = 0, description = "The calls whose usage never came whole" }
 properties.tokens = "tokens"
+properties.credits = { type = "object", additionalProperties = { type = "integer", minimum = 0 }, description = "What the agent's costs took of its owner's credits this period, by cost class, in millionths of a credit, from a provider that charges credits" }
 
 [embedded]
 type = "object"
@@ -60,9 +105,10 @@ type = "object"
 description = "What a model costs, in US dollars a million tokens"
 required = ["input", "output"]
 additionalProperties = false
-properties.input = { type = "number", description = "A million tokens of the prompt" }
-properties.output = { type = "number", description = "A million tokens of the answer, thinking included" }
+properties.input = { type = "number", description = "A million tokens of the prompt, neither read from the cache nor written to it" }
+properties.output = { type = "number", description = "A million tokens of the answer that aren't its thinking" }
 properties.cached = { type = "number", description = "A million tokens of the prompt read from the provider's cache; left out, as input" }
+properties.thinking = { type = "number", description = "A million tokens of the answer's thinking; left out, as output" }
 
 [jump]
 type = "object"
@@ -84,6 +130,25 @@ properties.write = { type = "number", minimum = 1, description = "What a token w
 description = "How a model is asked to think, as its provider documents it"
 enum = ["no", "adaptive", "budget", "effort"]
 
+[licensed]
+type = "object"
+description = "A model's license, by name, and where it was read"
+required = ["name", "source", "checked"]
+additionalProperties = false
+properties.name = { type = "string", description = "The license's name: mit, apache-2.0, or a maker's own named terms" }
+properties.source = { type = "string", description = "The address the terms were read from" }
+properties.checked = { type = "string", description = "The day they were read, as year-month-day" }
+
+[scored]
+type = "object"
+description = "A model's score on the pinned benchmark, and where it was read"
+required = ["value", "version", "source", "checked"]
+additionalProperties = false
+properties.value = { type = "number", description = "The score" }
+properties.version = { type = "string", description = "The benchmark's version, which must be the pinned one" }
+properties.source = { type = "string", description = "The address the score was read from" }
+properties.checked = { type = "string", description = "The day it was read, as year-month-day" }
+
 [facts]
 type = "object"
 description = "One model's facts, each optional, so a file may correct one field of Link's"
@@ -94,6 +159,17 @@ properties.thinking = "thinks"
 properties.price = "price"
 properties.above = { type = "array", items = "jump", description = "Where its price jumps, lowest first" }
 properties.cache = { type = "array", items = "offer", description = "What its provider's prompt cache offers, the lifetime it keeps unasked first" }
+properties.weights_read = { type = "object", required = ["source", "checked"], additionalProperties = false, properties = { source = { type = "string" }, checked = { type = "string" } }, description = "Where its weights flag was checked beyond the listing, and the day" }
+properties.listed = { type = "object", required = ["source", "checked"], additionalProperties = false, properties = { source = { type = "string" }, checked = { type = "string" } }, description = "The listing its price, maker, weights, tool support and release were read from" }
+properties.title = { type = "string", description = "Its name as people say it" }
+properties.maker = { type = "string", description = "Its maker, by key in the makers table" }
+properties.weights = { enum = ["open", "closed"], description = "Whether its weights are published" }
+properties.tools = { type = "boolean", description = "Whether it can call tools" }
+properties.released = { type = "string", description = "Its release day, as year-month-day" }
+properties.license = "licensed"
+properties.score = "scored"
+properties.routed = { type = "string", description = "Its ID on a router, when that differs from its key" }
+properties.expires = { type = "string", description = "The day its provider retires it, as YYYY-MM-DD; it is never recommended on that day or after" }
 
 [capability]
 description = "Something a model can do"
@@ -111,6 +187,7 @@ properties.parameters = { type = "string", description = "Its size in parameters
 properties.quantization = { type = "string", description = "How its weights are quantized (Q4_K_M)" }
 properties.context = { type = "integer", minimum = 0, description = "The window its runtime runs it with, in tokens, when it says" }
 properties.trained = { type = "integer", minimum = 0, description = "The window it was trained for, in tokens, when its runtime says" }
+properties.fields_left_out = { type = "array", items = { type = "string" }, description = "The fields Link left out of the agent's requests since its model bridge started, each after its provider: the first 20, then how many more there were" }
 properties.capabilities = { type = "array", items = "capability", description = "What it can do, each once" }
 properties.endpoint = "status"
 
@@ -192,19 +269,29 @@ properties.model = { type = "string", description = "The model that answered, wh
 properties.response_id = { type = "string", description = "The provider's id for the response, where it gave one" }
 properties.tokens = "tokens"
 properties.latency_ms = { type = "integer", minimum = 0 }
+properties.first_token_ms = { type = "integer", minimum = 1, description = "Milliseconds from sending the request to its first piece of text, where text came" }
+properties.request_id = { type = "string", description = "The request's own ID, hr- and 16 hex digits, sent in its x-link-request header only to an endpoint that reads it" }
 properties.cost = { type = "number", description = "What it cost, in US dollars, where its price is known" }
 properties.interrupted = { type = "boolean", description = "Whether it was stopped before it finished" }
 
 [failure]
 description = "Why a chat failed"
-enum = ["unreached", "too_long", "rate_limited", "overloaded", "failing", "no_credit", "unauthorized", "refused"]
+enum = ["unreached", "too_long", "too_large", "rate_limited", "overloaded", "failing", "no_credit", "model_gone", "unauthorized", "data_rule", "refused"]
+
+[limited]
+type = "object"
+description = "What a refused request's provider says of the account's limit"
+additionalProperties = false
+properties.kind = { type = "string", enum = ["period", "week", "day", "request", "session", "share", "paused"], description = "Which limit: the month's, week's or day's, one too small for this request, the most in one go, a lot in a short time, or the provider's own pause" }
+properties.again_at = { type = "integer", minimum = 0, description = "When it works again, in seconds since 1970" }
+properties.more = { type = "boolean", description = "Whether adding credit lets it answer now" }
 
 [stream]
 description = "A model chat's stream: text as it comes, then one completed response, or an error, each told apart by its event"
 oneOf = [
     { type = "object", required = ["event", "text"], additionalProperties = false, properties = { event = { const = "text" }, text = { type = "string" } } },
     { type = "object", required = ["event", "answer"], additionalProperties = false, properties = { event = { const = "answer" }, answer = "answered" } },
-    { type = "object", required = ["event", "kind", "message"], additionalProperties = false, properties = { event = { const = "error" }, kind = "failure", message = { type = "string" }, said = { type = "string", description = "What the model's provider or runtime said, for the agent's log, never shown in the chat" } } },
+    { type = "object", required = ["event", "kind", "message"], additionalProperties = false, properties = { event = { const = "error" }, kind = "failure", message = { type = "string" }, said = { type = "string", description = "What the model's provider or runtime said, for the agent's log, never shown in the chat" }, limited = "limited" } },
 ]
 
 # What the commands a person runs here answer with --json.
@@ -224,6 +311,23 @@ properties.state = "runtime-state"
 [runtime-state]
 description = "Whether it answers at its address: with models, with none, or not at all, an added address listed until lnk model runtime remove forgets it"
 enum = ["running", "no_models", "not_answering"]
+
+[provider]
+type = "object"
+description = "A hosted provider, and what answers its models, as `lnk model provider set` keeps it"
+x-link-resource = { id = "name" }
+required = ["name", "kind"]
+additionalProperties = false
+properties.name = { shape = "hosted-provider" }
+properties.kind = { shape = "provider-kind" }
+
+[hosted-provider]
+description = "A hosted provider Link reaches with your key"
+enum = ["anthropic", "openai", "openrouter"]
+
+[provider-kind]
+description = "What answers a hosted provider's models: `hosted`, the provider itself with your key, or `stand-in`, the stand-in model on this machine, with no key, no network and nothing spent"
+enum = ["hosted", "stand-in"]
 
 [runtimes]
 type = "array"
@@ -247,3 +351,28 @@ additionalProperties = false
 type = "string"
 description = "How hard a model thinks: `off`, `low`, `medium` or `high`."
 enum = ["off", "low", "medium", "high"]
+
+[recommended-row]
+type = "object"
+description = "One model a service offers, with what it costs"
+required = ["id", "name"]
+additionalProperties = false
+properties.id = { type = "string", description = "The model, as its service names it" }
+properties.name = { type = "string", description = "The model as people say it" }
+properties.maker = { type = "string", description = "Who made it" }
+properties.price = { type = "number", description = "Input plus output, in dollars per million tokens, when known" }
+properties.score = { type = "number", description = "Its score on the pinned index: the listed one, or the one placed for it, when it has none listed" }
+properties.score_how = { type = "string", enum = ["listed", "estimated", "guessed"], description = "Where its score is from: the listing, a line through its maker's listed scores, or the scores of the models nearest in price" }
+properties.level = { type = "string", enum = ["min", "low", "medium", "high", "max"], description = "The level its score reaches" }
+properties.cheapest = { type = "boolean", description = "Whether it is the cheapest row of its level" }
+properties.license = { type = "string", description = "The name of its license, when read" }
+properties.license_class = { type = "string", enum = ["permissive", "restricted"], description = "What Link's reading of that license allows, when Link has one" }
+properties.country = { type = "string", description = "Its maker's country, as a two-letter code, when known" }
+properties.weights = { type = "string", enum = ["open", "closed"], description = "Whether its weights are open or closed, when known" }
+properties.recommended = { type = "boolean", description = "Whether it is the recommended row" }
+properties.top_score = { type = "boolean", description = "Whether it has the highest known score" }
+
+[recommended]
+type = "array"
+description = "The models a service offers for a level, cheapest first"
+items = "recommended-row"

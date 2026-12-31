@@ -23,7 +23,7 @@ use link_agent_state_protocol::acp::schema::v1::{
     SessionResumeCapabilities, SessionUpdate,
 };
 use link_agent_state_protocol::acp::{self, Client, ConnectionTo, Lines};
-use link_connection_contract::acp::Said;
+use link_connection_contract::acp::{Heard, Said, Stopping};
 
 use crate::agent::{Agent, Thread};
 use crate::server::Server;
@@ -31,6 +31,7 @@ use crate::server::Server;
 pub(crate) mod history;
 mod prompt;
 mod state;
+pub(crate) use state::{exported_page, pages};
 pub use state::{exported_state, kinds as state_kinds};
 
 /// One connection's: the agent it was opened for, and the sessions it
@@ -39,6 +40,10 @@ struct Connection {
     server: Arc<Server>,
     agent: Agent,
     opened: Mutex<BTreeSet<Thread>>,
+    /// The conversation of an import that goes on in its next part.
+    arriving: Mutex<link_agent_state_protocol::parts::Arriving>,
+    /// The pages of an export still to give.
+    leaving: Mutex<Option<link_agent_state_protocol::parts::Pages>>,
 }
 
 impl Connection {
@@ -125,6 +130,8 @@ pub async fn serve(server: Arc<Server>, agent: Agent, socket: WebSocket) {
         server,
         agent,
         opened: Mutex::default(),
+        arriving: Mutex::default(),
+        leaving: Mutex::default(),
     });
     let served = acp::Agent
         .builder()
@@ -223,8 +230,12 @@ pub async fn serve(server: Arc<Server>, agent: Agent, socket: WebSocket) {
             {
                 let connection = connection.clone();
                 async move |asked: link_connection_contract::Recover, responder, _cx| {
+                    let running = connection.server.harness.running(&connection.agent);
                     let answers = recovered(&connection, asked).await;
-                    responder.respond(link_connection_contract::acp::RecoveredAnswers { answers })
+                    responder.respond(link_connection_contract::acp::RecoveredAnswers {
+                        answers,
+                        running,
+                    })
                 }
             },
             acp::on_receive_request!(),
@@ -242,8 +253,14 @@ pub async fn serve(server: Arc<Server>, agent: Agent, socket: WebSocket) {
             {
                 let connection = connection.clone();
                 async move |asked: link_agent_state_protocol::methods::Export, responder, _cx| {
-                    let state = state::export(&connection, &asked.kinds).map_err(internal)?;
-                    responder.respond(link_agent_state_protocol::methods::Exported { state })
+                    let connection = connection.clone();
+                    // Its own task: the turns it waits for take this
+                    // connection's stops and prompts.
+                    tokio::spawn(async move {
+                        let exported = state::export(&connection, &asked).await;
+                        responder.respond_with_result(exported.map_err(internal))
+                    });
+                    Ok(())
                 }
             },
             acp::on_receive_request!(),
@@ -252,7 +269,7 @@ pub async fn serve(server: Arc<Server>, agent: Agent, socket: WebSocket) {
             {
                 let connection = connection.clone();
                 async move |asked: link_agent_state_protocol::methods::Import, responder, _cx| {
-                    responder.respond(state::import(&connection, asked.state).map_err(internal)?)
+                    responder.respond(state::import(&connection, asked).map_err(internal)?)
                 }
             },
             acp::on_receive_request!(),
@@ -265,17 +282,48 @@ pub async fn serve(server: Arc<Server>, agent: Agent, socket: WebSocket) {
                     connection
                         .server
                         .harness
-                        .interrupt(&connection.agent, &thread)
+                        .stop(&connection.agent, &thread)
+                        .map(|_| ())
                         .map_err(internal)
                 }
             },
             acp::on_receive_notification!(),
+        )
+        .on_receive_request(
+            {
+                let connection = connection.clone();
+                async move |asked: Stopping, responder, _cx| {
+                    let connection = connection.clone();
+                    // Its own task: a turn may take a while to end.
+                    tokio::spawn(async move {
+                        let heard = stopping(&connection, asked).await;
+                        responder.respond_with_result(heard.map_err(invalid))
+                    });
+                    Ok(())
+                }
+            },
+            acp::on_receive_request!(),
         )
         .connect_to(Lines::new(outgoing, incoming))
         .await;
     if let Err(err) = served {
         crate::warn!("an ACP connection ended: {err}");
     }
+}
+
+/// The owner stopped, paused, archived, deleted or resumed a conversation:
+/// what of it ended. What waited there goes on once nothing holds it.
+async fn stopping(connection: &Connection, asked: Stopping) -> anyhow::Result<Heard> {
+    let (server, agent) = (&connection.server, &connection.agent);
+    let thread = Thread::new(&asked.thread)?;
+    let heard = server.harness.stopping(agent, &thread, asked.news).await;
+    server.harness.resumed(agent, &thread);
+    tokio::spawn(crate::server::turning::pursue(
+        server.harness.clone(),
+        agent.clone(),
+        thread,
+    ));
+    Ok(heard)
 }
 
 /// The answers of the agent's turns finished after a crash, which nobody
@@ -293,16 +341,7 @@ async fn recovered(
         return Vec::new();
     }
     if asked.two_phase {
-        return harness
-            .recovered_kept(agent)
-            .await
-            .into_iter()
-            .map(|(id, thread, text)| link_connection_contract::Recovered {
-                thread,
-                text,
-                id: Some(id),
-            })
-            .collect();
+        return harness.recovered_kept(agent).await;
     }
     harness
         .recovered(agent)
@@ -311,7 +350,7 @@ async fn recovered(
         .map(|(thread, text)| link_connection_contract::Recovered {
             thread,
             text,
-            id: None,
+            ..Default::default()
         })
         .collect()
 }
@@ -360,7 +399,8 @@ fn fresh() -> Thread {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_nanos());
-    Thread::new(&format!("acp:{nanos:x}")).unwrap_or_else(|_| fresh())
+    Thread::new(&format!("{}:{nanos:x}", link_harness_wire::message::ACP))
+        .unwrap_or_else(|_| fresh())
 }
 
 fn update(
@@ -373,6 +413,25 @@ fn update(
 
 fn invalid(why: impl std::fmt::Display) -> acp::Error {
     acp::Error::invalid_params().data(format!("{why:#}"))
+}
+
+/// A turn's failure `err`, with the refusal it is where its model was
+/// refused.
+fn failed(err: &anyhow::Error) -> acp::Error {
+    match link_model_contract::chat::client::refusal(err) {
+        Some(mut refusal) => {
+            let why = format!("{err:#}");
+            // What it says is only ever its model's, and this never is.
+            refusal.known_by = vec![why.clone()];
+            link_connection_contract::acp::Failed {
+                why,
+                refusal,
+                answered: true,
+            }
+            .into()
+        }
+        None => internal(format!("{err:#}")),
+    }
 }
 
 fn internal(why: impl std::fmt::Display) -> acp::Error {

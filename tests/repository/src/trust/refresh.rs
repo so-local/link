@@ -7,8 +7,9 @@ use super::*;
 const USER_AGENT: &str = "link-repository-check (https://github.com/so-local/link)";
 
 /// The most an answer may be: a crate of many versions (web-sys) says
-/// more than a megabyte.
-const ANSWER_MAX: u64 = 16 << 20;
+/// more than a megabyte, and npm's every release of Next.js (the
+/// upgrades report reads it) more than 30.
+const ANSWER_MAX: u64 = 64 << 20;
 
 /// How many npm packages are read at once: its downloads API says to slow
 /// down (429) to a few readers, and a reader that is told so waits minutes.
@@ -99,7 +100,7 @@ pub fn refresh_in(locks: Locks, evidence: &Path, today: &str) {
     );
 }
 
-fn client() -> link_fetch::blocking::Client {
+pub(crate) fn client() -> link_fetch::blocking::Client {
     link_fetch::blocking::Client::new().expect("an HTTP client")
 }
 
@@ -109,7 +110,7 @@ fn client() -> link_fetch::blocking::Client {
     clippy::disallowed_methods,
     reason = "backs off before asking the registry again"
 )]
-fn answer<'c>(
+pub(crate) fn answer<'c>(
     url: &str,
     request: impl Fn() -> link_fetch::blocking::Request<'c>,
 ) -> Result<serde_json::Value, String> {

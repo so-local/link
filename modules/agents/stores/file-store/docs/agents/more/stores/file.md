@@ -32,6 +32,12 @@ lease (`turn.json`). In the agent's own folder is its copy for people
 kept `compact` goes on compact. Jobs (`schedule/`) and a memory
 engine's files (`memory/<engine>/`) are in the agent's data too.
 
+### When the copy can't be written
+
+An event is kept once it's in the log, and the driver says so whatever
+becomes of its copy. A copy that can't be written, as when its folder is
+a link, is reported aside, and the next answer makes it anew.
+
 ### Narrowed before its first event
 
 A conversation narrowed before its first event is its `tools.json` and

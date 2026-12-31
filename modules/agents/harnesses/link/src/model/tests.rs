@@ -1,6 +1,7 @@
-use super::history::quoted;
 use super::*;
+use link_harness_contract::harness::quoted;
 
+mod request;
 mod responses;
 
 /// Who each sender is to the model: never the owner, and a webhook's
@@ -195,14 +196,15 @@ fn both_providers_get_calls_and_answers() {
         schema: json!({"type": "object"}),
     }];
     let ask = Prompt {
+        offers: &[],
         chat: None,
         spans: &[],
         parent: None,
-        cache: None,
+        data: None,
+        cache: link_model_contract::chat::Cache::Unasked,
         system: "s",
         messages: &prompt,
         tools: &tools,
-        no_calls: false,
         answer: 128_000,
         window: 1_000_000,
         price: None,
@@ -210,7 +212,7 @@ fn both_providers_get_calls_and_answers() {
         thinking: Think::default(),
         fast: false,
     };
-    let body = anthropic_body("m", &ask);
+    let body = anthropic_body("m", &ask).into_value();
     assert_eq!(body["max_tokens"], 128_000);
     assert_eq!(body["tools"][0]["name"], "memory__search");
     assert!(body.get("tool_choice").is_none());
@@ -229,10 +231,11 @@ fn both_providers_get_calls_and_answers() {
     let hour = anthropic_body(
         "m",
         &Prompt {
-            cache: Some("1h"),
+            cache: link_model_contract::chat::Cache::Lasts("1h"),
             ..ask
         },
-    );
+    )
+    .into_value();
     assert_eq!(hour["system"][0]["cache_control"]["ttl"], "1h");
     assert_eq!(
         hour["messages"][2]["content"][0]["cache_control"]["ttl"],
@@ -242,12 +245,14 @@ fn both_providers_get_calls_and_answers() {
     let body = openai_body(
         "m",
         "openrouter",
-        &Prompt {
-            no_calls: true,
-            ..ask
-        },
+        &Prompt { ..ask },
+        link_model_contract::policy::Data::NoTraining,
+    )
+    .into_value();
+    assert!(
+        body.get("tool_choice").is_none(),
+        "tools are never turned off"
     );
-    assert_eq!(body["tool_choice"], "none");
     assert_eq!(body["max_tokens"], 128_000);
     assert_eq!(body["tools"][0]["function"]["name"], "memory__search");
     let all = body["messages"].as_array().unwrap();
@@ -264,16 +269,13 @@ fn both_providers_get_calls_and_answers() {
 
     // OpenAI's Responses: the instructions apart, each call and its
     // answer an item of their own, its tools not strict, nothing stored.
-    let body = responses_body(
-        "m",
-        &Prompt {
-            no_calls: true,
-            ..ask
-        },
-    );
+    let body = responses_body("m", &Prompt { ..ask }).into_value();
     assert_eq!(body["instructions"], "s");
     assert_eq!(body["store"], false);
-    assert_eq!(body["tool_choice"], "none");
+    assert!(
+        body.get("tool_choice").is_none(),
+        "tools are never turned off"
+    );
     assert_eq!(body["max_output_tokens"], 128_000);
     assert_eq!(
         body["tools"][0],
@@ -295,15 +297,26 @@ fn both_providers_get_calls_and_answers() {
     let plain = Prompt { tools: &[], ..ask };
     assert!(anthropic_body("m", &plain).get("tools").is_none());
     assert!(
-        openai_body("m", "openrouter", &plain)
-            .get("tools")
-            .is_none()
+        openai_body(
+            "m",
+            "openrouter",
+            &plain,
+            link_model_contract::policy::Data::NoTraining
+        )
+        .get("tools")
+        .is_none()
     );
     assert!(responses_body("m", &plain).get("tools").is_none());
 
     // The longest answer, on every provider Chat Completions asks.
     for provider in ["openrouter", "ollama", "local"] {
-        let body = openai_body("m", provider, &plain);
+        let body = openai_body(
+            "m",
+            provider,
+            &plain,
+            link_model_contract::policy::Data::NoTraining,
+        )
+        .into_value();
         assert_eq!(body["max_tokens"], 128_000, "{provider}");
         assert!(body.get("max_completion_tokens").is_none(), "{provider}");
     }
@@ -348,14 +361,15 @@ fn parts_as_anthropic_takes_them() {
     let body = anthropic_body(
         "m",
         &Prompt {
+            offers: &[],
             chat: None,
             spans: &[],
             parent: None,
-            cache: None,
+            data: None,
+            cache: link_model_contract::chat::Cache::Unasked,
             system: "s",
             messages: &prompt,
             tools: &[],
-            no_calls: false,
             answer: 1024,
             window: 1_000_000,
             price: None,
@@ -363,7 +377,8 @@ fn parts_as_anthropic_takes_them() {
             thinking: Think::default(),
             fast: false,
         },
-    );
+    )
+    .into_value();
     let first = body["messages"][0]["content"].as_array().unwrap();
     let kinds: Vec<_> = first.iter().map(|b| b["type"].as_str().unwrap()).collect();
     assert_eq!(kinds, ["image", "document", "text"]);
@@ -396,14 +411,15 @@ fn edited_conversations_keep_each_providers_cacheable_prefix() {
     events.last_mut().unwrap().text = "edited question".into();
     let edited = messages(&events, true, &unread);
     let prompt = |messages| Prompt {
+        offers: &[],
         chat: None,
         spans: &[],
         parent: None,
-        cache: None,
+        data: None,
+        cache: link_model_contract::chat::Cache::Unasked,
         system: "unchanged instructions",
         messages,
         tools: &[],
-        no_calls: false,
         answer: 4096,
         window: 100_000,
         price: None,
@@ -411,8 +427,8 @@ fn edited_conversations_keep_each_providers_cacheable_prefix() {
         thinking: Think::default(),
         fast: false,
     };
-    let old = responses_body("model", &prompt(&original));
-    let new = responses_body("model", &prompt(&edited));
+    let old = responses_body("model", &prompt(&original)).into_value();
+    let new = responses_body("model", &prompt(&edited)).into_value();
     assert_eq!(old["instructions"], new["instructions"]);
     let old = old["input"].as_array().unwrap();
     let new = new["input"].as_array().unwrap();
@@ -424,14 +440,26 @@ fn edited_conversations_keep_each_providers_cacheable_prefix() {
         "local",
         "another-provider",
     ] {
-        let old = openai_body("model", provider, &prompt(&original));
-        let new = openai_body("model", provider, &prompt(&edited));
+        let old = openai_body(
+            "model",
+            provider,
+            &prompt(&original),
+            link_model_contract::policy::Data::NoTraining,
+        )
+        .into_value();
+        let new = openai_body(
+            "model",
+            provider,
+            &prompt(&edited),
+            link_model_contract::policy::Data::NoTraining,
+        )
+        .into_value();
         let old = old["messages"].as_array().unwrap();
         let new = new["messages"].as_array().unwrap();
         assert_eq!(&old[..old.len() - 1], &new[..new.len() - 1], "{provider}");
     }
-    let old = anthropic_body("model", &prompt(&original));
-    let new = anthropic_body("model", &prompt(&edited));
+    let old = anthropic_body("model", &prompt(&original)).into_value();
+    let new = anthropic_body("model", &prompt(&edited)).into_value();
     assert_eq!(old["system"], new["system"]);
     let old = old["messages"].as_array().unwrap();
     let new = new["messages"].as_array().unwrap();
@@ -574,16 +602,18 @@ fn usage_is_recorded_as_reported() {
     assert_eq!(
         reply.tokens,
         Tokens {
-            input: 105,
-            output: 7,
-            cached: 90
+            uncached: Some(10),
+            cache_read: Some(90),
+            cache_write_unsaid: Some(5),
+            output: Some(7),
+            ..Tokens::default()
         }
     );
     assert_eq!(reply.cost, None);
     // Counts past what a number holds stay at its largest.
     let mut huge = Reply::default();
     huge.anthropic_usage(&json!({"input_tokens": u64::MAX, "cache_read_input_tokens": 9}));
-    assert_eq!(huge.tokens.input, u64::MAX);
+    assert_eq!(huge.tokens.prompt(), Some(u64::MAX));
 
     let mut reply = Reply::default();
     for event in [
@@ -598,9 +628,10 @@ fn usage_is_recorded_as_reported() {
     assert_eq!(
         reply.tokens,
         Tokens {
-            input: 50,
-            output: 3,
-            cached: 40
+            uncached: Some(10),
+            cache_read: Some(40),
+            output: Some(3),
+            ..Tokens::default()
         }
     );
     assert_eq!(reply.cost, Some(0.0012));
@@ -617,10 +648,10 @@ fn usage_is_recorded_as_reported() {
 fn fast_only_where_the_provider_offers_it() {
     let messages = messages(&[Event::user("a")], false, &unread);
     let ask = Prompt {
+        offers: &[],
         system: "s",
         messages: &messages,
         tools: &[],
-        no_calls: false,
         answer: 8_000,
         window: 1_000_000,
         price: None,
@@ -630,31 +661,44 @@ fn fast_only_where_the_provider_offers_it() {
         chat: None,
         spans: &[],
         parent: None,
-        cache: None,
+        data: None,
+        cache: link_model_contract::chat::Cache::Unasked,
     };
-    assert_eq!(anthropic_body("claude-opus-5-5", &ask)["speed"], "fast");
+    assert_eq!(
+        anthropic_body("claude-opus-5-5", &ask).into_value()["speed"],
+        "fast"
+    );
     assert!(
         anthropic_body("claude-haiku-5-5", &ask)
+            .into_value()
             .get("speed")
             .is_none()
     );
     assert_eq!(
-        responses_body("gpt-6-luna", &ask)["service_tier"],
+        responses_body("gpt-6-luna", &ask).into_value()["service_tier"],
         "priority"
     );
     assert!(
-        openai_body("m", "openrouter", &ask)
-            .get("service_tier")
-            .is_none()
+        openai_body(
+            "m",
+            "openrouter",
+            &ask,
+            link_model_contract::policy::Data::NoTraining
+        )
+        .into_value()
+        .get("service_tier")
+        .is_none()
     );
     let slow = Prompt { fast: false, ..ask };
     assert!(
         anthropic_body("claude-opus-5-5", &slow)
+            .into_value()
             .get("speed")
             .is_none()
     );
     assert!(
         responses_body("gpt-6-luna", &slow)
+            .into_value()
             .get("service_tier")
             .is_none()
     );
@@ -666,14 +710,15 @@ fn fast_only_where_the_provider_offers_it() {
 fn thinking_as_the_model_takes_it() {
     let messages = messages(&[Event::user("a")], false, &unread);
     let ask = |thinks, level| Prompt {
+        offers: &[],
         chat: None,
         spans: &[],
         parent: None,
-        cache: None,
+        data: None,
+        cache: link_model_contract::chat::Cache::Unasked,
         system: "s",
         messages: &messages,
         tools: &[],
-        no_calls: false,
         answer: 8_000,
         window: 1_000_000,
         price: None,
@@ -685,36 +730,55 @@ fn thinking_as_the_model_takes_it() {
         },
         fast: false,
     };
-    let body = anthropic_body("m", &ask(Thinks::Adaptive, Thinking::Low));
+    let body = anthropic_body("m", &ask(Thinks::Adaptive, Thinking::Low)).into_value();
     assert_eq!(body["thinking"], json!({"type": "adaptive"}));
     assert_eq!(body["output_config"]["effort"], "low");
-    let body = anthropic_body("m", &ask(Thinks::Adaptive, Thinking::Off));
+    let body = anthropic_body("m", &ask(Thinks::Adaptive, Thinking::Off)).into_value();
     assert!(body.get("thinking").is_none());
     assert_eq!(body["output_config"]["effort"], "low");
-    let body = anthropic_body("m", &ask(Thinks::Budget, Thinking::High));
+    let body = anthropic_body("m", &ask(Thinks::Budget, Thinking::High)).into_value();
     assert_eq!(
         body["thinking"],
         json!({"type": "enabled", "budget_tokens": 2048})
     );
     assert!(
         anthropic_body("m", &ask(Thinks::Budget, Thinking::Off))
+            .into_value()
             .get("thinking")
             .is_none()
     );
     for thinks in [Thinks::No, Thinks::Effort] {
-        let body = anthropic_body("m", &ask(thinks, Thinking::High));
+        let body = anthropic_body("m", &ask(thinks, Thinking::High)).into_value();
         assert!(body.get("thinking").is_none() && body.get("output_config").is_none());
     }
-    let body = responses_body("m", &ask(Thinks::Effort, Thinking::Medium));
+    let body = responses_body("m", &ask(Thinks::Effort, Thinking::Medium)).into_value();
     assert_eq!(body["reasoning"], json!({"effort": "medium"}));
     // OpenAI's current models think at least a little: off is the least.
-    let body = responses_body("m", &ask(Thinks::Effort, Thinking::Off));
+    let body = responses_body("m", &ask(Thinks::Effort, Thinking::Off)).into_value();
     assert_eq!(body["reasoning"], json!({"effort": "low"}));
-    let body = openai_body("m", "local", &ask(Thinks::Effort, Thinking::Medium));
+    let body = openai_body(
+        "m",
+        "local",
+        &ask(Thinks::Effort, Thinking::Medium),
+        link_model_contract::policy::Data::NoTraining,
+    )
+    .into_value();
     assert_eq!(body["reasoning_effort"], "medium");
-    let body = openai_body("m", "openrouter", &ask(Thinks::Effort, Thinking::Off));
+    let body = openai_body(
+        "m",
+        "openrouter",
+        &ask(Thinks::Effort, Thinking::Off),
+        link_model_contract::policy::Data::NoTraining,
+    )
+    .into_value();
     assert_eq!(body["reasoning"]["effort"], "minimal");
-    let body = openai_body("m", "ollama", &ask(Thinks::No, Thinking::High));
+    let body = openai_body(
+        "m",
+        "ollama",
+        &ask(Thinks::No, Thinking::High),
+        link_model_contract::policy::Data::NoTraining,
+    )
+    .into_value();
     assert!(body.get("reasoning_effort").is_none());
 }
 
@@ -752,14 +816,15 @@ fn thinking_goes_back_with_its_calls() {
     let body = anthropic_body(
         "m",
         &Prompt {
+            offers: &[],
             chat: None,
             spans: &[],
             parent: None,
-            cache: None,
+            data: None,
+            cache: link_model_contract::chat::Cache::Unasked,
             system: "s",
             messages: &prompt,
             tools: &[],
-            no_calls: false,
             answer: 8_000,
             window: 1_000_000,
             price: None,
@@ -767,7 +832,8 @@ fn thinking_goes_back_with_its_calls() {
             thinking: Think::default(),
             fast: false,
         },
-    );
+    )
+    .into_value();
     let assistant = &body["messages"][1]["content"];
     assert_eq!(assistant[0]["type"], "thinking");
     assert_eq!(assistant[0]["signature"], "sig");
@@ -788,25 +854,22 @@ fn a_tool_image_to_a_local_model_keeps_its_text() {
         file: "parts/c.png".into(),
         bytes: 0,
     }];
-    let events = [
-        Event::user("qa-call desktop__screenshot {}"),
-        called("", &["c1"]),
-        seen,
-    ];
+    let events = [Event::user("Take a screenshot."), called("", &["c1"]), seen];
     let read = |_: &Part| -> anyhow::Result<Vec<u8>> { Ok(b"\x89PNG\r\n\x1a\n".to_vec()) };
     let prompt = messages(&events, true, &read);
     let body = openai_body(
         "m",
         "local",
         &Prompt {
+            offers: &[],
             chat: None,
             spans: &[],
             parent: None,
-            cache: None,
+            data: None,
+            cache: link_model_contract::chat::Cache::Unasked,
             system: "s",
             messages: &prompt,
             tools: &[],
-            no_calls: false,
             answer: 1024,
             window: 1_000_000,
             price: None,
@@ -814,7 +877,9 @@ fn a_tool_image_to_a_local_model_keeps_its_text() {
             thinking: Think::default(),
             fast: false,
         },
-    );
+        link_model_contract::policy::Data::NoTraining,
+    )
+    .into_value();
     let roles: Vec<_> = body["messages"]
         .as_array()
         .unwrap()
@@ -836,162 +901,65 @@ fn a_tool_image_to_a_local_model_keeps_its_text() {
     );
 }
 
-/// Images and documents go to OpenAI's Responses as its own parts, a
-/// tool's in a message after its output, which takes text alone.
+/// What one provider's model thought goes back to that provider alone: an
+/// answer a model here gave is sent on without it when another answers next,
+/// one of the same provider too.
 #[test]
-fn parts_as_responses_takes_them() {
-    use crate::event::Kind;
-    let part = |file: &str, kind, media: &str, name: Option<&str>| Part {
-        kind,
-        media: media.into(),
-        name: name.map(str::to_string),
-        file: file.into(),
-        bytes: 0,
-    };
-    let mut asked = Event::user("Look");
-    asked.parts = vec![
-        part("parts/a.png", Kind::Image, "image/png", None),
-        part(
-            "parts/b.pdf",
-            Kind::Document,
-            "application/pdf",
-            Some("b.pdf"),
-        ),
-    ];
-    let mut seen = answered("c1", "a picture");
-    seen.parts = vec![part("parts/c.png", Kind::Image, "image/png", None)];
-    let events = [asked, called("", &["c1"]), seen];
-    let read = |part: &Part| -> anyhow::Result<Vec<u8>> {
-        match part.file.as_str() {
-            "parts/b.pdf" => Ok(b"%PDF-1.4".to_vec()),
-            _ => Ok(b"\x89PNG\r\n\x1a\n".to_vec()),
-        }
-    };
-    let prompt = messages(&events, true, &read);
-    let body = responses_body(
-        "m",
-        &Prompt {
-            chat: None,
-            spans: &[],
-            parent: None,
-            cache: None,
-            system: "s",
-            messages: &prompt,
-            tools: &[],
-            no_calls: false,
-            answer: 1024,
-            window: 1_000_000,
-            price: None,
-            above: Default::default(),
-            thinking: Think::default(),
-            fast: false,
-        },
-    );
-    let input = body["input"].as_array().unwrap();
-    let first = input[0]["content"].as_array().unwrap();
-    let kinds: Vec<_> = first.iter().map(|p| p["type"].as_str().unwrap()).collect();
-    assert_eq!(kinds, ["input_image", "input_file", "input_text"]);
-    assert!(
-        first[0]["image_url"]
-            .as_str()
-            .unwrap()
-            .starts_with("data:image/png;base64,")
-    );
-    assert_eq!(first[1]["filename"], "b.pdf");
-    assert_eq!(
-        first[1]["file_data"],
-        "data:application/pdf;base64,JVBERi0xLjQ="
-    );
-    let after: Vec<_> = input[1..]
-        .iter()
-        .map(|item| {
-            item["type"]
-                .as_str()
-                .or(item["role"].as_str())
-                .unwrap()
-                .to_string()
-        })
-        .collect();
-    assert_eq!(
-        after,
-        ["function_call", "function_call_output", "user"],
-        "{input:#?}"
-    );
-    assert_eq!(input[2]["output"], "a picture");
-    assert_eq!(input[3]["content"][0]["type"], "input_image");
-}
-
-/// OpenAI's Responses stream: its text as it comes, a call whose
-/// arguments arrive in pieces and then whole, and the usage it ends
-/// with; a whole answer reads the same.
-#[test]
-fn responses_are_read_streamed_and_whole() {
-    let mut reply = Reply::default();
-    for event in [
-        json!({"type": "response.created", "response": {"id": "resp_1", "model": "gpt-6.1-sol"}}),
-        json!({"type": "response.output_text.delta", "output_index": 0, "delta": "Lo"}),
-        json!({"type": "response.output_text.delta", "output_index": 0, "delta": "oking."}),
-        json!({"type": "response.output_item.added", "output_index": 1, "item": {
-                "type": "function_call", "call_id": "call_a", "name": "memory__search",
-                "arguments": ""}}),
-        json!({"type": "response.function_call_arguments.delta", "output_index": 1,
-                "delta": "{\"query\":"}),
-        json!({"type": "response.function_call_arguments.delta", "output_index": 1,
-                "delta": "\"x\"}"}),
-        json!({"type": "response.output_item.done", "output_index": 1, "item": {
-                "type": "function_call", "call_id": "call_a", "name": "memory__search",
-                "arguments": "{\"query\":\"x\"}"}}),
-        json!({"type": "response.completed", "response": {"id": "resp_1",
-                "model": "gpt-6.1-sol", "usage": {"input_tokens": 80,
-                "input_tokens_details": {"cached_tokens": 64}, "output_tokens": 11}}}),
+fn a_models_thinking_goes_back_to_its_own_provider_alone() {
+    for (wrote, model, asked, back) in [
+        ("openrouter", None, None, true),
+        ("local", None, None, false),
+        ("openrouter", Some("m"), None, true),
+        ("openrouter", Some("other"), None, false),
+        ("openrouter", Some("m-dated"), Some("m"), true),
     ] {
-        reply.take(&event, Api::Responses).unwrap();
+        let mut reply = Reply::default();
+        let whole = json!({"choices": [{"message": {
+            "content": "Noon.", "reasoning_content": "Thought over here."}}]});
+        reply.whole(&whole, link_model_contract::context::Api::Chat);
+        let mut answer = said(event::ASSISTANT, "Noon.");
+        answer.provider = Some(wrote.into());
+        answer.model = model.map(str::to_string);
+        answer.asked_model = asked.map(str::to_string);
+        answer.thinking = reply.thought();
+        let events = [
+            said(event::USER, "When?"),
+            answer,
+            said(event::USER, "Sure?"),
+        ];
+        let messages = messages(&events, true, &unread);
+        let body = openai_body(
+            "m",
+            "openrouter",
+            &Prompt {
+                messages: &messages,
+                ..plain_prompt()
+            },
+            link_model_contract::policy::Data::NoTraining,
+        )
+        .into_value();
+        let sent = body.to_string().contains("Thought over here.");
+        assert_eq!(sent, back, "{wrote} {model:?}: {body}");
     }
-    assert_eq!(reply.text, "Looking.");
-    assert_eq!(reply.id.as_deref(), Some("resp_1"));
-    assert_eq!(reply.model.as_deref(), Some("gpt-6.1-sol"));
-    let call = Call {
-        id: "call_a".into(),
-        name: "memory__search".into(),
-        arguments: json!({"query": "x"}),
-    };
-    assert_eq!(reply.calls(), vec![call.clone()]);
-    let tokens = Tokens {
-        input: 80,
-        output: 11,
-        cached: 64,
-    };
-    assert_eq!(reply.tokens, tokens);
-
-    let mut whole = Reply::default();
-    whole.whole(
-        &json!({"id": "resp_2", "model": "gpt-6.1-sol", "output": [
-            {"type": "reasoning", "summary": []},
-            {"type": "message", "role": "assistant", "content": [
-                {"type": "output_text", "text": "Looking."}]},
-            {"type": "function_call", "call_id": "call_a", "name": "memory__search",
-                "arguments": "{\"query\":\"x\"}"}],
-            "usage": {"input_tokens": 80, "input_tokens_details": {"cached_tokens": 64},
-                "output_tokens": 11}}),
-        Api::Responses,
-    );
-    assert_eq!(whole.text, "Looking.");
-    assert_eq!(whole.calls(), vec![call]);
-    assert_eq!(whole.tokens, tokens);
 }
 
-/// Responses says it failed in its own event and in a failed response:
-/// either fails the answer with its words.
-#[test]
-fn a_failed_response_says_why() {
-    for event in [
-        json!({"type": "error", "code": "server_error", "message": "it broke"}),
-        json!({"type": "response.failed", "response": {"error": {"message": "it broke"}}}),
-    ] {
-        let failed = Reply::default()
-            .take(&event, Api::Responses)
-            .unwrap_err()
-            .to_string();
-        assert_eq!(failed, "the model failed: it broke", "{event}");
+/// A prompt with nothing in it yet.
+fn plain_prompt() -> Prompt<'static> {
+    Prompt {
+        system: "s",
+        messages: &[],
+        tools: &[],
+        answer: 1000,
+        window: 10_000,
+        price: None,
+        above: &[],
+        thinking: Default::default(),
+        fast: false,
+        chat: None,
+        spans: &[],
+        parent: None,
+        cache: link_model_contract::chat::Cache::Unasked,
+        offers: &[],
+        data: None,
     }
 }

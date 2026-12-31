@@ -4,8 +4,8 @@
 //! what would change it here is refused, naming the same command run on
 //! the box. Its record is [`link_agent::box_teams`].
 use super::*;
+use crate::box_chats::{self, There};
 use link_agent::box_teams::{self, BoxTeam};
-use std::io::Write;
 
 /// The team on a box `command` names, unless a team of that name is kept
 /// here or a cloud is named.
@@ -40,11 +40,15 @@ fn named(command: &cli::Command) -> anyhow::Result<Option<(String, BoxTeam)>> {
 /// here. None for any other command.
 pub(super) fn run(out: &mut Out, command: &cli::Command) -> Result<Option<Done>, Report> {
     use cli::Command as C;
+    // A move of it that ended without a word says first where it is.
+    if let C::TeamStart(a) = command {
+        crate::moving::teams::recover_named(out, &a.team, crate::moving::journal::Ending::Start)?;
+    }
     let Some((_, away)) = named(command)? else {
         return Ok(None);
     };
     let team = away.name.as_str();
-    let mut message = None;
+    let (mut message, mut to) = (None, None);
     let args: Vec<String> = match command {
         C::TeamShow(a) => {
             let mut args = vec!["team".into(), "show".into(), team.into()];
@@ -65,9 +69,8 @@ pub(super) fn run(out: &mut Out, command: &cli::Command) -> Result<Option<Done>,
             if let Some(member) = &a.member {
                 args.extend(["--member".into(), member.clone()]);
             }
-            if chat.piped() {
-                message = chat.message();
-            }
+            message = box_chats::message(&chat)?;
+            to = Some(member_of(&away, a.member.as_deref())?);
             args
         }
         C::TeamCreate(_) => {
@@ -85,23 +88,34 @@ pub(super) fn run(out: &mut Out, command: &cli::Command) -> Result<Option<Done>,
         _ => return Err(changed_there(command, team, &away.box_name)),
     };
     moving_reach(&away.box_name)?;
-    let mut there = link_core::lnk();
-    there
-        .args(["box", "run", &away.box_name, "--", "agent"])
-        .args(&args);
-    if message.is_some() {
-        there.stdin(std::process::Stdio::piped());
-    }
     out.hand_over();
-    let mut child = there.spawn().within("running lnk box run")?;
-    if let (Some(message), Some(mut stdin)) = (message, child.stdin.take()) {
-        stdin
-            .write_all(message.as_bytes())
-            // Not a refusal: writing to a program Link just started failed.
-            .within("handing the message to lnk box run")?;
-    }
-    let status = child.wait().within("running lnk box run")?;
+    let mut there = box_chats::command(&away.box_name, &args);
+    let status = match &to {
+        Some(agent) => {
+            let to = There {
+                box_name: &away.box_name,
+                agent,
+                named: format!("{agent}@{}", away.box_name),
+            };
+            box_chats::run(there, &to, message.as_deref())?
+        }
+        None => there.status().within("running lnk box run")?,
+    };
     Ok(Some(Done::passed(status.code().unwrap_or(1))))
+}
+
+/// The agent a message to `team` goes to: its member `named`, else its
+/// lead. One the file here doesn't have goes by the name given, which its
+/// box refuses or knows.
+fn member_of(team: &BoxTeam, named: Option<&str>) -> anyhow::Result<String> {
+    let file = link_agent_spec::parse_team(&team.file)?;
+    let named = named.map(str::to_string).or(file.lead);
+    let named = named.unwrap_or_else(|| team.name.clone());
+    let agent = file
+        .members
+        .get(&named)
+        .and_then(|m| team.members.get(&m.id));
+    Ok(agent.cloned().unwrap_or(named))
 }
 
 /// Box `box_name` answers, or what to say: stopped, it names `lnk box
@@ -158,11 +172,13 @@ fn changed_there(command: &cli::Command, team: &str, box_name: &str) -> Report {
 }
 
 /// Each team on one of your boxes, for `lnk agent team list`: its members
-/// as the box lists them, or as they left when it doesn't answer.
-pub(super) fn listed(out: &mut Out, json: bool) -> Result<(), Report> {
+/// as the box lists them, or as they left when it doesn't answer; shown,
+/// or with `--json` returned.
+pub(super) fn listed(out: &mut Out, json: bool) -> Result<Vec<serde_json::Value>, Report> {
     let away = box_teams::Away::load()?;
+    let mut listed = Vec::new();
     if away.teams.is_empty() {
-        return Ok(());
+        return Ok(listed);
     }
     let mut table = Table::new(
         ["Team", "Box", "Members", "Box answers"],
@@ -177,16 +193,13 @@ pub(super) fn listed(out: &mut Out, json: bool) -> Result<(), Report> {
                 .unwrap_or_default()
         });
         if json {
-            link_actions::answer::line::<link_agent_spec::declared::TeamsBoxedListed>(
-                out,
-                &serde_json::json!({
-                    "name": team.name,
-                    "resource": link_agent_team::resource(id),
-                    "box": team.box_name,
-                    "members": members,
-                    "answering": answering,
-                }),
-            )?;
+            listed.push(serde_json::json!({
+                "name": team.name,
+                "resource": link_agent_team::resource(id),
+                "box": team.box_name,
+                "members": members,
+                "answering": answering,
+            }));
         }
         table.row([
             Name::new("team", &team.name).into(),
@@ -198,24 +211,23 @@ pub(super) fn listed(out: &mut Out, json: bool) -> Result<(), Report> {
     if !json {
         out.block(table);
     }
-    Ok(())
+    Ok(listed)
 }
 
 /// Team `team`'s members, by their names in it, as box `box_name` lists
 /// them now; none when it doesn't answer.
 fn members_there(box_name: &str, team: &str) -> Option<Vec<String>> {
-    let output = link_core::lnk()
-        .args([
-            "box", "run", box_name, "--", "agent", "team", "list", "--json",
-        ])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    String::from_utf8_lossy(&output.stdout)
-        .lines()
-        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+    let listed: serde_json::Value = crate::answered::json_of(
+        link_core::lnk()
+            .args([
+                "box", "run", box_name, "--", "agent", "team", "list", "--json",
+            ])
+            .stdin(std::process::Stdio::null()),
+        "lnk box run agent team list",
+    )?;
+    listed["teams"]
+        .as_array()?
+        .iter()
         .find(|entry| entry["name"].as_str() == Some(team))
         .map(|entry| {
             entry["members"]

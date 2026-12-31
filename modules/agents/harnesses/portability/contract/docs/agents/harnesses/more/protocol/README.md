@@ -64,9 +64,9 @@ operations around those protocols.
 ## Where each command runs
 
 `install`, `configure`, `command` and `health` run inside the sandbox,
-unless it's off; `traces`, `written`, `clean`, `connections`, `state`, `internet-hosts`, `needs`,
+unless it's off; `traces`, `written`, `clean`, `logins`, `connections`, `state`, `internet-hosts`, `needs`,
 `endpoint` and `contract` run outside it. Informational commands print
-replies; `clean` edits only the selected migration copy.
+replies, and `clean` edits only the selected migration copy.
 
 ### Their environment
 
@@ -76,6 +76,13 @@ and `LNK_AGENT_FOLDER` the agent's own folder (`agent/`, its collections
 kept at `file`). `LNK_AGENT` is the agent's name, `LNK_AGENT_ID` its ID
 and `LNK_OWNER` its owner (`acct-<id>`, or `<user>@<machine>` before you
 sign in).
+
+### Which Sandbox Is Around the Agent
+
+`LNK_SANDBOXED_BY` is `link` in Link's sandbox and `harness` when the
+agent runs with `--no-sandbox`. An adapter whose harness has a sandbox of
+its own starts it by this, never by a file in the home, which the agent
+can write (`link_harness_contract::harness::guarding`).
 
 ### The agent's ports
 
@@ -93,6 +100,25 @@ own measures, a line of OTLP JSON at a time, holding the file's lock
 what it counts itself, a turn's tokens, cost, calls and times. The rest
 is dropped as [`lnk measure`](../../../../../../../../../tooling/measure/docs/tooling/measure/README.md#measure) reads it, and the file emptied, holding the
 lock, once every line is read.
+
+### Reading a Home From Outside
+
+A command that runs outside the sandbox treats the home as the agent's
+to write (`link_harness_contract::harness::home_files`). It takes only a
+regular file up to a set size and never waits on one. In Link's homes and
+copies it follows no link, and in an install of the person's own it
+follows theirs. What it should read and can't, it names.
+
+#### Writing a Home
+
+`configure` holds to the same: it reads and writes the files of the
+agent's home through no link (`home_files::Kept`), so what it writes lands
+in that home or nowhere.
+
+#### Settings It Can't Read
+
+An adapter that changes a settings file it can't read or parse stops,
+names the file and what to do, and leaves it as it was.
 
 ### Asked once
 
@@ -177,7 +203,7 @@ named.
 
 A JSON list of the connections its harness speaks, by their modules'
 names (`["telegram", "slack", "discord", "signal"]`); an adapter
-without it speaks Telegram. Read by [`lnk agent connect`](../../../../../../../../agent/docs/agents/connections/connect/README.md#choose-an-app), which refuses
+without it speaks Telegram. Read by [`lnk agent connect`](../../../../../../../../connections/docs/agents/connections/README.md#connect-an-app), which refuses
 one the harness lacks, [`lnk agent harness set`](../../../../../../../../agent/docs/agents/harnesses/use/README.md#switch-in-one-command) and `lnk agent show`.
 
 ### `lnk-<name> endpoint`
@@ -223,15 +249,38 @@ Read by [`lnk agent harness show`](../../../../../../../../agent/docs/agents/har
 A kind is `home`, `config`, `secrets` (a `.env`-style file of keys and
 tokens), `login` (one of its own that can't move), `service`,
 `program`, `package` (what its installer put beside it), `cache`, `log`,
-`lock`, `browser`, `agent` or `profile`; any other entry is refused.
+`lock`, `browser`, `agent`, `profile` or `shared` (a folder other
+programs read too, such as `~/.agents`: copied into Link, and never
+removed); any other entry is refused.
 
 #### An install's agents
 
 An `agent` path is one of several agents sharing the home: `{agent}` is
 its name, `{-agent}` a dash and its name, and for the install's own
 agent `main` and nothing (`~/.openclaw/workspace{-agent}`). A `profile`
-path is another agent's whole home (`~/.hermes/profiles/{agent}`).
+path is another agent's whole home (`~/.hermes/profiles/{agent}`). Its
+`ran`, where given, is what the harness writes there as it runs: a folder
+without it, such as a copy a person kept, is no profile.
 [`lnk agent migrate`](../../../../../../../../agent/docs/agents/README.md#migrate-your-agent) makes each an agent of Link's.
+
+### `lnk-<name> logins <home>`
+
+A JSON object naming each provider the harness could send prompts to
+with a login of its own, kept in its home `<home>`: `{"providers":
+["anthropic"]}`. A login is a sign-in, or a key a person gave the
+harness itself. One Link handed it isn't, nor one the harness only ever
+sends to the address Link sets, so an adapter whose harness has no other
+answers an empty list.
+
+#### Its provider names
+
+Each provider is the name Link knows it by, or the harness's own, in at
+most 64 lowercase letters, digits, `.`, `_` and `-`: never a token, an
+account or an email. A store it can't read is a failure that says why
+and none of what the store holds. `lnk agent start` runs it only under
+[the data rule `zero_retention`](../../../../../../../../model/docs/agents/models/recommendations/README.md#requests-the-rule-does-not-reach),
+and an adapter whose `contract` leaves out `logins`, or an answer that
+fails, is said to be unknown.
 
 ### Migrating an Install
 
@@ -245,18 +294,21 @@ the secrets Link took.
 A JSON object naming the version that wrote the install whose home is
 `<home>`, or null when its state holds none: `{"version": "2026.9.6"}`.
 `lnk agent migrate` says it, and migrates the state whatever version
-wrote it.
+wrote it. `"alone": true` says that `<home>`, a profile in the install's
+home, is run by a service of its own only: without it, bringing the
+profile in turns the install's service off too.
 
 #### `lnk-<name> secrets <home>`
 
-A JSON object naming each variable a store of the harness's own keeps
-in the install whose home is `<home>`, beside its `.env`-style
-`secrets` traces: `{"variables": [{"name": "DEEPSEEK_API_KEY",
-"value": "…"}]}`, each by the name its settings refer to it by. An
-adapter whose `contract` says `stored` answers it, as DeepSeek's does
-for `dsh`'s store of keys and OpenClaw's for its auth profile stores,
-each key by its provider's variable. `lnk agent migrate` makes each Link's as it
-would a `.env`'s, then takes it out of its copy with `clean`.
+A JSON object naming each variable a store of the harness's own keeps in
+the install at `<home>`: `{"variables": [{"name": "DEEPSEEK_API_KEY",
+"value": "…"}]}`. An adapter whose `contract` says `stored`
+answers it, as DeepSeek's does for `dsh`'s store of keys and OpenClaw's
+for its auth profile stores. `lnk agent migrate` makes each key Link's as
+it would a `.env`'s, then takes it out of its copy with `clean`. A store
+it can't read is an error naming it. A settings file it can't read is
+listed in `unread` by its full path, copied as it is and named in the
+plan.
 
 #### `lnk-<name> native <home>`
 
@@ -268,6 +320,15 @@ names the program, whether it was there already, the service file, and
 runs it. DeepSeek's runs no service anywhere, and Hermes's and
 OpenClaw's run none on a machine with no user service manager.
 
+#### What a move leaves as it is
+
+The contract's `native` names what of the home stays Link's (`leave`) and
+the names the harness gives no profile (`reserved`): an agent with such a
+name lands as `<agent>-link`. The contract's `identities` names each path a
+database holds as part of an identity, by table, column and JSON field. No
+migration rewrites those, since what was derived from one, as the ID of a
+Hermes session is, would no longer match.
+
 #### `lnk-<name> clean <home>`
 
 Takes the secrets on its stdin, a JSON list of their values, out of the
@@ -276,7 +337,8 @@ files of its own in the home `<home>` keeps them in, other than its
 says `forget` answers it. `lnk agent migrate` runs it on its copy of an
 install for each secret it takes, then takes the secret out of every
 other file of the copy itself and checks no file holds it, so the copy
-keeps none of them before the agent's first start.
+keeps none of them before the agent's first start. A folder in the copy
+that is a link is passed over, so nothing outside the copy changes.
 
 ### `lnk-<name> uninstall --parts --json`
 
@@ -329,8 +391,10 @@ the same repository, with the same key.
 
 ### Without a release
 
-A `lnk-<name>` you put on the `PATH` yourself works too, by name,
-unsigned, and yours to update and put on a box.
+A `lnk-<name>` you put on the `PATH` yourself works with a source build,
+by name and unsigned. A released `lnk` uses modules installed beside
+its own program, as the [Module Protocol](../../../../../../../../../../core/framework/docs/more/modules/protocol.md#modules-on-the-path)
+explains. A module without a release is yours to update and put on a box.
 
 ### The smallest one
 

@@ -9,7 +9,7 @@ mod outside;
 mod owners;
 mod runtime;
 mod system;
-pub use exec::{check_exec_environment, exec_in, exec_variable, harness_exec};
+pub use exec::{check_exec_environment, exec_in, exec_variable, harness_exec, harnesses_exec};
 pub use kind::{Kind, Location};
 pub use locations::{Hidden, Home, Runtime};
 pub use memory::{MemoryBridges, MemoryService, in_memory_runtime};
@@ -62,13 +62,26 @@ impl Root {
         }
     }
 
+    /// [`Self::try_path`], for a caller that takes no error. It stops, with
+    /// why, where the Link folder or the runtime's can't be told: a folder
+    /// of wherever the program runs would take what's saved out of both. A
+    /// program that keeps running goes on with the Link folder of the last
+    /// good map ([`map::go_on`]).
     pub fn path(self) -> PathBuf {
         match self {
             Self::Home => self
-                .try_path()
-                .unwrap_or_else(|_| PathBuf::from(&LAYOUT.roots.home)),
+                .last_path()
+                .unwrap_or_else(|why| panic!("couldn't tell where the Link folder is: {why:#}")),
             Self::Hidden => crate::installation_dir(),
             Self::Runtime => self.try_path().expect("the user's runtime folder"),
+        }
+    }
+
+    /// [`Self::path`], an error where that would stop.
+    fn last_path(self) -> anyhow::Result<PathBuf> {
+        match self {
+            Self::Home => link_standing(),
+            Self::Hidden | Self::Runtime => self.try_path(),
         }
     }
 }
@@ -438,7 +451,10 @@ pub fn prepare() -> anyhow::Result<()> {
 pub fn prepare_at(hidden: &Path, home: &Path) -> anyhow::Result<()> {
     // Home may have been moved by its owner. Startup must not recreate it
     // before the folder command can adopt the moved tree.
-    let home_safe = home.try_exists()?.then(|| Home::Safe.at(home));
+    let home_safe = home
+        .try_exists()?
+        .then(|| Home::Safe.try_at(home))
+        .transpose()?;
     for path in [
         hidden.join(&LAYOUT.boundaries.hidden_safe),
         hidden.join(&LAYOUT.boundaries.exec),
@@ -524,6 +540,14 @@ pub fn link_in(user_home: &Path, hidden: &Path) -> anyhow::Result<PathBuf> {
     Ok(map::load_cached(user_home, hidden)?.link_folder(user_home))
 }
 
+/// This user's Link folder, by the map a program that keeps running goes
+/// on with.
+fn link_standing() -> anyhow::Result<PathBuf> {
+    let user_home = crate::try_home_dir()?;
+    let map = map::standing(&user_home, &crate::try_installation_dir()?)?;
+    Ok(map.link_folder(&user_home))
+}
+
 /// The marker persists with Home when it moves.
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -535,6 +559,6 @@ crate::specification!(Marker, include_str!("marker.schema.toml"));
 
 /// Read Home's marker without changing the locator.
 pub fn read_marker(home: &Path) -> anyhow::Result<Option<Marker>> {
-    let current = Home::Marker.at(home);
+    let current = Home::Marker.try_at(home)?;
     crate::saved::read_optional(&current)
 }

@@ -92,10 +92,14 @@ impl Measured {
 fn add_tokens(unit: &mut Measured, t: &Tokens) {
     unit.metered = true;
     for (name, value) in [
-        ("link.tokens.input.sum", t.input),
+        ("link.tokens.input.sum", t.prompt()),
+        ("link.tokens.uncached.sum", t.uncached),
         ("link.tokens.output.sum", t.output),
-        ("link.tokens.cached.sum", t.cached),
-        ("link.tokens.cache_written.sum", t.written),
+        ("link.tokens.thinking.sum", t.thinking),
+        ("link.tokens.cached.sum", t.cache_read),
+        ("link.tokens.cache_written.sum", t.cache_write_unsaid),
+        ("link.tokens.cache_written_5m.sum", t.cache_write_5m),
+        ("link.tokens.cache_written_1h.sum", t.cache_write_1h),
         ("link.requests.model.sum", t.requests),
         ("link.requests.unmetered.sum", t.unmetered),
     ] {
@@ -547,17 +551,25 @@ mod tests {
     fn an_agents_tokens_are_what_its_model_route_counted_since_the_last_look() {
         let link = link_test_kit::TempDir::new("measure-agent-tokens");
         let me = std::process::id();
+        // `input` prompt tokens, past the first's 100 read from the cache
+        // and 7, 3 and 2 written to it, uncached.
+        let firsts = std::cell::Cell::new(true);
         let counted = |requests: u64, input: u64| {
+            let first = firsts.replace(false);
+            let cache = |n: u64| if first { n } else { 0 };
             measure::tokens::add(
                 &link,
                 "a1",
                 &Tokens {
                     requests,
                     unmetered: 1,
-                    input,
+                    uncached: input - cache(112),
                     output: 40,
-                    cached: 100,
-                    written: 7,
+                    thinking: 9,
+                    cache_read: cache(100),
+                    cache_write_unsaid: cache(7),
+                    cache_write_5m: cache(3),
+                    cache_write_1h: cache(2),
                 },
             )
             .unwrap();
@@ -592,9 +604,13 @@ mod tests {
         assert!(first.metered);
         for (name, value) in [
             ("link.tokens.input.sum", 300.0),
+            ("link.tokens.uncached.sum", 188.0),
             ("link.tokens.output.sum", 40.0),
+            ("link.tokens.thinking.sum", 9.0),
             ("link.tokens.cached.sum", 100.0),
             ("link.tokens.cache_written.sum", 7.0),
+            ("link.tokens.cache_written_5m.sum", 3.0),
+            ("link.tokens.cache_written_1h.sum", 2.0),
             ("link.requests.model.sum", 2.0),
             ("link.requests.unmetered.sum", 1.0),
         ] {

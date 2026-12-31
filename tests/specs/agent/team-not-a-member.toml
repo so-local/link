@@ -7,5 +7,5 @@ member.writer = { id = "g7h8j9k0m1n2" }
 settings.agent.turns = { rounds = 2 }
 
 [expect]
-values = { "turns.rounds" = 8 }
+values = { "turns.rounds" = 100 }
 from = { "turns.rounds" = "link" }

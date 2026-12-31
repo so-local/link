@@ -7,6 +7,9 @@ parse_mode = "HTML"
 # message is sent again once, as plain text.
 unparsed = "can't parse entities"
 
+# What Telegram's refusal of an edit says when the message reads so already.
+unmodified = "message is not modified"
+
 # Telegram's longest message: 4096 characters, which it counts in UTF-16
 # code units. The HTML's tags are counted too, so a message is never
 # longer than Telegram takes.

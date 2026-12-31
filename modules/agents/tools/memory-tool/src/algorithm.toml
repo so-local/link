@@ -1,0 +1,16 @@
+# Measured selection: keep document ranking and include bounded source context.
+rank_offset = 60.0
+words_weight = 1.0
+meaning_weight = 1.0
+evidence = "words-first"
+
+# Among documents that match about as well, the newer first: within a
+# tenth of the better word score, or within this cosine of the better
+# meaning score. Cosine similarity crowds, so its band is narrow.
+[recency]
+words = 0.1
+meaning = 0.0
+
+[context]
+passages = 1
+bytes = 4096

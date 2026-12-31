@@ -65,7 +65,7 @@ fn at_in(boxes: Vec<crate::state::Machine>, ip: &str) -> Option<crate::state::Ma
     let (gone, live): (Vec<_>, Vec<_>) = boxes
         .into_iter()
         .filter(|m| m.ip.as_deref() == Some(ip))
-        .partition(|m| m.state == link_cloud_contract::GONE);
+        .partition(|m| m.state == link_cloud_contract::MachineState::Gone.as_str());
     live.into_iter().chain(gone).next()
 }
 
@@ -110,6 +110,20 @@ fn first_file(file: &std::path::Path, host: &str) -> PathBuf {
     file.with_file_name(format!("known_hosts.first-{host}"))
 }
 
+/// Whether a key is known for box `machine` at `ip`: pinned under its name
+/// or, before it had one, its address, or trusted at a first contact.
+pub fn pinned(machine: &crate::state::Machine, ip: &str) -> anyhow::Result<bool> {
+    let file = known_hosts()?;
+    Ok(alias(machine)
+        .as_deref()
+        .into_iter()
+        .chain([ip])
+        .any(|host| {
+            !keys_for(&file, host).is_empty()
+                || !keys_for(&first_file(&file, host), host).is_empty()
+        }))
+}
+
 /// How ssh checks `host`'s key, and the file it reads it from: Link's
 /// known hosts and `StrictHostKeyChecking=yes` once they hold its keys;
 /// otherwise a first contact, trusted on first use (`accept-new`) into a
@@ -138,7 +152,7 @@ fn checking_in(file: &std::path::Path, host: &str) -> anyhow::Result<(PathBuf, &
         link_files::write_private(file, text.as_bytes())
             .within(format!("writing {}", file.display()))?;
     }
-    let _ = std::fs::remove_file(&first);
+    link_format::aside_unless_missing(&first, std::fs::remove_file(&first));
     Ok((file.to_path_buf(), "yes"))
 }
 
@@ -219,18 +233,32 @@ fn forget_in(file: &std::path::Path, ip: &str) {
     }
     let alias = at(ip).as_ref().and_then(alias);
     for host in std::iter::once(ip).chain(alias.as_deref()) {
-        let _ = std::fs::remove_file(first_file(file, host));
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(&first_file(file, host)),
+            std::fs::remove_file(first_file(file, host)),
+        );
     }
     if let Some(keygen) = find("ssh-keygen") {
         for host in std::iter::once(ip).chain(alias.as_deref()) {
-            let _ = link_secretive::process::command(&keygen)
+            // Nothing to remove is an exit with nothing said.
+            match link_secretive::process::command(&keygen)
                 .args(["-q", "-R", host, "-f"])
                 .arg(file)
                 .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status();
+                .output()
+            {
+                Ok(output) if output.status.success() || output.stderr.is_empty() => {}
+                Ok(output) => link_format::aside_failed(
+                    "forget the box's old host key",
+                    &String::from_utf8_lossy(&output.stderr).trim().to_string(),
+                ),
+                Err(err) => link_format::aside_failed("forget the box's old host key", &err),
+            }
         }
-        let _ = std::fs::remove_file(file.with_extension("old"));
+        link_format::aside_unless_missing(
+            AsRef::<std::path::Path>::as_ref(&file.with_extension("old")),
+            std::fs::remove_file(file.with_extension("old")),
+        );
     }
 }
 
@@ -255,7 +283,12 @@ mod tests {
     fn the_box_at_a_reused_address_is_the_live_one_not_the_gone_one() {
         let ip = "192.0.2.9";
         let boxes = vec![
-            machine("gcp-1", "lnk-old", ip, link_cloud_contract::GONE),
+            machine(
+                "gcp-1",
+                "lnk-old",
+                ip,
+                link_cloud_contract::MachineState::Gone.as_str(),
+            ),
             machine("img-b", "lnk-new", ip, "starting"),
         ];
         let found = at_in(boxes.clone(), ip).unwrap();

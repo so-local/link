@@ -30,14 +30,19 @@ pub(super) async fn apply(
         .exit(Exit::Usage));
     }
     let current = link_agent_spec::team_document(&read.text)?;
-    let current = match cloud {
-        Some(cloud) => remote::apply(cloud, &current)?.file,
-        None => {
-            let applied = defining::apply(out, &read)?;
-            restart(out, &applied.affected).await?;
-            applied.text
+    if let Some(cloud) = cloud {
+        return remote::apply(out, cloud, &current);
+    }
+    defining::yours_to_share(out, &read)?;
+    let applied = defining::apply(out, &read)?;
+    let restarted = restart(out, applied.lost, &applied.affected).await;
+    if let Some(failed) = applied.failed {
+        if let Err(err) = restarted {
+            out.block(crate::restarting::warned(err));
         }
-    };
-    out.data(current.as_bytes());
+        return Err(failed.into());
+    }
+    restarted?;
+    out.data(applied.text.as_bytes());
     Ok(Done::shown())
 }

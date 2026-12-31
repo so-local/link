@@ -1,0 +1,29 @@
+# Where it keeps instructions and skills of its own.
+instructions = [
+    "~/.dsh/AGENTS.md",
+    "~/.dsh/skills",
+]
+
+# What stays in DeepSeek Harness's home as its agent leaves Link's sandbox;
+# all else there goes aside, its settings too, which Link writes again. It
+# goes on with a conversation from its `sessions` alone, as run in its
+# pinned release (dsh 0.2.2-rc.5).
+data = [
+    "~/.dsh/threads.json",
+    "~/.dsh/sessions",
+    "~/.dsh/AGENTS.md",
+    "~/.dsh/skills",
+    # The checkouts it made for the agent's work.
+    "~/.dsh/worktrees",
+]
+# What it reads as it starts in a checkout there.
+apart = [
+    "~/.dsh/worktrees/**/.env",
+    "~/.dsh/worktrees/**/.dsh",
+]
+
+# It starts in the agent's files folder, and puts what this names in its own
+# environment: a program it starts, Git say, may read there what to run.
+[[files]]
+what = "Variables dsh reads as it starts"
+paths = ["./.env"]

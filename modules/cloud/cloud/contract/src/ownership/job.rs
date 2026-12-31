@@ -1,4 +1,4 @@
-//! A disposable VM's credential-free identity intent and observed IAM state.
+//! A disposable VM's credential-free identity intent and observed provider grants.
 //! The shared project role is a prerequisite, never owned by the launch.
 
 use std::io::Write;
@@ -273,7 +273,7 @@ mod tests {
         let email = format!("{identity}@{project}.iam.gserviceaccount.com");
         JobIdentity {
             version: 1,
-            account: "qa-account".into(),
+            account: "test-account".into(),
             project: project.into(),
             project_number: "100200300400".into(),
             place: place.into(),

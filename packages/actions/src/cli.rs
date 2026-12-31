@@ -95,6 +95,42 @@ fn as_id(kind: &str, text: &str) -> Result<String, String> {
     }
 }
 
+/// The arguments a command was given, `typed` as its arguments struct
+/// reads them, by their declared names, for a typed call
+/// (`crate::Call`): each its table `args` declares, and none it wasn't
+/// given, an absent value (none, a switch off, an empty list) or one its
+/// declared default already means. Refused when `typed` can't be read
+/// as a table of names, which no call could carry.
+pub fn given(typed: &impl serde::Serialize, args: &[Arg]) -> Result<Value, serde_json::Error> {
+    let all = match serde_json::to_value(typed)? {
+        Value::Object(all) => all,
+        other => {
+            return Err(serde::ser::Error::custom(format!(
+                "a command's arguments read as no table: {other}"
+            )));
+        }
+    };
+    let given = all
+        .into_iter()
+        .filter(|(name, value)| {
+            let Some(arg) = args.iter().find(|arg| arg.name == name) else {
+                return false;
+            };
+            let absent = match value {
+                Value::Null | Value::Bool(false) => true,
+                Value::Array(items) => items.is_empty(),
+                _ => false,
+            };
+            let default = arg.default.is_some_and(|default| match value {
+                Value::String(text) => text == default,
+                other => serde_json::from_str::<Value>(default).is_ok_and(|d| d == *other),
+            });
+            !absent && !default
+        })
+        .collect();
+    Ok(Value::Object(given))
+}
+
 /// One action's command, as its declaration says.
 #[derive(Clone, Copy, Debug)]
 pub struct Action {
@@ -534,6 +570,51 @@ mod tests {
             global: false,
             id_kind: None,
         }
+    }
+
+    /// A call carries what was given, by its declared names: no switch
+    /// left off, no empty list, no value its default already means, and
+    /// no field its table doesn't declare.
+    #[test]
+    fn a_call_carries_only_what_was_given() {
+        const ARGS: &[Arg] = &[
+            arg("agent", Kind::Text, None),
+            arg("chat", Kind::Text, None),
+            Arg {
+                default: Some("5"),
+                ..arg("count", Kind::Integer, None)
+            },
+            arg("tags", Kind::Texts, None),
+            arg("yes", Kind::Switch, None),
+            arg("json", Kind::Switch, None),
+        ];
+        let typed = serde_json::json!({
+            "agent": "agent:k3m4n5p6q7r8", "chat": null, "count": 5, "tags": [],
+            "yes": true, "json": false, "other": "x",
+        });
+        assert_eq!(
+            given(&typed, ARGS).unwrap(),
+            serde_json::json!({"agent": "agent:k3m4n5p6q7r8", "yes": true})
+        );
+        let typed = serde_json::json!({"count": 7, "tags": ["a"]});
+        assert_eq!(
+            given(&typed, ARGS).unwrap(),
+            serde_json::json!({"count": 7, "tags": ["a"]})
+        );
+    }
+
+    /// Arguments that can't be read as a table of names are refused,
+    /// never sent as a call given nothing.
+    #[test]
+    fn arguments_that_are_no_table_are_refused() {
+        let keyed = std::collections::BTreeMap::from([((1, 2), "x")]);
+        let unread = given(&keyed, &[]).unwrap_err();
+        assert!(
+            format!("{unread:#}").contains("key must be a string"),
+            "{unread:#}"
+        );
+        let listed = given(&["agent"], &[]).unwrap_err();
+        assert!(format!("{listed:#}").contains("no table"), "{listed:#}");
     }
 
     /// A positional list, then a rest only after `--`, declared rest

@@ -224,6 +224,12 @@ impl Book {
         })
     }
 
+    /// Whether `id` names something here, or did: one here now, held in
+    /// the ledger, or retired.
+    pub fn knows(&self, id: &str) -> anyhow::Result<bool> {
+        self.with(|here| Ok(here.is_live(id) || here.is_retired(id)))
+    }
+
     /// Whether `id` was retired here.
     pub fn is_retired(&self, id: &str) -> anyhow::Result<bool> {
         self.with(|here| Ok(here.is_retired(id)))
@@ -292,11 +298,6 @@ pub fn admit(id: &str) -> anyhow::Result<()> {
 /// Takes `id` for agent `name` arriving by a move ([`Book::arrive`]).
 pub fn arrive(name: &str, id: &str) -> anyhow::Result<()> {
     AGENTS.arrive(name, id)
-}
-
-/// Takes a restored agent's ID back ([`Book::restore`]).
-pub fn restore(id: &str) -> anyhow::Result<()> {
-    AGENTS.restore(id)
 }
 
 /// Retires a deleted agent's ID.

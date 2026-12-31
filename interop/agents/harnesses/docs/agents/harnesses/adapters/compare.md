@@ -1,10 +1,42 @@
 # Compare Harnesses
 
-Compare the harnesses Link can create and control, the existing installations it can adopt, and the state each adapter can transfer. Starting fresh and bringing an agent you already use are separate choices.
+**Start with Link Harness unless you already like another.** Your agent's files,
+tools, and connections stay the same on every harness, and
+[switching](../../../../../../../modules/agents/agent/docs/agents/harnesses/use/README.md)
+takes one command. This page shows where they differ.
 
-## Start Fresh
+## Choose for Your Work
 
-All seven selections below can run a new agent through Link, with its model configuration, files, tools, and messaging connections. [Harness Adapters](README.md) introduces the five third-party adapters. [Link Harness](../../../../../../../modules/agents/harnesses/link/docs/agents/harnesses/link/README.md) and [Mini](../../../../../../../modules/agents/harnesses/mini/docs/agents/harnesses/more/mini/README.md) are Link's own implementations.
+Find what you're doing in this table, and start with the harness beside it.
+
+| Your Situation | Harness |
+|---|---|
+| Your first agent, or a personal one | [Link Harness](../../../../../../../modules/agents/harnesses/link/docs/agents/harnesses/link/README.md) |
+| Coding, with an Anthropic model | [Claude Code](../../../../claude/docs/agents/harnesses/claude/README.md) |
+| Coding, with an OpenAI model | [Codex](../../../../codex/docs/agents/harnesses/codex/README.md) |
+| Coding, with a model from any provider | [DeepSeek Harness](../../../../deepseek/docs/agents/harnesses/deepseek/README.md) |
+| You already use Hermes, or want its skills | [Hermes Agent](../../../../hermes/docs/agents/harnesses/hermes/README.md) |
+| You already use OpenClaw | [OpenClaw](../../../../openclaw/docs/agents/harnesses/openclaw/README.md) |
+| Learning how a harness works | [Mini Harness](../../../../../../../modules/agents/harnesses/mini/docs/agents/harnesses/more/mini/README.md) |
+
+### Try One Without Switching
+
+Create a second agent on the harness you're curious about, and leave your
+first one as it is.
+
+```sh
+lnk agent create work --harness hermes
+```
+
+### Compare Speed and Memory
+
+[Harness Benchmarks](../../../../../../../modules/agents/harnesses/link/docs/agents/harnesses/link/benchmarks.md)
+measures how fast each one starts and how much memory it uses. Nothing there
+or here measures which gives better answers.
+
+## Models Each Harness Can Use
+
+A hosted model needs a key from the provider named here.
 
 | Harness | Hosted model routes | Local model interface |
 |---|---|---|
@@ -16,17 +48,24 @@ All seven selections below can run a new agent through Link, with its model conf
 | Claude Code | Anthropic | A runtime that answers Anthropic's API, such as Ollama |
 | Codex | OpenAI, OpenRouter | A runtime that answers the Responses API |
 
-### Create an Agent
+## Send Pictures and Files
 
-Create a separate agent when you want to try a harness without switching an existing one. [Create and Delete Agents](../../../../../../../modules/agents/agent/docs/agents/start/create.md) explains agent selection and isolation. Provider credentials and native model requirements remain those of the chosen integration.
+What an agent can read of a message depends on its harness. The chat says what was left out before the answer. A text file reaches the five adapters' models as its text, up to 200 KB.
 
-```sh
-lnk agent create work --harness hermes
-```
+| Harness | Pictures | Text files | PDFs | Voice notes |
+|---|---|---|---|---|
+| Link Harness | With a hosted model | Yes | With a hosted model | Yes |
+| Mini | No | No | No | No |
+| Hermes | Yes | Yes | No | No |
+| OpenClaw | Up to 2 MB, with Anthropic, OpenAI, or Google | Yes | No | No |
+| DeepSeek | With Anthropic, OpenAI, or Google | Yes | No | No |
+| Claude Code | Yes | Yes | No | No |
+| Codex | Yes | Yes | No | No |
 
-## Bring an Existing Installation
+## Bring an Agent You Already Have
 
-[Migrate Your Agent](../../../../../../../modules/agents/agent/docs/agents/migrate/README.md) copies a supported installation into an agent-owned home and runs the same harness under Link. A move out writes the agent back as the harness's own installation. Migration is separate from selecting a harness for a fresh agent, and it does not convert every native resource into another harness's format.
+[Migrate Your Agent](../../../../../../../modules/agents/agent/docs/agents/migrate/README.md) copies an existing
+install and runs it under Local Link, on the same harness.
 
 | Harness | Into Local Link | Out of Local Link |
 |---|---|---|
@@ -34,13 +73,14 @@ lnk agent create work --harness hermes
 | Mini | Not a migration source | Not a migration destination |
 | Hermes | Supported, including profiles | Supported, as a new profile beside existing ones |
 | OpenClaw | Supported, including agents | Supported where OpenClaw isn't installed |
-| DeepSeek | Supported | Supported with `dsh` installed and no `~/.deepseek` |
+| DeepSeek | Supported | Supported with `dsh` installed and no `~/.dsh` |
 | Claude Code | Not a migration source | Not a migration destination |
 | Codex | Not a migration source | Not a migration destination |
 
-## Switch Conversations
+## Conversations When You Switch
 
-[Switch Harnesses](../../../../../../../modules/agents/agent/docs/agents/harnesses/use/README.md) retains the agent's shared configuration and files while selecting another harness. The [Agent Protocol](../../../../../../../modules/agents/harnesses/portability/contract/docs/agents/harnesses/more/agent-protocol.md) explains how portable export and import differ from native restoration. The source must export what the destination can use, and each switch names unsupported state.
+Conversations come along between four harnesses and Mini. Claude Code and
+Codex keep theirs, and have them again when you switch back.
 
 | Destination | How imported conversations continue |
 |---|---|
@@ -58,11 +98,12 @@ Link Harness and Hermes retain exact imported updates separately from the native
 
 ### Bounded Continuation
 
-OpenClaw and DeepSeek retain complete portable history beside their native sessions and supply selected historical context with the next prompt. They preserve native bindings for a return rather than reconstructing foreign native sessions. Required intent, corrections, and memory must fit the context budget or continuation is refused with the archive intact. Historical tool calls never execute during import.
+OpenClaw and DeepSeek retain complete portable history beside their native sessions and supply selected historical context with the next prompt. They preserve native bindings for a return rather than reconstructing foreign native sessions. A conversation too long for the context budget goes on without the user's oldest messages, which the chat says and the archive keeps. Historical tool calls never execute during import.
 
-## Carry Other State
+## Instructions, Skills, and Memory
 
-Portable state support is declared kind by kind. The [state protocol](../../../../../../../modules/agents/harnesses/portability/agent-state-protocol/docs/agents/harnesses/more/agent-state-protocol.md) defines instructions, skills, memory, tool descriptors, session settings, and schedules, but each integration chooses the native resources it can expose or restore.
+Your agent's own instructions and skills go to every harness. This is about
+what a harness made for itself.
 
 | Harness | Instructions, skills, and native memory |
 |---|---|
@@ -78,46 +119,10 @@ Portable state support is declared kind by kind. The [state protocol](../../../.
 
 Link supplies the tools declared in the agent's specification, including memory, through the adapter. Hermes can export and import its own MCP server definitions. OpenClaw exports its own definitions but does not import them. The switch names harness-local servers that stay behind. Defining a server in one harness's settings does not add it to the agent's shared specification, and session settings support does not imply copying all native configuration.
 
-### Schedules
+### Tools That Need the Conversation
 
-Link Scheduler can deliver scheduled messages through the common agent interface. Hermes and OpenClaw additionally export native jobs for adoption into Link's schedule definitions. That conversion is one way, preserving timing and identity while giving the managed job one firing owner. The other adapters do not supply this native-job conversion.
-
-## Move Between Machines
-
-[Move Your Agent](../../../../../../../modules/agents/agent/docs/agents/move/README.md) transfers workspace files, shared collections, and each adapter's declared native state, then installs and configures the harness on the destination. All seven have this native-data transfer path on supported machines. It is independent of whether the destination can import another harness's conversations.
-
-## Choose for Your Work
-
-Start with the native behavior you want and the state you need to bring. The individual guides give runtime requirements, model configuration, sandbox exceptions, and recovery behavior. These choices concern Link's current adapters, rather than every capability the upstream products offer.
-
-### Link Harness
-
-Choose [Link Harness](../../../../../../../modules/agents/harnesses/link/docs/agents/harnesses/link/README.md) for Link's default personal agent, with its shared configuration, skills, memory, and conversation management. Its agent runtime and protocol implementation are Link's own, and it installs no third-party harness runtime.
-
-### Mini
-
-Choose [Mini](../../../../../../../modules/agents/harnesses/mini/docs/agents/harnesses/more/mini/README.md) to inspect or embed a small text-and-tools loop. It saves complete native messages, but has no skill loader, media input, automatic compaction, or model fallback. A growing conversation can exceed its model's context window.
-
-### Hermes
-
-Choose [Hermes](../../../../hermes/docs/agents/harnesses/hermes/guide.md) for Nous Research's agent, its native skills and memory, and imported conversations written into its session database. It supports the local runtimes Link discovers, with its documented context requirement. Link also manages its private gateway and protocol frontend.
-
-### OpenClaw
-
-Choose [OpenClaw](../../../../openclaw/docs/agents/harnesses/openclaw/guide.md) for its personal-assistant behavior and personality files, including an installation you already use. Foreign conversations continue through bounded context. Local models use Ollama, and OpenAI on macOS requires the sandbox exception described in its guide.
-
-### DeepSeek Harness
-
-Choose [DeepSeek](../../../../deepseek/docs/agents/harnesses/deepseek/guide.md) for its native coding tools and persistent sessions under Link's management. Its portable mapping centers on conversation history and bounded continuation. Link disables DeepSeek-specific telemetry and hosted features its own provider route does not need.
-
-### Claude Code
-
-Choose [Claude Code](../../../../claude/docs/agents/harnesses/claude/guide.md) for Anthropic's coding agent and its native coding tools. A Link Harness agent on the same team can hand it work and bring the answer back. Its conversations stay in its own folder when you switch away.
-
-### Codex
-
-Choose [Codex](../../../../codex/docs/agents/harnesses/codex/guide.md) for OpenAI's coding agent and its native coding tools. A Link Harness agent on the same team can hand it work and bring the answer back. Its conversations stay in its own folder when you switch away.
-
-## Extend the Choice
-
-The [adapter overview](README.md) explains contributor and harness-creator routes. Shared work focuses first on personal agents, with Hermes followed by OpenClaw as the main third-party targets. [Integration Decisions](decisions.md) explains that focus and why native formats and compatibility work stay in adapters.
+Browser, Scheduler, Notepad, and background commands belong to the chat that
+called them. They work in every chat on every harness. Once other people talk
+to your agent, the subagents of Hermes and OpenClaw can't use them, so ask for
+that work in the chat itself. [Decisions](decisions.md#which-chat-does-a-tool-call-belong-to)
+explains why.

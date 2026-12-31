@@ -17,8 +17,8 @@ fn the_first_boot_holds_nothing_secret_and_retries_apt() {
         principal: "lnk-box-k3v9q2x7m1ab".into(),
     };
     for init in [
-        cloud_init(kind, None).unwrap(),
-        cloud_init(kind, Some(&trust)).unwrap(),
+        cloud_init(kind, None, Some(4096)).unwrap(),
+        cloud_init(kind, Some(&trust), Some(4096)).unwrap(),
     ] {
         let lower = init.to_lowercase();
         for word in [

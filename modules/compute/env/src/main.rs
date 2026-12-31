@@ -17,6 +17,7 @@ fn main() -> std::process::ExitCode {
         link_env_contract::approvals::saved,
         link_env_contract::remote::saved_made,
         link_env_contract::workloads::saved,
+        link_spec::saved_seen,
     ]);
     link_core::describe_component!(link_env_contract::file::Env);
     link_settings::output::run(try_main)
@@ -35,13 +36,23 @@ fn stop_services() -> anyhow::Result<()> {
     let Some(folder) = file.parent() else {
         return Ok(());
     };
-    let names: Vec<String> = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .filter(|name| name.starts_with(prefix) && name.ends_with(suffix))
-        .collect();
+    let entries = match std::fs::read_dir(folder) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        entries => entries.within(format!("reading {}", folder.display()))?,
+    };
+    let mut names = Vec::new();
+    for entry in entries {
+        let name = entry
+            .within(format!("reading {}", folder.display()))?
+            .file_name();
+        // One that isn't text is none of these, whose names are.
+        if let Some(name) = name.to_str()
+            && name.starts_with(prefix)
+            && name.ends_with(suffix)
+        {
+            names.push(name.to_string());
+        }
+    }
     for name in names {
         // One name serves: a label is a plist's stem, a unit its file.
         let label = name.trim_end_matches(".plist");
@@ -55,18 +66,19 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
     if let Command::Uninstall(given) = &parsed.command.command {
         let args = given;
         use link_core::uninstall as u;
+        let settings = u::settings(link_files::layout::Hidden::Envs)?;
         let kept = u::Kept {
             parts: vec![u::Part {
                 name: "environments".into(),
-                about: "saved environment settings".into(),
-                paths: vec![u::settings(link_files::layout::Hidden::Envs)?.join("secrets.toml")],
-                secrets: Some(vec![
-                    u::settings(link_files::layout::Hidden::Envs)?.join("secrets.toml"),
-                ]),
+                about: "your yes to each environment's secrets, and which box each made".into(),
+                paths: ["approvals.toml", "ids.toml", "boxes"]
+                    .map(|kept| settings.join(kept))
+                    .to_vec(),
+                secrets: Some(Vec::new()),
                 ..u::Part::default()
             }],
-            stays: "Your boxes and the images of your environments stay in your cloud \
-                    accounts, and your jobs' output in your buckets."
+            stays: "Your environments' images stay in your cloud accounts, and your jobs' \
+                    output in your buckets."
                 .into(),
             ..u::Kept::default()
         };
@@ -82,7 +94,7 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
         Command::EnvCheck(args) => check(out, &args.spec, &fields),
         Command::SpecShow(show) => {
             let shown = link_spec::show::<link_env_contract::file::Env>(&show, &fields, None)?;
-            out.data(shown.as_bytes());
+            out.document(&shown)?;
             Ok(Done::shown())
         }
         Command::ImageCreate(args) => {
@@ -135,9 +147,11 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
                 At::Cloud { .. } => unreachable!("placed refuses a cloud"),
             };
             remote::setup(
+                out,
                 &given(&args.spec)?,
                 on.as_deref(),
                 args.timeout.map(|t| t.get()),
+                args.yes,
             )
         }
         Command::EnvCreate(args) => remote::start(
@@ -163,11 +177,14 @@ fn try_main(out: &mut Out) -> Result<Done, Report> {
             Ok(Done::shown())
         }
         Command::EnvPrepare(args) => {
-            out.data(&line(&link_env::carried::prepare(&given(&args.spec)?)?)?);
+            let read = given(&args.spec)?;
+            let prepared = link_env::carried::prepare(out, &read, args.yes)?;
+            out.data(&line(&prepared)?);
             Ok(Done::shown())
         }
         Command::EnvImport(_) => {
-            out.data(&line(&link_env::carried::import(std::io::stdin().lock())?)?);
+            let prepared = link_env::carried::import(out, std::io::stdin().lock())?;
+            out.data(&line(&prepared)?);
             Ok(Done::shown())
         }
         Command::EnvHere(_) => Ok(Done::passed(here::main(out)?)),
@@ -272,10 +289,7 @@ fn check(
         about = about.row("Sealed", f.sealed_names().join(", "));
         about = about.row(
             "A build is given",
-            match remote::root_stage(f) {
-                Some(stage) => format!("no sealed secret, since stage {stage} runs as root"),
-                None => "the sealed secrets, for git and the proxy".to_string(),
-            },
+            "no secret, since an image keeps what its stages write",
         );
     }
     if let Some(service) = f.root_service() {

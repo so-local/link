@@ -286,6 +286,15 @@ impl Report {
         self
     }
 
+    /// Drops each next step that types `typed` again, with more after it:
+    /// for a command that did enough that it's refused a second time.
+    pub fn never_again(mut self, typed: &Command) -> Self {
+        self.next
+            .0
+            .retain(|step| !step.command.words().starts_with(typed.words()));
+        self
+    }
+
     pub fn exit(mut self, exit: Exit) -> Self {
         self.exit = exit;
         self
@@ -396,6 +405,9 @@ impl From<anyhow::Error> for Report {
         if err.chain().any(|c| c.is::<Refused>()) {
             report.exit = Exit::Usage;
         }
+        if err.is::<Stopped>() {
+            report.exit = Exit::Interrupted;
+        }
         // A full disk is the machine's to free, not Link's fault: said
         // first, with what to do, and what couldn't be written after.
         if disk_full(&err) {
@@ -413,7 +425,7 @@ impl From<anyhow::Error> for Report {
 /// Whether a cause of `err` is a write a full disk refused: the system's
 /// error, or its words where another process said it (a daemon's reply
 /// carries only text).
-fn disk_full(err: &anyhow::Error) -> bool {
+pub fn disk_full(err: &anyhow::Error) -> bool {
     let full = std::io::Error::from_raw_os_error(libc::ENOSPC);
     err.chain()
         .any(|c| match c.downcast_ref::<std::io::Error>() {
@@ -451,6 +463,20 @@ impl std::fmt::Display for NotInstalled {
 }
 
 impl std::error::Error for NotInstalled {}
+
+/// Work that a Ctrl-C stopped, once it undid itself
+/// ([`crate::on_stop`]). Its text says what stopped; a report made from
+/// it exits 130.
+#[derive(Debug)]
+pub struct Stopped(pub String);
+
+impl std::fmt::Display for Stopped {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Stopped {}
 
 /// What a person gave, refused, and the mark that says so: in
 /// `link-files`, so a package below this one marks its own refusals too.
@@ -638,7 +664,7 @@ mod tests {
     #[test]
     fn question_mark_adopts_an_error() {
         fn fails() -> anyhow::Result<()> {
-            anyhow::bail!("no box named \"qa\"")
+            anyhow::bail!("no box named \"test\"")
         }
         fn command() -> Result<(), Report> {
             fails()?;
@@ -655,7 +681,7 @@ mod tests {
         );
         assert!(parsed.why.is_none());
         assert!(report.adopted);
-        assert_eq!(report.headline.to_string(), "no box named \"qa\".");
+        assert_eq!(report.headline.to_string(), "no box named \"test\".");
         assert_eq!(report.exit, Exit::Failure);
         assert!(
             report.trace.steps[0]

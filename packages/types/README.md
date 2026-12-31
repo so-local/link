@@ -17,4 +17,5 @@
 - [`arch.rs`](src/arch.rs): a processor's word and default
 - [`lib.rs`](src/lib.rs): the generated shapes, and a duration's length
 - [`os.rs`](src/os.rs): an OS's word and default
+- [`reserved.rs`](src/reserved.rs): the addresses no call from here has business reaching, by their range
 - [`user.rs`](src/user.rs): root or a user of the box by name

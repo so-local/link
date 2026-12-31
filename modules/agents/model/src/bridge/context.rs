@@ -22,6 +22,10 @@ use serde_json::Value;
 /// The most a chat's file holds before its oldest half is dropped.
 pub const CHAT_BYTES: u64 = 4 << 20;
 
+/// The most chats kept of an agent: past it, a new one drops the one
+/// least recently used.
+const CHATS_MAX: usize = 64;
+
 /// The longest a chat's name is kept: past it, or not plain, its file
 /// is named by its fingerprint.
 const NAME_MAX: usize = 64;
@@ -45,6 +49,8 @@ pub struct Asked {
     pub window: Option<u64>,
     pub price: Option<link_model_contract::Price>,
     pub above: Vec<link_model_contract::Jump>,
+    /// What its provider's cache offers, which prices its writes.
+    pub offers: Vec<link_model_contract::Offer>,
     /// The chat that asked for its chat's work, where its caller said.
     pub parent: Option<String>,
     pub parts: Vec<Part>,
@@ -67,6 +73,7 @@ impl Asked {
             window: None,
             price: facts.price,
             above: facts.above,
+            offers: facts.cache,
             parent: None,
             parts: context::census(api, body),
         })
@@ -86,6 +93,7 @@ impl Asked {
             tokens,
             price: self.price,
             above: self.above,
+            offers: self.offers,
             parent: self.parent,
             parts: self.parts,
         };
@@ -102,9 +110,17 @@ pub fn dir(settings: &Path, agent: &str) -> anyhow::Result<PathBuf> {
 /// request's opening message; none when there's neither.
 pub fn chat(given: Option<&str>, opening: Option<u64>) -> Option<String> {
     match given.filter(|g| !g.is_empty()) {
-        Some(given) => Some(given.chars().take(256).collect()),
+        Some(given) => Some(short(given)),
         None => opening.map(|o| format!("opening-{o:016x}")),
     }
+}
+
+/// A name a request gave, as long as a model's may be and no longer, so
+/// a call's line stays small whatever it was asked with.
+fn short(name: &str) -> String {
+    name.chars()
+        .take(link_model_contract::show::NAME_MAX)
+        .collect()
 }
 
 /// The file `chat`'s calls are in, under `dir`.
@@ -128,7 +144,10 @@ pub fn add(settings: &Path, agent: &str, chat: &str, mut call: Call) -> anyhow::
     let dir = dir(settings, agent)?;
     let _locked = link_files::lock_file(&dir.join(".lock"))?;
     let path = file(&dir, chat);
-    call.seq = last(&path).map_or(1, |l| l.call.seq + 1);
+    let before = last(&path);
+    call.seq = before.as_ref().map_or(1, |l| l.call.seq + 1);
+    call.model = call.model.as_deref().map(short);
+    call.parent = call.parent.as_deref().map(short);
     let line = link_files::saved::line(&Line {
         chat: chat.to_owned(),
         call,
@@ -144,6 +163,28 @@ pub fn add(settings: &Path, agent: &str, chat: &str, mut call: Call) -> anyhow::
     out.write_all(&line)?;
     if out.metadata()?.len() > CHAT_BYTES {
         halve(&path)?;
+    }
+    match before {
+        Some(_) => Ok(()),
+        None => drop_oldest(&dir, &path),
+    }
+}
+
+/// Drops the chats least recently used past [`CHATS_MAX`], never `kept`,
+/// the one just written.
+fn drop_oldest(dir: &Path, kept: &Path) -> anyhow::Result<()> {
+    let mut chats = Vec::new();
+    for entry in std::fs::read_dir(dir).with_context(|| format!("reading {}", dir.display()))? {
+        let entry = entry?;
+        let path = entry.path();
+        if path != kept && path.extension().is_some_and(|x| x == "jsonl") {
+            chats.push((entry.metadata()?.modified()?, path));
+        }
+    }
+    chats.sort();
+    let over = (chats.len() + 1).saturating_sub(CHATS_MAX);
+    for (_, path) in chats.into_iter().take(over) {
+        std::fs::remove_file(&path).with_context(|| format!("removing {}", path.display()))?;
     }
     Ok(())
 }

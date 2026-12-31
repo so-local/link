@@ -15,8 +15,9 @@
 - [Interface](docs/agents/connections/more/protocol/README.md): Every connection module answers a fixed set of commands for `lnk agent`
   - [Pushed Messages](docs/agents/connections/more/protocol/pushed.md): A machine that packs agents has a connection's messages pushed to it over HTTPS, or held for it, instead of a bridge polling them
   - [Agent Way In](docs/agents/connections/more/protocol/way-in.md): For a harness whose contract says `from`, `lnk agent bridge` listens at `<runtime>/lnk/agent/running/<agent>/way-in.sock` (600, `link_connection_contract::way_in`) for messages from others
-  - [Owner Questions on a Connection](docs/agents/connections/more/protocol/owner-questions.md): A connection tells Link which of its chats are the owner's own, so the agent's bridge can ask the owner there what only they can answer
+  - [Owner Questions](docs/agents/connections/more/protocol/owner-questions.md): A connection tells Link which of its chats are the owner's own, so the agent's bridge can ask the owner there what only they can answer
   - [Formatted Answers](docs/agents/connections/more/protocol/formatting.md): An agent writes its answers in Markdown, and each connection shows them in its chat's own formatting: bold, code, links, lists, and tables as the chat draws them
+  - [Waiting Messages](docs/agents/connections/more/protocol/waiting.md): A bridge answers messages in turn, and one that waits outlasts the bridge
 
 <!-- docs-tree:end -->
 

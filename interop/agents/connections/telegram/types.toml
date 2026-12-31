@@ -1,0 +1,94 @@
+schema = 1
+
+# What Telegram's connection owns where a cloud hosts the agent: the bot it
+# talks through and the chats it talks in, each with a minted ID beside
+# Telegram's own, and what its connect, disconnect and list answer.
+
+[bot]
+type = "object"
+description = "A bot an agent talks through: the agent's own, made with BotFather and connected by its token, named by a minted ID beside Telegram's own"
+x-link-resource = { id = "resource" }
+required = ["resource", "bot", "name"]
+additionalProperties = false
+properties.resource = { type = "string", format = "link-id", x-link-kind = "telegram-bot", description = "Its ID, telegram-bot:<id>" }
+properties.bot = { type = "string", description = "Its ID on Telegram, the part of its token before the colon" }
+properties.name = { type = "string", description = "Its username, without the @" }
+
+[chat]
+type = "object"
+description = "A chat an agent talks in: a direct message, a group, or a supergroup, named by a minted ID beside Telegram's own"
+x-link-resource = { id = "resource" }
+required = ["resource"]
+additionalProperties = false
+properties.resource = { type = "string", format = "link-id", x-link-kind = "telegram-chat", description = "Its ID, telegram-chat:<id>" }
+properties.chat = { type = "string", description = "Its ID on Telegram, once its first message has come" }
+
+[connected]
+type = "object"
+description = "What connecting a bot made: the bot, the chat the agent is assigned to, and the link that pairs the owner's direct message with the bot"
+required = ["bot", "chat", "link"]
+additionalProperties = false
+properties.bot = "bot"
+properties.chat = "chat"
+properties.link = { type = "string", description = "The link that pairs the owner's direct message with the bot, https://t.me/<bot>?start=<code>, which works once, for minutes" }
+
+[paired]
+type = "object"
+description = "What pairing with a bot every owner shares made: the chat to come, and the link that pairs it, which works once and for minutes"
+required = ["chat", "link", "until"]
+additionalProperties = false
+properties.chat = "chat"
+properties.link = { type = "string", description = "The link to open on a phone, t.me/<bot>?start=<code>, which pairs the owner's direct message with the agent" }
+properties.until = { type = "string", format = "date-time", description = "When the link stops working" }
+
+[disconnected]
+type = "object"
+description = "What disconnecting ended: the bot or chat, and the agent's assignments on it"
+required = ["resource"]
+additionalProperties = false
+properties.resource = { type = "string", format = "link-id", description = "The bot or chat disconnected, telegram-bot:<id> or telegram-chat:<id>" }
+
+[placed]
+type = "object"
+description = "A bot you connected, the agent it reaches, and the chats the agent talks in there"
+required = ["bot", "agent", "chats"]
+additionalProperties = false
+properties.bot = "bot"
+properties.agent = { type = "string", format = "link-id", x-link-kind = "agent", description = "The agent it reaches, agent:<id>" }
+properties.chats = { type = "array", items = "chat", description = "Each chat the agent talks in there" }
+
+[bots]
+type = "object"
+description = "Each bot you connected on Telegram, with its agent and chats"
+required = ["bots"]
+additionalProperties = false
+properties.bots = { type = "array", items = "placed", description = "Each bot, in the order it was connected" }
+
+[pairing]
+type = "object"
+description = "Your direct message paired with a bot every owner shares, which the host holds, and the agent it reaches"
+required = ["kind", "agent", "name", "chat"]
+additionalProperties = false
+properties.kind = { type = "string", const = "paired", description = "A chat paired with a bot every owner shares, which no token of yours holds" }
+properties.agent = { type = "string", format = "link-id", x-link-kind = "agent", description = "The agent it reaches, agent:<id>" }
+properties.name = { type = "string", description = "The shared bot's username, without the @" }
+properties.chat = "chat"
+
+[pairings]
+type = "object"
+description = "The chat you paired with a bot every owner shares on Telegram, with its agent: none, or one"
+required = ["pairings"]
+additionalProperties = false
+properties.pairings = { type = "array", items = "pairing", description = "Your pairing, where you have one" }
+
+[message]
+type = "object"
+description = "A message in a chat, which an agent assigned there receives or posts: never kept"
+additionalProperties = false
+properties.text = { type = "string", description = "What it says" }
+
+[mention]
+type = "object"
+description = "A message in a chat that mentions the agent or answers it, which an agent assigned to mentions alone receives: never kept"
+additionalProperties = false
+properties.text = { type = "string", description = "What it says" }

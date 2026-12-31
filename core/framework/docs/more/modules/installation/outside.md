@@ -40,7 +40,10 @@ description.
 the module's latest release and install it only when it is newer than
 the one installed. One whose version, or the installed one's, can't be
 compared is refused. A release whose signed `VERSION` file says it is
-no newer is neither downloaded nor run.
+no newer is neither downloaded nor run. The first `add` compares
+nothing: a `lnk-<name>` already in `lnk`'s folder didn't come from a
+release `lnk` checked, so the release's program takes its place, and
+`lnk` says so before it asks whether to trust the key.
 
 ## Names a Release Lists
 

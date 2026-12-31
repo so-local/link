@@ -25,10 +25,11 @@ fn ec2() -> String {
   "ec2 describe-images --region eu-west-2 "*) echo '{IMAGE}' ;;
   "ec2 describe-images --region ap-south-1 "*) echo 'An error occurred (UnauthorizedOperation)' >&2; exit 254 ;;
   "ec2 describe-images --region "*) echo '{{"Images": []}}' ;;
+  "ec2 describe-snapshots --owner-ids self "*) echo '{{"Snapshots": []}}' ;;
   "ec2 deregister-image "*|"ec2 delete-snapshot "*) echo '{{}}' ;;
   "ec2 describe-key-pairs "*) echo '{{}}' ;;
   "ec2 describe-vpcs "*) echo '{{"Vpcs": [{{"VpcId": "vpc-1"}}]}}' ;;
-  "ec2 describe-security-groups "*) echo '{{"SecurityGroups": [{{"GroupId": "sg-1"}}]}}' ;;
+  "ec2 describe-security-groups "*) echo '{{"SecurityGroups": [{{"GroupId": "sg-1", "GroupName": "lnk-box", "IpPermissions": [{{"IpProtocol": "tcp", "FromPort": 22, "ToPort": 22}}]}}]}}' ;;
   "ec2 run-instances "*) echo '{{"Instances": [{{"InstanceId": "i-2"}}]}}' ;;
   *) echo "unexpected: $*" >&2; exit 1 ;;
 esac"#
@@ -272,4 +273,112 @@ fn an_image_goes_with_its_snapshot_and_only_if_its_links() {
         serde_json::json!({"account": account(), "image": "ami-0d0", "owner": "github-7"}),
     )
     .unwrap();
+}
+
+/// A snapshot AWS didn't delete with its image is deleted the next time
+/// the image is removed, though the image is gone by then: only the ones
+/// made with that image.
+#[test]
+fn a_snapshot_left_behind_goes_the_next_time() {
+    let dir = TempDir::new("images-left");
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let here = dir.display();
+    common::fake(
+        &dir,
+        &format!(
+            r#"case "$*" in
+  "ec2 describe-images --owners self --image-ids ami-0a1") if [ -f {here}/deregistered ]; then echo 'An error occurred (InvalidAMIID.NotFound)' >&2; exit 254; fi; echo '{IMAGE}' ;;
+  "ec2 deregister-image "*) touch {here}/deregistered; echo '{{}}' ;;
+  "ec2 describe-snapshots --owner-ids self "*) echo '{{"Snapshots": [{{"SnapshotId": "snap-0b2", "Description": "Created by CreateImage(i-1) for ami-0a1"}}, {{"SnapshotId": "snap-0c3", "Description": "Created by CreateImage(i-1) for ami-0a12"}}]}}' ;;
+  "ec2 delete-snapshot "*) if [ ! -f {here}/refused ]; then touch {here}/refused; echo 'An error occurred (RequestLimitExceeded)' >&2; exit 254; fi; echo '{{}}' ;;
+  *) echo "unexpected: $*" >&2; exit 1 ;;
+esac"#
+        ),
+    );
+    let remove = || {
+        call(
+            &dir,
+            "image-remove",
+            serde_json::json!({"account": account(), "image": "ami-0a1", "owner": "github-7"}),
+        )
+    };
+    assert!(remove().unwrap_err().contains("snap-0b2"));
+    remove().unwrap();
+    let log = log(&dir);
+    assert_eq!(
+        log.matches("ec2 delete-snapshot --snapshot-id snap-0b2")
+            .count(),
+        2,
+        "{log}"
+    );
+    assert!(!log.contains("snap-0c3"), "{log}");
+    assert!(
+        log.contains("Name=tag:lnk-owner,Values=github-7 Name=tag-key,Values=lnk-image"),
+        "{log}"
+    );
+}
+
+/// Snapshots whose image is gone can't be found by an image: asked for,
+/// they're listed by the name they were saved under, never one still in an
+/// image, and each is deleted by its own ID once it's seen to be Link's.
+#[test]
+fn snapshots_whose_image_is_gone_are_found_and_deleted() {
+    let dir = TempDir::new("images-leftover");
+    std::fs::create_dir_all(dir.join("home")).unwrap();
+    let snapshot = |id: &str, image: &str, tags: &str| {
+        format!(
+            r#"{{"SnapshotId": "{id}", "State": "completed", "VolumeSize": 30, "Description": "Created by CreateImage(i-1) for {image}", "Tags": [{tags}]}}"#
+        )
+    };
+    let tags =
+        r#"{"Key": "lnk-image", "Value": "web-ready"}, {"Key": "lnk-owner", "Value": "github-7"}"#;
+    let (left, kept, mine) = (
+        snapshot("snap-0a1", "ami-0d1", tags),
+        snapshot("snap-0b2", "ami-0a1", tags),
+        snapshot("snap-0e5", "ami-0d1", ""),
+    );
+    let ec2 = ec2().replace(
+        r#"  "ec2 describe-snapshots --owner-ids self "*)"#,
+        &format!(
+            r#"  "ec2 describe-snapshots --region eu-west-2 "*) echo '{{"Snapshots": [{left}, {kept}]}}' ;;
+  "ec2 describe-snapshots --region ap-south-1 "*) echo 'An error occurred (UnauthorizedOperation)' >&2; exit 254 ;;
+  "ec2 describe-snapshots --region "*) echo '{{"Snapshots": []}}' ;;
+  "ec2 describe-snapshots --owner-ids self --snapshot-ids snap-0a1") echo '{{"Snapshots": [{left}]}}' ;;
+  "ec2 describe-snapshots --owner-ids self --snapshot-ids snap-0b2") echo '{{"Snapshots": [{kept}]}}' ;;
+  "ec2 describe-snapshots --owner-ids self --snapshot-ids snap-0e5") echo '{{"Snapshots": [{mine}]}}' ;;
+  "ec2 describe-snapshots --owner-ids self --snapshot-ids "*) echo 'An error occurred (InvalidSnapshot.NotFound)' >&2; exit 254 ;;
+  "ec2 describe-snapshots --owner-ids self "*)"#
+        ),
+    );
+    common::fake(&dir, &ec2);
+    let listed = call(
+        &dir,
+        "image-list",
+        serde_json::json!({"account": account(), "owner": "github-7", "leftovers": true}),
+    )
+    .unwrap();
+    assert_eq!(
+        listed["images"],
+        serde_json::json!([{"id": "snap-0a1", "name": "web-ready", "place": "eu-west-2",
+            "state": "leftover", "disk_gb": 30}])
+    );
+    let remove = |id: &str| {
+        call(
+            &dir,
+            "image-remove",
+            serde_json::json!({"account": account(), "place": "eu-west-2", "image": id,
+                "owner": "github-7"}),
+        )
+    };
+    assert!(remove("snap-0b2").unwrap_err().contains("ami-0a1"));
+    assert!(
+        remove("snap-0e5")
+            .unwrap_err()
+            .contains("isn't one Link made")
+    );
+    remove("snap-0a1").unwrap();
+    remove("snap-0f9").unwrap();
+    let log = log(&dir);
+    assert_eq!(log.matches("ec2 delete-snapshot").count(), 1, "{log}");
+    assert!(log.contains("ec2 delete-snapshot --snapshot-id snap-0a1"));
 }

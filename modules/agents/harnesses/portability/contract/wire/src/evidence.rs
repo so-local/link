@@ -6,7 +6,6 @@
 
 use std::collections::BTreeMap;
 
-use link_interactions_contract::WorkRef;
 use link_model_contract::chat::media::{Call, Part};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -100,8 +99,8 @@ pub struct ProposedCall {
 #[serde(deny_unknown_fields)]
 pub struct Proposal {
     pub phase: Phase,
+    /// The turn that made it ([`Began::turn`]).
     pub attempt: String,
-    pub work: Option<WorkRef>,
     pub started_unix_ms: u64,
     pub calls: Vec<ProposedCall>,
 }
@@ -121,6 +120,13 @@ pub struct McpDispatch {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Record {
+    /// The first line of a turn. A turn that meets another's after its
+    /// own has ended: its lease lapsed, and the other took it.
+    Began(Began),
+    /// Messages whose turn was stopped. None is answered any more.
+    Stopped {
+        messages: Vec<u64>,
+    },
     ModelRequested {
         request: request::ModelRequest,
     },
@@ -147,10 +153,46 @@ pub enum Record {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Outcome {
-    Completed { reply: Reply },
-    RemoteError { error: RemoteError },
-    Refused { reason: String },
-    Unknown { reason: String },
+    Completed {
+        reply: Reply,
+    },
+    RemoteError {
+        error: RemoteError,
+    },
+    Refused {
+        reason: String,
+    },
+    /// Its reply was lost, and the owner's approvals say what became of
+    /// it: whether it was made.
+    Told {
+        made: bool,
+        reason: String,
+    },
+    Unknown {
+        reason: String,
+    },
+}
+
+/// What a turn is, as it began.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Began {
+    /// Its name, which no other turn has.
+    pub turn: String,
+    /// The number of the newest message it answers. A stop above it ends
+    /// it.
+    pub number: u64,
+    /// Whether a message of the owner's own is among those it answers.
+    pub owners: bool,
+    /// Who it answers: none for the owner. Of several, one who stands the
+    /// least.
+    pub from: Option<String>,
+    /// How far they're let in, in the word a call says it by.
+    pub standing: String,
+    /// The messages it takes that waited for a turn, by their number in
+    /// the log. None of them was read before.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub takes: Vec<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

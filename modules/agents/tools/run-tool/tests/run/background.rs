@@ -14,6 +14,9 @@ use link_run_tool::{Background, Run, answer, background};
 use link_test_kit::TempDir;
 use serde_json::{Value, json};
 
+#[cfg(target_os = "linux")]
+mod session;
+
 const PATH: &str = "/usr/bin:/bin";
 
 /// The agent whose background commands these are, by its ID.
@@ -79,6 +82,8 @@ fn run(dir: &Path, way_in: &Path, sandbox: Vec<String>) -> Run {
         files: dir.join("files"),
         path: PATH.into(),
         commands: vec!["sh".into(), "seq".into(), "sleep".into()],
+        sealed: Vec::new(),
+        no_path: false,
         sandbox,
         env: Vec::new(),
         timeout: Duration::from_secs(20),
@@ -105,7 +110,8 @@ fn run(dir: &Path, way_in: &Path, sandbox: Vec<String>) -> Run {
 fn call(run: &Run, name: &str, arguments: Value) -> Value {
     let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
         "params": {"name": name, "arguments": arguments,
-            "_meta": {"link.local/thread": "telegram:42", "link.local/hops": 1}}});
+            "_meta": {"link.local/thread": "telegram:42", "link.local/hops": 1,
+                "link.local/number": 5}}});
     answer(run, &message.to_string()).unwrap()["result"].clone()
 }
 
@@ -164,6 +170,12 @@ fn alive(pid: i32) -> bool {
 /// The processes whose command line is `marker`, each a pid.
 #[cfg(target_os = "linux")]
 fn running_with(marker: &str) -> Vec<i32> {
+    running_as(|line| line == marker)
+}
+
+/// The processes whose command line `is` one looked for, each a pid.
+#[cfg(target_os = "linux")]
+fn running_as(is: impl Fn(&str) -> bool) -> Vec<i32> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir("/proc").unwrap().flatten() {
         let Some(pid) = entry
@@ -182,7 +194,7 @@ fn running_with(marker: &str) -> Vec<i32> {
         let zombie = state
             .rsplit_once(')')
             .is_some_and(|(_, rest)| rest.trim_start().starts_with('Z'));
-        if line.trim_end() == marker && !zombie {
+        if is(line.trim_end()) && !zombie {
             found.push(pid);
         }
     }
@@ -243,6 +255,7 @@ fn it_outlives_the_call_and_its_server_and_is_told_once() {
     assert_eq!(firing.thread, "telegram:42");
     assert_eq!(firing.from, format!("run:{id}"));
     assert_eq!(firing.hops, 2);
+    assert_eq!(serde_json::to_value(firing.number).unwrap(), 5);
     assert!(firing.text.contains("exit 3"), "{}", firing.text);
     assert!(firing.text.contains("begun\ndone\n"), "{}", firing.text);
     // A new server, the next turn's, finds it ended and told; its output
@@ -305,6 +318,45 @@ fn a_command_ending_at_once_is_answered_with_its_ending() {
     );
     let id = running["structuredContent"]["id"].as_str().unwrap();
     call(&server, "stop", json!({"id": id}));
+}
+
+/// A command's ending stands as whoever's message started it did: a
+/// member's or a stranger's never comes back as the owner's. A start from
+/// a harness that names no standing ends as a member's, and one naming
+/// what isn't a standing starts nothing.
+#[test]
+fn an_ending_stands_as_who_started_it() {
+    use link_connection_contract::access::Standing;
+    let dir = place("standing");
+    let way_in = WayIn::open(&dir);
+    let server = run(&dir, &way_in.path, Vec::new());
+    let started = |standing: Value| {
+        let mut meta = json!({"link.local/thread": "telegram:-1001", "link.local/hops": 1});
+        if !standing.is_null() {
+            meta["link.local/standing"] = standing;
+        }
+        // Past `settle_ms`, so its ending is told, not answered.
+        let message = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": {"name": "command", "arguments": background_of("sleep 1"), "_meta": meta}});
+        answer(&server, &message.to_string()).unwrap()["result"].clone()
+    };
+    for (n, (said, ends)) in [
+        (json!("owner"), Standing::Owner),
+        (json!("member"), Standing::Member),
+        (json!("stranger"), Standing::Stranger),
+        (Value::Null, Standing::Member),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let answered = started(said.clone());
+        assert_ne!(answered["isError"], true, "{answered}");
+        let told = way_in.wait_for(n + 1);
+        assert_eq!(told[n].standing, ends, "started as {said}");
+    }
+    let refused = started(json!("admin"));
+    assert_eq!(refused["isError"], true, "{refused}");
+    assert!(refused.to_string().contains("standing"), "{refused}");
 }
 
 /// Another conversation of the same agent neither lists, reads nor
@@ -466,6 +518,178 @@ fn the_agent_stopping_ends_it_lost_and_it_is_told_when_back() {
     );
 }
 
+/// A command whose output can no longer be kept, its file removed under
+/// it, runs to its own end, and its ending says its output was lost.
+#[test]
+fn output_that_cant_be_kept_never_ends_its_command() {
+    let dir = place("unkept");
+    let way_in = WayIn::open(&dir);
+    let mut run = run(&dir, &way_in.path, Vec::new());
+    run.background.as_mut().unwrap().output = 4096;
+    let id = start(
+        &run,
+        "echo begun; until test -e work/go; do sleep 0.05; done; seq 1 100000; echo $? > work/done",
+    );
+    let output = dir.join(format!("files/background/{id}.out"));
+    link_test_kit::eventually("its first line", Duration::from_secs(20), || {
+        std::fs::read_to_string(&output).is_ok_and(|text| text == "begun\n")
+    });
+    std::fs::remove_file(&output).unwrap();
+    std::fs::write(dir.join("files/work/go"), "").unwrap();
+    let told = way_in.wait_for(1).remove(0).text;
+    assert!(told.contains("ended: exit 0"), "{told}");
+    assert_eq!(
+        std::fs::read_to_string(dir.join("files/work/done")).unwrap(),
+        "0\n"
+    );
+    assert!(told.contains("Its output wasn't all kept: "), "{told}");
+    assert!(!told.contains("It printed nothing"), "{told}");
+    assert!(record(&run, &id).unkept.is_some());
+}
+
+/// A command whose record can't be written either, as on a full disk,
+/// runs to its own end, and is told as it ended once the record can be.
+#[test]
+fn a_record_that_cant_be_kept_never_ends_its_command() {
+    let dir = place("unsaved");
+    let way_in = WayIn::open(&dir);
+    let mut run = run(&dir, &way_in.path, Vec::new());
+    run.background.as_mut().unwrap().output = 4096;
+    let id = start(
+        &run,
+        "echo begun; until test -e work/go; do sleep 0.05; done; seq 1 100000; \
+         sleep 1; echo 0 > work/done",
+    );
+    let output = dir.join(format!("files/background/{id}.out"));
+    link_test_kit::eventually("its first line", Duration::from_secs(20), || {
+        std::fs::read_to_string(&output).is_ok_and(|text| text == "begun\n")
+    });
+    // Neither can be written: the output's file gone, and a folder where
+    // the record is moved in place.
+    let record = dir.join(format!("state/{id}.json"));
+    std::fs::remove_file(&output).unwrap();
+    std::fs::rename(&record, dir.join("kept.json")).unwrap();
+    std::fs::create_dir(&record).unwrap();
+    std::fs::write(dir.join("files/work/go"), "").unwrap();
+    let done = dir.join("files/work/done");
+    link_test_kit::eventually("the command's own end", Duration::from_secs(20), || {
+        std::fs::read_to_string(&done).is_ok_and(|text| text == "0\n")
+    });
+    std::fs::remove_dir(&record).unwrap();
+    let told = way_in.wait_for(1).remove(0).text;
+    assert!(told.contains("ended: exit 0"), "{told}");
+}
+
+/// A supervisor whose record can't be saved stops trying once it's told
+/// the agent is going: its lock is let go.
+#[test]
+fn an_unsaved_end_waits_for_no_agent_going() {
+    let dir = place("unsaved-going");
+    let way_in = WayIn::open(&dir);
+    let run = run(&dir, &way_in.path, Vec::new());
+    let id = start(
+        &run,
+        "until test -e work/go; do sleep 0.05; done; echo 0 > work/done",
+    );
+    let record = dir.join(format!("state/{id}.json"));
+    std::fs::rename(&record, dir.join("kept.json")).unwrap();
+    std::fs::create_dir(&record).unwrap();
+    std::fs::write(dir.join("files/work/go"), "").unwrap();
+    link_test_kit::eventually("the command's own end", Duration::from_secs(20), || {
+        dir.join("files/work/done").exists()
+    });
+    let lock = std::fs::File::open(dir.join(format!("state/{id}.lock"))).unwrap();
+    std::fs::write(
+        dir.join(format!("state/{id}.stop")),
+        "the agent was deleted",
+    )
+    .unwrap();
+    link_test_kit::eventually("its supervisor to end", Duration::from_secs(20), || {
+        link_files::fs::try_lock(&lock).unwrap()
+    });
+    assert!(way_in.taken().is_empty());
+}
+
+/// A command whose end can't be saved is stopped at once when it's asked.
+#[test]
+fn an_unsaved_end_waits_for_no_one_asking() {
+    let dir = place("unsaved-stopped");
+    let way_in = WayIn::open(&dir);
+    let run = run(&dir, &way_in.path, Vec::new());
+    let id = start(
+        &run,
+        "until test -e work/go; do sleep 0.05; done; echo 0 > work/done",
+    );
+    let state = dir.join("state");
+    let lock = std::fs::File::open(state.join(format!("{id}.lock"))).unwrap();
+    // Its record is there to read, and its folder takes no new file.
+    let record = state.join(format!("{id}.json"));
+    std::fs::rename(&record, dir.join("kept.json")).unwrap();
+    std::fs::create_dir(&record).unwrap();
+    std::fs::write(dir.join("files/work/go"), "").unwrap();
+    link_test_kit::eventually("the command's own end", Duration::from_secs(20), || {
+        dir.join("files/work/done").exists()
+    });
+    std::fs::write(state.join(format!("{id}.stop")), "").unwrap();
+    link_test_kit::eventually("its supervisor to end", Duration::from_secs(20), || {
+        link_files::fs::try_lock(&lock).unwrap()
+    });
+    assert!(way_in.taken().is_empty());
+}
+
+/// A command asked to stop whose end can't be saved, as on a full disk, is
+/// recorded for that once it can be, never as its agent stopping.
+#[test]
+fn a_stop_that_couldnt_be_saved_says_so_later() {
+    let dir = place("unsaved-later");
+    let way_in = WayIn::open(&dir);
+    let run = run(&dir, &way_in.path, Vec::new());
+    let id = start(&run, "sleep 3104");
+    let state = dir.join("state");
+    // Room for a stop's few bytes, and none for a record.
+    let full = state.join(format!("{id}.json.full"));
+    let real = state.join(format!("{id}.json"));
+    std::fs::rename(&real, &full).unwrap();
+    std::fs::create_dir(&real).unwrap();
+    std::fs::write(state.join(format!("{id}.stop")), "").unwrap();
+    let lock = std::fs::File::open(state.join(format!("{id}.lock"))).unwrap();
+    link_test_kit::eventually("its supervisor to end", Duration::from_secs(20), || {
+        link_files::fs::try_lock(&lock).unwrap()
+    });
+    drop(lock);
+    std::fs::remove_dir(&real).unwrap();
+    std::fs::rename(&full, &real).unwrap();
+    let stopped = background::stop(&state, &id).unwrap();
+    assert_eq!(stopped.state, background::State::Lost);
+    let why = stopped.why.unwrap();
+    assert!(why.contains("couldn't be saved"), "{why}");
+}
+
+/// A command whose folder goes and comes back, as a network drive does
+/// after sleep, goes on, and one that ended meanwhile is told as it ended.
+#[test]
+#[expect(clippy::disallowed_methods, reason = "the folder is gone a moment")]
+fn a_command_outlives_its_folder_going() {
+    let dir = place("folder-gone");
+    let way_in = WayIn::open(&dir);
+    let run = run(&dir, &way_in.path, Vec::new());
+    start(
+        &run,
+        "until test -e work/go; do sleep 0.05; done; echo 0 > work/done",
+    );
+    let (state, kept) = (dir.join("state"), dir.join("kept"));
+    std::fs::rename(&state, &kept).unwrap();
+    std::fs::write(dir.join("files/work/go"), "").unwrap();
+    link_test_kit::eventually("the command's own end", Duration::from_secs(20), || {
+        dir.join("files/work/done").exists()
+    });
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(!state.exists());
+    std::fs::rename(&kept, &state).unwrap();
+    let told = way_in.wait_for(1).remove(0).text;
+    assert!(told.contains("ended: exit 0"), "{told}");
+}
+
 /// A way in that isn't there when it ends: told once it is.
 #[test]
 #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
@@ -491,6 +715,36 @@ fn an_ending_waits_for_the_bridge() {
     assert_eq!(told.len(), 1);
     assert!(told[0].text.contains("quick"));
     assert!(record(&server, &id).told);
+    background::sweep(&dir.join("state"));
+    assert_eq!(way_in.taken().len(), 1);
+}
+
+/// A way in that isn't there when it ends and comes back with no sweep,
+/// as an agent's bridge busy or restarting does: its supervisor keeps
+/// trying, its record saying why it's untold, and tells it once.
+#[test]
+fn an_ending_is_told_by_its_supervisor_once_the_bridge_is_back() {
+    let dir = place("retried");
+    let socket = dir.join("way-in.sock");
+    let server = run(&dir, &socket, Vec::new());
+    let id = start(&server, "sleep 1; echo quick");
+    link_test_kit::eventually("why it's untold", Duration::from_secs(10), || {
+        record(&server, &id)
+            .told_error
+            .is_some_and(|why| why.contains("reaching the agent's bridge"))
+    });
+    assert!(!record(&server, &id).told);
+    let taken = Arc::new(Mutex::new(Vec::new()));
+    WayIn::listen(&socket, taken.clone());
+    let way_in = WayIn {
+        path: socket,
+        taken,
+    };
+    let told = way_in.wait_for(1);
+    assert_eq!(told.len(), 1);
+    assert!(told[0].text.contains("quick"));
+    let ended = record(&server, &id);
+    assert_eq!((ended.told, ended.told_error), (true, None));
     background::sweep(&dir.join("state"));
     assert_eq!(way_in.taken().len(), 1);
 }
@@ -587,6 +841,7 @@ fn the_caps_hold() {
     let refused = call(&plain, "command", background_of("true"));
     assert_eq!(refused["isError"], true, "{refused}");
     assert!(call(&plain, "list", json!({}))["isError"].is_null());
+    background::stop_all(&dir.join("state"), "the test ended");
 }
 
 #[test]

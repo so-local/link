@@ -206,6 +206,8 @@ fn enum_alternatives_are_read_by_the_actual_owning_parsers() {
         };
         Ok(match args.ask {
             Some(ToolAddArgsAsk::None) => Ask::None,
+            Some(ToolAddArgsAsk::Others) => Ask::Others,
+            Some(ToolAddArgsAsk::Owners) => Ask::Owners,
             Some(ToolAddArgsAsk::All) | None => Ask::All,
         })
     }
@@ -216,6 +218,8 @@ fn enum_alternatives_are_read_by_the_actual_owning_parsers() {
     assert_eq!(answer("no").unwrap(), "no");
     assert_eq!(ask("all").unwrap(), Ask::All);
     assert_eq!(ask("none").unwrap(), Ask::None);
+    assert_eq!(ask("others").unwrap(), Ask::Others);
+    assert_eq!(ask("owners").unwrap(), Ask::Owners);
     for invalid in ["true", "1", "not-a-declared-value"] {
         assert_eq!(sender(invalid).unwrap_err().kind(), ErrorKind::InvalidValue);
         assert_eq!(answer(invalid).unwrap_err().kind(), ErrorKind::InvalidValue);
@@ -426,4 +430,67 @@ fn a_boxs_setup_runs_commands_its_programs_take() {
     }
     // module add, secret keeper create and sandbox workers, at least.
     assert!(ran >= 3, "{script}");
+}
+
+/// A command written in a source to be typed (`cmd!("lnk …")`) is one its
+/// program takes whole: every argument it needs is there, a placeholder or
+/// a value filled in standing for each that isn't fixed, and every flag is
+/// its own. A command said in prose names it alone, and one made from what
+/// was typed, or whose own words are filled in, isn't read here.
+#[test]
+fn a_command_a_source_gives_is_one_its_program_takes() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let given = regex::Regex::new(r#"cmd!\(\s*"(lnk [^"]*)""#).unwrap();
+    let large = link_docs_check::large_files_of(&root).unwrap().unwrap();
+    let tree = link_docs_check::Tree::read(&root, true, &large);
+    let mut wrong = Vec::new();
+    for (path, source) in &tree.files {
+        let file = path.strip_prefix(&tree.root).unwrap().display().to_string();
+        if !file.ends_with(".rs") || file.split('/').any(|part| part.contains("tests")) {
+            continue;
+        }
+        let source = source.split("#[cfg(test)]\nmod ").next().unwrap();
+        for found in given.captures_iter(source) {
+            if in_prose(&source[..found.get(0).unwrap().start()]) {
+                continue;
+            }
+            let line = source[..found.get(0).unwrap().start()].lines().count();
+            let words = found[1].split_whitespace().take_while(|word| *word != "<");
+            let argv: Vec<String> = words.map(|word| word.replace("{}", "<value>")).collect();
+            // A value is a whole word: one inside another is never filled in.
+            if found[1]
+                .split_whitespace()
+                .any(|w| w != "{}" && w.contains("{}"))
+            {
+                wrong.push(format!("{file}:{line} {:?}: {{}} inside a word", &found[1]));
+            }
+            if let Err(why) = link_docs_check_code::arguments::read(&argv) {
+                if why.contains("unrecognized subcommand '<value>'") {
+                    continue;
+                }
+                let why: Vec<&str> = why.lines().map(str::trim).take(4).collect();
+                wrong.push(format!("{file}:{line} {:?}: {}", &found[1], why.join(" ")));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.len(), wrong.join("\n"));
+}
+
+/// Whether what follows `before` is inside a sentence (`prose!(…)`).
+fn in_prose(before: &str) -> bool {
+    let mut closed = 0;
+    for (at, c) in before.char_indices().rev() {
+        match c {
+            ')' => closed += 1,
+            '(' if closed > 0 => closed -= 1,
+            '(' => {
+                let named = before[..at].trim_end();
+                return ["prose!", "sentence!", "phrase!"]
+                    .iter()
+                    .any(|m| named.ends_with(m));
+            }
+            _ => {}
+        }
+    }
+    false
 }

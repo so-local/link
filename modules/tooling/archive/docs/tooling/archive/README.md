@@ -2,7 +2,7 @@
 
 > Your Things in One File
 
-Archives carry agent state between machines and people in one file. They
+**Archives carry agent state between machines and people in one file.** They
 only read and write files. On macOS or Linux, create an agent on Link
 Harness and stop it so its files are whole. Then export its state and
 import the archive. Creation asks for any configuration it needs.
@@ -75,6 +75,24 @@ files outside those folders or the declared root files are refused. Use
 a prepared folder you trust because its root metadata is read by path. No module is asked
 anything, since nothing here is exported. Without `--to`, it's written
 to `~/Link/Archive/<folder's name>.tar.gz`.
+
+### Leave Files or Folders Out
+
+`--without` leaves a file or a folder out of the archive and changes
+nothing here. Give its path in the agent's folder or its files folder, and
+repeat the flag for each. The answer lists what went in and what was left
+out. A path that names nothing is refused, so a mistyped one never goes.
+
+```sh
+lnk archive export --select agent.main --without private --without notes.md
+```
+
+Leaving a file out doesn't remove its words from chats or memory that
+quote it. `--without chats` leaves out every copy of an agent's chats,
+those it exported included, and `--without memory` every copy of its
+memory. A schedule, which holds messages, goes with chats, and
+memory's index with any `--without`.
+An agent's settings can't be left out, since nothing imports without them.
 
 ### Review Private Values Before Sharing
 
@@ -152,9 +170,18 @@ table lists only what is needed, since the Next names that start.
 
 #### Needs Set Up by a Command
 
-A need with a command of its own, such as a connection whose secrets
-stayed behind, shows that command in a `SET UP WITH` column, as
-[`lnk agent connect telegram --agent work`](../../../../../agents/agent/docs/agents/connections/connect/README.md#choose-an-app).
+A need with a command of its own shows that command in a `SET UP WITH`
+column. A connection is made again here, since its secrets stayed behind, and
+import says so with its command, as
+[`lnk agent connect telegram --agent work`](../../../../../agents/connections/docs/agents/connections/README.md#connect-an-app).
+
+### Leave Behind Where Keys and Messages Go
+
+An archive never says where your model's key, an agent's messages, or your
+files go, or gives an agent Link MCP. The owner of each thing leaves such a
+setting behind when it adopts the thing, and import says each one with what
+sets it again. Import also names each setting it keeps.
+[Import an Agent](../../../../../agents/agent/docs/agents/share/import.md#what-import-leaves-behind) lists them.
 
 ### Say Once What Each Sandbox File Opens
 
@@ -237,7 +264,7 @@ came from until import replaces it.
 What a thing needs to run is in `~/.lnk`: an installed harness in `exec`,
 a connected cloud account, secrets and approvals in `safe`, and
 caches in `data`. None of it is in an archive. Each is made on a machine
-by one command, such as [`lnk agent create work --harness hermes`](../../../../../agents/agent/docs/agents/start/create.md#create-on-a-hosting-account) or `lnk
+by one command, such as [`lnk agent create work --harness hermes`](../../../../../agents/agent/docs/agents/start/create.md#name-your-agent) or `lnk
 cloud connect aws`, which you run yourself.
 
 ### Identity Stays Here
@@ -247,7 +274,7 @@ An agent's ID, service identity, and owner are [machine-managed records](../../.
 Its `agent.toml` carries its setup and specification. These installation identity records
 are not part of the archive, and an import creates a new agent.
 Which locations are state, and the test that holds it, are in
-[Where Local Link Keeps Things](../../../../../../docs/more/reference/locations.md#state-and-prerequisites).
+[File Locations](../../../../../../docs/more/reference/locations.md#state-and-prerequisites).
 
 ## Archives Use Files Only
 
@@ -283,7 +310,7 @@ and every command but `lnk archive` takes the bare name.
 ### Names and IDs
 
 An ID is `agent:a1b2c3d4e5f6`, and it's what grants and references
-keep, since it never changes. IAM's dotted actions, such as `box.ssh`,
+keep, since it never changes. The catalog's dotted actions, such as `box.ssh`,
 name things only by ID, so a selection never appears in one, and
 neither is read as the other.
 
@@ -316,3 +343,15 @@ A kind's module also says, in its `archive.carry` answer, which other
 things a thing brings, as a team brings its members. `archive.toml`
 records them, export and import carry each one, and `archive.adopt` is
 told each one as it's selected here, which its owner checks.
+
+## Fix a Failed Export or Import
+
+[Archives Troubleshooting](troubleshooting.md) says what each error means and how to fix it.
+
+<!-- docs-tree:start -->
+
+## Docs
+
+- [Archives Troubleshooting](troubleshooting.md): Export and import read and write files, so each refusal names the thing or file at fault
+
+<!-- docs-tree:end -->

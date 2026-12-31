@@ -60,7 +60,7 @@ pub fn import(
     owners: &dyn Owners,
     mut ask: Option<&mut dyn Ask>,
 ) -> anyhow::Result<Imported> {
-    let staged = stage(archive, &roots.staging())?;
+    let staged = stage(archive, &roots.staging(), crate::limits().max_bytes)?;
     let picked: Vec<(&StagedThing, Option<&str>)> = match picks {
         None => staged.things.iter().map(|t| (t, None)).collect(),
         Some(picks) => picks
@@ -176,10 +176,13 @@ pub fn import(
             Ok(adopted) => adopted,
             Err(err) => {
                 for (_, folder) in &placed {
-                    let _ = match folder.is_dir() {
-                        true => std::fs::remove_dir_all(folder),
-                        false => std::fs::remove_file(folder),
-                    };
+                    link_format::aside_unless_missing(
+                        folder,
+                        match folder.is_dir() {
+                            true => std::fs::remove_dir_all(folder),
+                            false => std::fs::remove_file(folder),
+                        },
+                    );
                 }
                 return Err(so_far(
                     &things,
@@ -368,11 +371,14 @@ fn place(
             if let Some(parent) = to.parent() {
                 crate::reading::make_dirs(parent)?;
             }
-            move_tree(&folder.staged, &to)
+            link_files::moving::move_whole(&folder.staged, &to)
         })();
         if let Err(err) = moved {
             for (from, to) in placed.iter().rev() {
-                let _ = move_tree(to, from);
+                link_format::Reported::reported(
+                    link_files::moving::move_whole(to, from),
+                    &format!("move {} back to {}", to.display(), from.display()),
+                );
             }
             return Err(err);
         }
@@ -380,61 +386,4 @@ fn place(
         out.push((folder.entry(), to));
     }
     Ok(out)
-}
-
-/// Moves folder `from` to `to`, or a thing's one file, copying it when
-/// they're on two disks.
-fn move_tree(from: &Path, to: &Path) -> anyhow::Result<()> {
-    match std::fs::rename(from, to) {
-        Ok(()) => Ok(()),
-        Err(err) if err.raw_os_error() == Some(libc::EXDEV) && from.is_file() => {
-            let beside = to.with_file_name(link_files::layout::temporary_name());
-            let copied = std::fs::copy(from, &beside)
-                .with_context(|| format!("copying to {}", beside.display()))
-                .and_then(|_| {
-                    std::fs::rename(&beside, to)
-                        .with_context(|| format!("moving {} to {}", beside.display(), to.display()))
-                });
-            if let Err(err) = copied {
-                let _ = std::fs::remove_file(&beside);
-                return Err(err);
-            }
-            std::fs::remove_file(from).with_context(|| format!("removing {}", from.display()))
-        }
-        Err(err) if err.raw_os_error() == Some(libc::EXDEV) => {
-            // Copied beside its place under a name of Link's own, then
-            // renamed into it: never a folder copied in part in its place.
-            let beside = to.with_file_name(link_files::layout::temporary_name());
-            let copied = copy_tree(from, &beside).and_then(|()| {
-                std::fs::rename(&beside, to)
-                    .with_context(|| format!("moving {} to {}", beside.display(), to.display()))
-            });
-            if let Err(err) = copied {
-                let _ = std::fs::remove_dir_all(&beside);
-                return Err(err);
-            }
-            std::fs::remove_dir_all(from).with_context(|| format!("removing {}", from.display()))
-        }
-        Err(err) => {
-            Err(err).with_context(|| format!("moving {} to {}", from.display(), to.display()))
-        }
-    }
-}
-
-fn copy_tree(from: &Path, to: &Path) -> anyhow::Result<()> {
-    crate::reading::make_dirs(to)?;
-    for entry in std::fs::read_dir(from).with_context(|| format!("reading {}", from.display()))? {
-        let entry = entry?;
-        let target = to.join(entry.file_name());
-        let kind = entry.file_type()?;
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &target)?;
-        } else if kind.is_file() {
-            std::fs::copy(entry.path(), &target)
-                .with_context(|| format!("copying to {}", target.display()))?;
-        } else {
-            bail!("{} isn't a plain file", entry.path().display());
-        }
-    }
-    Ok(())
 }

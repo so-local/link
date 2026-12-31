@@ -45,6 +45,7 @@ fn proxying(
         name,
         wire: wire_dir,
         traffic,
+        apart,
         dir,
         listen,
         launch,
@@ -72,6 +73,10 @@ fn proxying(
         argv,
     }: cli::SandboxProxyArgs,
 ) -> anyhow::Result<i32> {
+    link_format::daemon::keeps_running();
+    if let Some(folder) = apart {
+        link_service::apart::keep_in(folder)?;
+    }
     // What a flag left out means.
     let name = name.unwrap_or_default();
     let serve = serve.unwrap_or_default();
@@ -126,7 +131,7 @@ fn proxying(
     // A run's: held in memory from here, never at rest on the disk
     // while it runs, nor after it's stopped.
     if delete_routes && let Some(file) = &routes {
-        let _ = std::fs::remove_file(file);
+        link_format::aside_unless_missing(file, std::fs::remove_file(file));
     }
     // Who calls its routes, bound for the run: unbound as it ends.
     let unbind = routed.unbind_from.clone().zip(
@@ -165,10 +170,19 @@ fn proxying(
             }))
         })
         .transpose()?;
+    // How long a quiet connection stays, as your settings say.
+    let quiet = match &wire_dir {
+        Some(dir) => link_sandbox::settings::read_from(dir)?,
+        None => link_sandbox::settings::get(),
+    }
+    .tunnel_quiet;
     // A terminal it was started from answers what its routes ask you.
     if let Some(dir) = &wire_dir {
-        link_sandbox::settings::read_from(dir)?;
-        link_sandbox::bridges::asks::answer_on_terminal(dir.clone(), name.clone());
+        let asks_as = match &routed.caller {
+            Some(caller) => link_sandbox_route::asks_as(&caller.identity.agent, &name),
+            None => &name,
+        };
+        link_sandbox::bridges::asks::answer_on_terminal(dir.clone(), asks_as.to_string());
     }
     let bind = ProxyBind {
         name,
@@ -183,6 +197,7 @@ fn proxying(
         lan,
         no_internet,
         per_minute,
+        quiet: Some(quiet.as_secs()),
         routes: routed.routes,
         caller: routed.caller,
         url_secret: url_secret.map(link_secretive::Secret::from),
@@ -216,7 +231,7 @@ fn proxying(
                 Some(path) => {
                     let launch = link_sandbox::Launch::read(path)?;
                     if delete_routes {
-                        let _ = std::fs::remove_file(path);
+                        link_format::aside_unless_missing(path, std::fs::remove_file(path));
                     }
                     let port = listener.local_addr()?.port();
                     let prepared = launch.prepare(port, &argv)?;

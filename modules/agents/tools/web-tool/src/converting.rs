@@ -1,5 +1,7 @@
 //! A page made markdown, a few at a time, and text in parts.
 
+use std::time::Instant;
+
 use super::*;
 use crate::page::Page;
 use crate::writing::{self, compact};
@@ -36,6 +38,22 @@ impl Slots {
         Slot(self)
     }
 
+    /// [`Slots::take`], waiting no later than `until`: none if none was
+    /// free by then.
+    pub fn take_until(&self, until: Instant) -> Option<Slot<'_>> {
+        let mut taken = self.taken.lock().unwrap_or_else(|e| e.into_inner());
+        while *taken >= self.most {
+            let left = until.checked_duration_since(Instant::now())?;
+            taken = self
+                .freed
+                .wait_timeout(taken, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        *taken += 1;
+        Some(Slot(self))
+    }
+
     /// How many are taken now.
     pub fn taken(&self) -> usize {
         *self.taken.lock().unwrap_or_else(|e| e.into_inner())
@@ -52,20 +70,34 @@ impl Drop for Slot<'_> {
     }
 }
 
+/// What a page is made markdown within: a small page can ask for a tree
+/// and markdown of any size.
+pub(super) struct Within {
+    /// The most markdown, in bytes.
+    pub markdown: usize,
+    /// The most its tree holds.
+    pub tree: usize,
+    /// When it's to be done.
+    pub until: Instant,
+}
+
 /// Page `html`, fetched from `url`, as markdown, each link made whole
 /// against the page's base (its `<base href>`, else `url`) so the model
-/// can fetch it.
-pub fn markdown(html: &str, url: &Url) -> String {
-    let page = Page::parse(html);
+/// can fetch it; and why it's only the page's start, where one of
+/// `within`'s limits passed.
+pub(super) fn markdown(html: &str, url: &Url, within: &Within) -> (String, Option<Cut>) {
+    let page = Page::parse(html, within.tree, within.until);
     let base = &page.base(url);
     // Markdown is written by recursion: a page nested deeper than a page
     // of content ever is would overflow the stack, so it's read as text,
     // its scripts, styles, and hidden parts left out as ever.
     let depth_max = crate::limits().depth_max;
     if page.depth(depth_max) > depth_max {
-        return writing::text(&page);
+        let (text, cut) = writing::text(&page, within);
+        return (text, page.cut.or(cut));
     }
-    compact(&writing::write(&page, base)).trim().to_string()
+    let (text, cut) = writing::write(&page, base, within);
+    (compact(&text).trim().to_string(), page.cut.or(cut))
 }
 
 /// The page's `<title>`, as plain text.
@@ -200,6 +232,23 @@ pub fn part(text: &str, start: usize, most: usize) -> (&str, Option<usize>) {
 mod tests {
     use super::*;
 
+    /// The limits as a fetch has them, with a minute to do it.
+    fn within() -> Within {
+        let limits = crate::limits();
+        Within {
+            markdown: limits.markdown_max_bytes,
+            tree: limits.tree_max,
+            until: Instant::now() + Duration::from_secs(60),
+        }
+    }
+
+    /// `html` as markdown, whole.
+    fn markdown(html: &str, url: &Url) -> String {
+        let (text, cut) = super::markdown(html, url, &within());
+        assert!(cut.is_none(), "cut at {} bytes", text.len());
+        text
+    }
+
     /// A page nested deeper than any page of content is read as text,
     /// never overflowing the stack.
     #[test]
@@ -235,6 +284,151 @@ mod tests {
             &Url::parse("https://example.com/a/").unwrap(),
         );
         assert!(shallow.contains("https://example.com/x"), "{shallow}");
+    }
+
+    /// One wide row makes no other row wide: a table's markdown grows with
+    /// its cells, never its rows times its columns.
+    #[test]
+    fn a_wide_row_widens_no_other() {
+        let html = format!(
+            "<table><tr>{}</tr>{}</table>",
+            "<td>".repeat(5_000),
+            "<tr><td>x".repeat(5_000)
+        );
+        let text = markdown(&html, &Url::parse("https://example.com/").unwrap());
+        assert!(
+            text.len() < 4 * html.len(),
+            "{} bytes of {}",
+            text.len(),
+            html.len()
+        );
+        assert_eq!(text.matches("| x |").count(), 5_000);
+    }
+
+    /// Markdown that grows past the page it's of stops at the most, its
+    /// start kept and said to be cut, whichever tag grows it.
+    #[test]
+    fn markdown_stops_at_its_most() {
+        let most = 10_000;
+        let far = format!("https://example.com/{}/", "far/".repeat(200));
+        let links = "<a href=x>a</a> ".repeat(500);
+        for (what, html) in [
+            (
+                "quotes",
+                format!(
+                    "{}start<pre>{}</pre>",
+                    "<blockquote>".repeat(300),
+                    "a\n".repeat(900)
+                ),
+            ),
+            (
+                "lists",
+                format!(
+                    "start{}<pre>{}</pre>",
+                    "<ol start=2000000000><li>".repeat(200),
+                    "a\n".repeat(900)
+                ),
+            ),
+            ("links", format!("<base href=\"{far}\">start {links}")),
+            (
+                "text",
+                format!("<p>start</p>{}", "<p>words</p>".repeat(2_000)),
+            ),
+            (
+                "tables",
+                format!(
+                    "start<table>{}</table>",
+                    "<tr><td>a<td>b</tr>".repeat(2_000)
+                ),
+            ),
+        ] {
+            let within = Within {
+                markdown: most,
+                ..within()
+            };
+            let url = Url::parse("https://example.com/").unwrap();
+            let (text, cut) = super::markdown(&html, &url, &within);
+            assert!(
+                cut == Some(Cut::Made),
+                "{what}: whole, {} bytes",
+                text.len()
+            );
+            assert!(text.len() <= most, "{what}: {} bytes", text.len());
+            assert!(text.len() > most / 2, "{what}: {} bytes", text.len());
+            assert!(text.contains("start"), "{what}: {text}");
+        }
+    }
+
+    /// A browser opens each unclosed element again in every paragraph
+    /// after it: the tree stops at its most, and what came before is read.
+    #[test]
+    fn a_pages_tree_stops_at_its_most() {
+        let unclosed: String = (0..300).map(|n| format!("<b a{n}>")).collect();
+        let html = format!("<p>start{unclosed}{}", "<p>x".repeat(1_000));
+        let within = Within {
+            tree: 5_000,
+            ..within()
+        };
+        let page = Page::parse(&html, within.tree, within.until);
+        assert!(page.cut.is_some());
+        // At most one tag's copies past the most.
+        assert!(page.nodes.len() < 6_000, "{} nodes", page.nodes.len());
+        let url = Url::parse("https://example.com/").unwrap();
+        let (text, cut) = super::markdown(&html, &url, &within);
+        assert!(
+            cut == Some(Cut::Made) && text.starts_with("start"),
+            "{text}"
+        );
+    }
+
+    /// A tag repeated adds its new attributes to the element it names, up
+    /// to a set number, since each is looked for among all those before.
+    #[test]
+    fn a_repeated_tag_adds_no_more_than_the_most_attributes() {
+        let most = crate::limits().attributes_max;
+        let more: String = (0..most * 3).map(|n| format!(" a{n}")).collect();
+        let html = format!("<body><p>words</p><body class=x{more}>");
+        let page = Page::parse(&html, usize::MAX, within().until);
+        let body = (0..page.nodes.len()).find(|id| page.name(*id) == Some("body"));
+        let body = body.unwrap();
+        assert_eq!(page.attr(body, "class"), Some("x"));
+        let crate::page::Kind::Element { attrs, .. } = &page.nodes[body].kind else {
+            panic!("the body is an element");
+        };
+        assert_eq!(attrs.len(), most);
+    }
+
+    /// What a page hides from its reader is left out of its code too.
+    #[test]
+    fn hidden_text_in_code_is_left_out() {
+        let base = Url::parse("https://example.com/").unwrap();
+        for html in [
+            "<pre>seen<span hidden>unseen</span><script>unseen()</script></pre>",
+            "<p><code>seen<b style=\"display: none\">unseen</b></code></p>",
+            "<pre><code>seen</code><i aria-hidden=true>unseen</i></pre>",
+        ] {
+            let md = markdown(html, &base);
+            assert!(md.contains("seen"), "{md}");
+            assert!(!md.contains("unseen"), "{md}");
+        }
+    }
+
+    /// Past its time, a page is only what was read of it by then, and a
+    /// page waiting for its turn waits no longer.
+    #[test]
+    fn a_conversion_ends_at_its_time() {
+        let within = Within {
+            until: Instant::now(),
+            ..within()
+        };
+        let url = Url::parse("https://example.com/").unwrap();
+        let (text, cut) = super::markdown("<p>words</p>", &url, &within);
+        assert!(cut == Some(Cut::Time) && text.is_empty(), "{text}");
+        let slots = Slots::new(1);
+        let slot = slots.take_until(within.until);
+        assert!(slot.is_some() && slots.take_until(within.until).is_none());
+        drop(slot);
+        assert!(slots.take_until(within.until).is_some());
     }
 
     /// No more than its most at once; each waits for a slot.

@@ -8,7 +8,7 @@ Mini asks [Models](../../../../../../../../model/docs/agents/models/README.md) f
 
 ## Model Limits
 
-The adapter fills the window the agent's specification sets, `[window] max`, which is also what Link's sandbox lets a request ask for: Link's own 128,000 held to the model's window, or the value you set. A specification without one uses Link's known context window, falling back to 128,000 tokens from [`defaults.toml`](../../../../../../src/link/defaults.toml) when that fact is absent. Its answer budget is at most 4,096 tokens, lowered by the model's known answer limit and context window. This limit applies to each model answer and does not cap the number of tool rounds.
+The adapter fills the window the agent's specification sets, `[window] max`, which is also what Link's sandbox lets a request ask for: Link's own 128,000 held to the model's window, or the value you set. A specification without one uses Link's known context window, falling back to 128,000 tokens from [`defaults.toml`](../../../../../../src/link/defaults.toml) when that fact is absent. Its answer budget is at most 4,096 tokens, lowered by the model's known answer limit and context window. This limit applies to each model answer. The same file caps the rounds of tool calls in one turn.
 
 
 ## Context Exhaustion

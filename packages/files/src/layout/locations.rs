@@ -27,11 +27,35 @@ macro_rules! locations {
             pub fn at_default(self, root: &Path) -> PathBuf { root.join(self.relative()) }
 
             /// This process's location, refusing an unavailable root.
-            pub fn try_path(self) -> anyhow::Result<PathBuf> { Ok(self.at(&Root::$root.try_path()?)) }
+            pub fn try_path(self) -> anyhow::Result<PathBuf> { self.try_at(&Root::$root.try_path()?) }
 
-            /// This process's location, with the same missing-HOME fallback as its root.
+            /// [`Self::try_at`], for a caller that takes no error. It stops,
+            /// with why, where the map can't be read: a person may have moved
+            /// it from the layout's default. A program that keeps running
+            /// goes on with the last good map ([`super::map::go_on`]).
+            pub fn at(self, root: &Path) -> PathBuf {
+                self.at_by(root, standing)
+                    .unwrap_or_else(|why| panic!("couldn't tell where {} is: {why:#}", self.id()))
+            }
+
+            /// [`Self::path`], an error where that would stop: for what must
+            /// know its last good place in a program that keeps running.
+            pub fn last_path(self) -> anyhow::Result<PathBuf> {
+                self.at_by(&Root::$root.last_path()?, standing)
+            }
+
+            /// This process's location, as its root's [`Root::path`] answers.
             pub fn path(self) -> PathBuf { self.at(&Root::$root.path()) }
         }
+    }
+}
+
+/// The map in `hidden` for what takes no error: in a program that keeps
+/// running, the last good one where it can't be read.
+fn standing(hidden: &Path) -> anyhow::Result<super::map::Map> {
+    match crate::try_home_dir() {
+        Ok(user_home) => super::map::standing_in(&user_home, hidden),
+        Err(_no_home) => super::map::cached(hidden),
     }
 }
 
@@ -120,6 +144,7 @@ locations!(
     Bundles,
     Measures,
     ModelFacts,
+    ModelPolicy,
     ModuleOffers,
     Approvals,
     Sandboxes,
@@ -140,6 +165,7 @@ locations!(
     CoreProgram,
     Modules,
     Services,
+    Apart,
     ArchiveStaging,
     Upgrades
 );
@@ -162,36 +188,56 @@ fn kebab(name: &str) -> String {
 impl Home {
     /// This location in the Link folder `home`, where this machine's map
     /// puts it when `home` is the Link folder the map names, else the
-    /// layout's default.
-    pub fn at(self, home: &Path) -> PathBuf {
-        let mapped = crate::try_home_dir()
-            .ok()
-            .zip(crate::try_installation_dir().ok())
-            .and_then(|(user_home, hidden)| {
-                let map = super::map::cached(&hidden);
-                (map.link_folder(&user_home) == home).then_some(map)
-            });
-        match mapped {
-            Some(map) => resolved(home, map.relative(super::map::Entry::Home(self))),
-            None => self.at_default(home),
-        }
+    /// layout's default. An error where the map can't be read.
+    pub fn try_at(self, home: &Path) -> anyhow::Result<PathBuf> {
+        self.at_by(home, super::map::cached)
+    }
+
+    /// [`Self::try_at`], by the map `read` answers for an installation folder.
+    fn at_by(
+        self,
+        home: &Path,
+        read: fn(&Path) -> anyhow::Result<super::map::Map>,
+    ) -> anyhow::Result<PathBuf> {
+        // With no home folder there's no map to name another place.
+        let (Ok(user_home), Ok(hidden)) = (crate::try_home_dir(), crate::try_installation_dir())
+        else {
+            return Ok(self.at_default(home));
+        };
+        let map = read(&hidden)?;
+        Ok(match map.link_folder(&user_home) == home {
+            true => resolved(home, map.relative(super::map::Entry::Home(self))),
+            false => self.at_default(home),
+        })
     }
 }
 
 impl Hidden {
     /// This location in installation folder `hidden`, where the map there puts
-    /// it. The map itself is at its fixed path.
-    pub fn at(self, hidden: &Path) -> PathBuf {
-        if self == Hidden::Map {
-            return self.at_default(hidden);
-        }
-        let map = super::map::cached(hidden);
-        resolved(hidden, map.relative(super::map::Entry::Hidden(self)))
+    /// it, an error where that can't be read. The map itself is at its fixed
+    /// path.
+    pub fn try_at(self, hidden: &Path) -> anyhow::Result<PathBuf> {
+        self.at_by(hidden, super::map::cached)
     }
 
-    /// A path relative to an explicit user's home, for remote recipes and traces.
+    /// [`Self::try_at`], by the map `read` answers for `hidden`.
+    fn at_by(
+        self,
+        hidden: &Path,
+        read: fn(&Path) -> anyhow::Result<super::map::Map>,
+    ) -> anyhow::Result<PathBuf> {
+        if self == Hidden::Map {
+            return Ok(self.at_default(hidden));
+        }
+        let map = read(hidden)?;
+        let entry = map.relative(super::map::Entry::Hidden(self));
+        Ok(resolved(hidden, entry))
+    }
+
+    /// A path relative to an explicit user's home, for remote recipes and
+    /// traces: the layout's default, as this machine's map is no other's.
     pub fn relative_to_home(self) -> PathBuf {
-        self.in_home(Path::new(""))
+        self.at_default(Path::new(&LAYOUT.roots.hidden))
     }
 
     /// State in an explicit isolated home, independent of LNK_INSTALLATION_DIR.
@@ -209,9 +255,18 @@ fn resolved(root: &Path, entry: &str) -> PathBuf {
 }
 
 impl Runtime {
-    /// This location under the runtime folder `root`.
-    pub fn at(self, root: &Path) -> PathBuf {
-        self.at_default(root)
+    /// [`Self::try_at`], whatever the map says.
+    fn at_by(
+        self,
+        root: &Path,
+        _: fn(&Path) -> anyhow::Result<super::map::Map>,
+    ) -> anyhow::Result<PathBuf> {
+        self.try_at(root)
+    }
+
+    /// This location under the runtime folder `root`, which no map moves.
+    fn try_at(self, root: &Path) -> anyhow::Result<PathBuf> {
+        Ok(self.at_default(root))
     }
 }
 
@@ -221,6 +276,7 @@ locations!(
     Runtime,
     AgentNetwork,
     SharedTools,
+    ToolServers,
     Bridges,
     Checks,
     Sandbox,
@@ -228,5 +284,6 @@ locations!(
     MemorySockets,
     Displays,
     AgentRunning,
+    Left,
     Locks
 );

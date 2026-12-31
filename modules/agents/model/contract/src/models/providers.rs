@@ -42,6 +42,13 @@ pub struct Declared {
     pub speaks: String,
     /// What its keys start with.
     pub key_prefix: String,
+    /// Where its account buys more, if there's a page for it.
+    #[serde(
+        default,
+        deserialize_with = "super::route::account::kept",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub account_url: Option<super::route::account::AccountUrl>,
 }
 
 impl Declared {
@@ -72,7 +79,7 @@ struct File {
 }
 
 /// The names only a module provides.
-fn provided() -> &'static [String] {
+pub fn provided() -> &'static [String] {
     static PROVIDED_NAMES: OnceLock<Vec<String>> = OnceLock::new();
     PROVIDED_NAMES.get_or_init(|| {
         toml::from_str::<File>(PROVIDED)
@@ -138,6 +145,14 @@ pub fn declared(provider: &str) -> Option<&'static Declared> {
     named(provider).map(|(_, declared)| declared)
 }
 
+/// Installed module providers, with the same declarations used for routing.
+pub fn available() -> Vec<(&'static str, &'static Declared)> {
+    known()
+        .iter()
+        .map(|(name, declared)| (name.as_str(), declared))
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -148,6 +163,7 @@ mod tests {
             base_url: "https://models.gw.example/v1".into(),
             speaks: "openai".into(),
             key_prefix: "ex_key_".into(),
+            account_url: None,
         }
     }
 

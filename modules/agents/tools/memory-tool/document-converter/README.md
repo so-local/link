@@ -9,7 +9,7 @@ text of PDFs and Word documents for Link Memory's index.
 
 ### Pages
 
-- [Read PDFs and Word Documents](docs/agents/tools/memory/documents.md): Link Document Converter reads the text of PDFs and Word documents for your agent's memory
+- [PDFs and Word Files](docs/agents/tools/memory/documents.md): Link Document Converter reads the text of PDFs and Word documents for your agent's memory
 
 ### Packages
 

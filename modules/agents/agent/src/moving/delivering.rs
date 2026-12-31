@@ -104,7 +104,10 @@ pub(crate) fn held_here(agent: &str) -> std::path::PathBuf {
 /// only when they couldn't be kept.
 pub async fn deliver(out: &mut Out, settings: &Settings) -> anyhow::Result<()> {
     let mut messages = Vec::new();
-    let input = std::io::BufReader::new(std::io::Read::take(std::io::stdin().lock(), 256 << 20));
+    let input = std::io::BufReader::new(std::io::Read::take(
+        std::io::stdin().lock(),
+        bridge::HELD_MAX,
+    ));
     for line in input.lines() {
         let line = line?;
         if line.trim().is_empty() {
@@ -133,11 +136,11 @@ pub async fn deliver(out: &mut Out, settings: &Settings) -> anyhow::Result<()> {
             .why(prose!("It said {}.", Foreign::new(&held.text))),
         );
     }
-    bridge::keep_held(&settings.name, &messages)?;
+    let waiting = bridge::keep_held(&settings.name, &messages)?;
     let Ok(plan) = bridge::Plan::load(&settings.name) else {
         out.block(Note(sentence!(
             "{} message(s) wait for {}: given when it starts.",
-            messages.len(),
+            waiting,
             &agent
         )));
         return Ok(());
@@ -165,7 +168,7 @@ pub async fn deliver(out: &mut Out, settings: &Settings) -> anyhow::Result<()> {
     }
     if given.waiting > 0 {
         out.block(Note(sentence!(
-            "{} message(s) wait for {}: given once it answers.",
+            "{} message(s) wait for {}: given once it answers and their chats go on.",
             given.waiting,
             &agent
         )));

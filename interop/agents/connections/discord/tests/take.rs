@@ -16,7 +16,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use link_connection_contract::{Bridge, pushed::Taking};
+use link_connection_contract::{Bridge, acp::fake::Turn, pushed::Taking};
 use link_secretive::Duplicate;
 use serde_json::{Value, json};
 
@@ -30,6 +30,18 @@ const OWNER: &str = "200000000000000002";
 /// A channel Discord won't post in, and one it fails on.
 const BLOCKED: &str = "1200000000000000403";
 const DOWN: &str = "1200000000000000503";
+/// One where something between says no in Discord's place, and one Discord
+/// gives up waiting on.
+const BETWEEN: &str = "1200000000000000404";
+const LATE: &str = "1200000000000000408";
+/// One whose way to Discord is blocked for now, which Discord's JSON says.
+const PASSES: &str = "1200000000000040333";
+/// One where the bot may not write for now, as a moderator timed it out.
+const TIMED_OUT: &str = "1200000000000050013";
+/// One Discord refuses with a code nobody here knows.
+const UNKNOWN: &str = "1200000000000099999";
+/// A channel where Discord takes 2 seconds to show typing or a reaction.
+const SLOW: &str = "1200000000000000002";
 
 #[derive(Clone, Default)]
 struct Fakes {
@@ -44,6 +56,30 @@ struct Fakes {
     /// Who each message was from (`Link-From`, `Link-From-Name`), when
     /// not the owner.
     from: Arc<Mutex<Vec<Sender>>>,
+    /// What happened in [`SLOW`], in order.
+    slow: Arc<Mutex<Vec<String>>>,
+}
+
+impl Fakes {
+    /// Keeps `what` when it's in [`SLOW`].
+    fn step(&self, connection: &str, what: &str) {
+        if connection == SLOW {
+            self.slow.lock().unwrap().push(what.into());
+        }
+    }
+
+    /// Takes 2 seconds in [`SLOW`], and keeps that it did.
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "a stand-in that is slow, which nothing waits for"
+    )]
+    async fn slowly(&self, connection: &str, what: &str) {
+        self.step(connection, what);
+        if connection == SLOW {
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            self.step(connection, &format!("{what} shown"));
+        }
+    }
 }
 
 /// Who a message was from: its `Link-From` and `Link-From-Name`.
@@ -60,14 +96,30 @@ async fn post_message(
             return (StatusCode::FORBIDDEN, Json(said)).into_response();
         }
         DOWN => return StatusCode::SERVICE_UNAVAILABLE.into_response(),
+        BETWEEN => return (StatusCode::FORBIDDEN, "<html>Forbidden</html>").into_response(),
+        LATE => return StatusCode::REQUEST_TIMEOUT.into_response(),
+        PASSES => {
+            let said = json!({"message": "internal network error", "code": 40333});
+            return (StatusCode::FORBIDDEN, Json(said)).into_response();
+        }
+        TIMED_OUT => {
+            let said = json!({"message": "Missing Permissions", "code": 50013});
+            return (StatusCode::FORBIDDEN, Json(said)).into_response();
+        }
+        UNKNOWN => {
+            let said = json!({"message": "Something new", "code": 99999});
+            return (StatusCode::BAD_REQUEST, Json(said)).into_response();
+        }
         _ => {}
     }
+    fakes.step(&connection, "answer");
     fakes.posted.lock().unwrap().push((connection, body));
     Json(json!({"id": "1400000000000000001"})).into_response()
 }
 
 async fn typing(State(fakes): State<Fakes>, Path(connection): Path<String>) {
-    fakes.typing.lock().unwrap().push(connection);
+    fakes.typing.lock().unwrap().push(connection.clone());
+    fakes.slowly(&connection, "typing").await;
 }
 
 async fn react(
@@ -80,7 +132,9 @@ async fn react(
         .reacted
         .lock()
         .unwrap()
-        .push((method.to_string(), path));
+        .push((method.to_string(), path.clone()));
+    let connection = path.split('/').nth(2).unwrap_or_default();
+    fakes.slowly(connection, method.as_str()).await;
     StatusCode::NO_CONTENT
 }
 
@@ -173,6 +227,22 @@ async fn take_answers_the_owner_over_discords_api() {
     // No reaction unless the spec names one.
     assert!(fakes.reacted.lock().unwrap().is_empty());
 
+    // A bare `/stop` with a file stops, and says the file was left out.
+    let mut stop = message(OWNER);
+    stop["content"] = json!("/stop");
+    stop["attachments"] = json!([{"filename": "a.png", "content_type": "image/png",
+        "size": 9, "url": "https://cdn.discordapp.com/a.png"}]);
+    take(stop).await.unwrap();
+    assert_eq!(fakes.asked.lock().unwrap().pop().unwrap().1, "/stop");
+    fakes.from.lock().unwrap().pop();
+    let left = "I left out the file you sent with it.";
+    let posted = fakes.posted.lock().unwrap().split_off(1);
+    assert_eq!(posted.len(), 2, "{posted:?}");
+    assert!(
+        posted.iter().any(|(_, body)| body["content"] == left),
+        "{posted:?}"
+    );
+
     // Its spec names one: on the message while it's answered, gone once
     // it is.
     let reacting = Bridge {
@@ -200,6 +270,7 @@ async fn take_answers_the_owner_over_discords_api() {
     fakes.asked.lock().unwrap().pop();
     fakes.from.lock().unwrap().pop();
     fakes.posted.lock().unwrap().pop();
+    slow_hints_never_hold_an_answer(&fakes, &bridge).await;
 
     // Their mention in a server: without the mention, answered as a reply.
     let mut mention = message(OWNER);
@@ -265,14 +336,27 @@ async fn take_answers_the_owner_over_discords_api() {
     );
     // Only the owner's channel is kept for answers nobody asked for: a
     // member's is sent to only while it's shared.
-    assert!(link_connection_contract::knows_group(
-        &state,
-        "1200000000000000003"
-    ));
-    assert!(!link_connection_contract::knows_group(
-        &state,
-        "1200000000000000005"
-    ));
+    assert!(link_connection_contract::knows_group(&state, "1200000000000000003").unwrap());
+    assert!(!link_connection_contract::knows_group(&state, "1200000000000000005").unwrap());
+    // With `groups = "never"`, nobody is answered there.
+    let never = |update: Value| {
+        link_discord::held::take(Taking {
+            bridge: Bridge {
+                spec: Some(link_connection_contract::policy::Connection {
+                    groups: Some(link_connection_contract::policy::Groups::Never),
+                    ..Default::default()
+                }),
+                ..shared.duplicate()
+            },
+            update,
+        })
+    };
+    never(member.clone()).await.unwrap();
+    assert_eq!(fakes.asked.lock().unwrap().len(), 3, "a member's");
+    let mut owners = member.clone();
+    owners["author"]["id"] = json!(OWNER);
+    never(owners).await.unwrap();
+    assert_eq!(fakes.asked.lock().unwrap().len(), 3, "the owner's");
     // Their direct message isn't shared.
     let mut direct = member;
     direct["guild_id"] = json!(null);
@@ -293,9 +377,70 @@ async fn take_answers_the_owner_over_discords_api() {
     let err = take(blocked).await.unwrap_err();
     assert!(link_connection_contract::reply_refused(&err), "{err:#}");
     assert!(!link_connection_contract::token_refused(&err), "{err:#}");
-    let mut down = message(OWNER);
-    down["channel_id"] = json!(DOWN);
-    if let Err(err) = take(down).await {
+    for channel in [DOWN, BETWEEN, LATE, PASSES, TIMED_OUT, UNKNOWN] {
+        let mut down = message(OWNER);
+        down["channel_id"] = json!(channel);
+        let err = take(down).await.expect_err("its answer was never shown");
         assert!(!link_connection_contract::reply_refused(&err), "{err:#}");
     }
+}
+
+/// Discord takes 2 seconds to show typing, and as long for a reaction:
+/// the agent is asked and its answer posted before then, and the reaction
+/// goes once it was there.
+async fn slow_hints_never_hold_an_answer(fakes: &Fakes, bridge: &Bridge) {
+    // It answers once Discord was asked for both.
+    let hinted = fakes.slow.clone();
+    let harness = link_connection_contract::acp::fake::serve_script(
+        move |_| {
+            let hinted = hinted.clone();
+            Turn::once(async move {
+                link_test_kit::wait::eventually_async(
+                    "typing and a reaction asked for",
+                    std::time::Duration::from_secs(20),
+                    || {
+                        let steps = hinted.lock().unwrap();
+                        ["typing", "PUT"]
+                            .iter()
+                            .all(|hint| steps.iter().any(|step| step == hint))
+                    },
+                )
+                .await;
+                "hi there".to_string()
+            })
+        },
+        |_| Vec::new(),
+        |_| {},
+    )
+    .await;
+    let mut update = message(OWNER);
+    update["channel_id"] = json!(SLOW);
+    link_discord::held::take(Taking {
+        bridge: Bridge {
+            endpoint: harness.endpoint.clone(),
+            spec: Some(link_connection_contract::policy::Connection {
+                working: Some("eyes".into()),
+                ..Default::default()
+            }),
+            ..bridge.duplicate()
+        },
+        update,
+    })
+    .await
+    .unwrap();
+    let mut steps = fakes.slow.lock().unwrap().clone();
+    // The two hints start together, in either order.
+    steps[..2].sort();
+    assert_eq!(
+        steps,
+        [
+            "PUT",
+            "typing",
+            "answer",
+            "PUT shown",
+            "DELETE",
+            "DELETE shown"
+        ]
+    );
+    fakes.posted.lock().unwrap().pop();
 }

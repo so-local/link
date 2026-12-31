@@ -54,8 +54,8 @@ export type Weight = keyof typeof weight;
 /** Letter spacing, in ems: headings are tight. */
 export const tracking = { tight: -0.025 } as const;
 
-/** Corner radii in pixels: an inset, a card, and a pill's round ends. */
-export const radius = { xl: 12, "2xl": 16, full: 9999 } as const;
+/** Corner radii in pixels: a row, a card, a pill whose words may wrap, and a circle. */
+export const radius = { xl: 12, "2xl": 16, "3xl": 24, full: 9999 } as const;
 
 /** Tailwind's shadows, each in its default black at its default opacity. */
 export const shadow = {
@@ -73,12 +73,13 @@ export const shadowOpacity = 0.1;
 /** Background blurs in pixels. */
 export const blur = { md: 12, xl: 24 } as const;
 
-/** A surface: what's under its text, its one-pixel ring, its shadow (and the shadow's color, when not the default) and its blur. */
+/** A surface: what's under its text, its ring (one pixel unless `ringWidth` says two), its shadow (and the shadow's color, when not the default) and its blur. */
 export type Surface = {
   fill: Paint;
   ink: Color;
   radius: keyof typeof radius;
   ring?: Paint;
+  ringWidth?: 1 | 2;
   shadow?: keyof typeof shadow;
   shadowColor?: Paint;
   blur?: keyof typeof blur;
@@ -87,24 +88,70 @@ export type Surface = {
 /** Frosted white cards: nearly solid and strongly blurred, so text reads over the flowers. */
 export const frost: Surface = { fill: ["white", 0.9], ink: "zinc-900", radius: "2xl", ring: ["black", 0.05], shadow: "sm", blur: "xl" };
 
-/** White pills: tabs and buttons, solid white with darker text on hover. */
-export const pill: Surface = { fill: ["white", 0.8], ink: "zinc-700", radius: "full", ring: ["black", 0.05], shadow: "md", shadowColor: ["black", 0.15], blur: "md" };
-export const pillHover: Pick<Surface, "fill" | "ink"> = { fill: "white", ink: "zinc-900" };
+/**
+ * A thing's two states, which never look the same. Highlighted is under
+ * the pointer or focused: solid white with the darkest words, and never a
+ * ring; a row or flat tile inside a card, already on white, takes a faint
+ * gray instead (`highlightedInCard`), so the highlight shows. Selected is
+ * the tab you're on or the pick made: a dark two-pixel ring, which nothing
+ * highlighted wears.
+ */
+export const highlighted = { fill: "white", ink: "zinc-900" } as const satisfies Pick<Surface, "fill" | "ink">;
+export const highlightedInCard = { fill: "zinc-100", ink: "zinc-900" } as const satisfies Pick<Surface, "fill" | "ink">;
+export const selected = { ring: "zinc-900", ringWidth: 2 } as const satisfies Pick<Surface, "ring" | "ringWidth">;
 
-/** The dark pill: the tab you're on and a form's main button. */
-export const current: Surface = { fill: "zinc-900", ink: "white", radius: "full", ring: "zinc-900", shadow: "md", shadowColor: ["black", 0.15] };
-export const currentHover: Pick<Surface, "fill"> = { fill: "zinc-700" };
+/** White pills: tabs and buttons, highlighted under the pointer; the tab you're on is selected, in an app and a website's own navigation alike. */
+export const pill: Surface = { fill: ["white", 0.8], ink: "zinc-700", radius: "3xl", ring: ["black", 0.05], shadow: "md", shadowColor: ["black", 0.15], blur: "md" };
+export const pillHover: Pick<Surface, "fill" | "ink"> = highlighted;
+export const pillSelected: Surface = { ...pill, ...highlighted, ...selected };
 
-/** A box inside a card: an item in its list, or a pick among several, its ring dark when picked. */
-export const inset: Surface = { fill: ["white", 0.7], ink: "zinc-900", radius: "xl", ring: ["zinc-900", 0.1] };
-export const insetPicked: Surface = { ...inset, ring: "zinc-900" };
-export const insetRoom = 16;
+/** The dark pill: a card's main button and its calls to action, so no tab you're on looks like it. */
+export const main: Surface = { fill: "zinc-900", ink: "white", radius: "3xl", ring: "zinc-900", shadow: "md", shadowColor: ["black", 0.15] };
+export const mainHover: Pick<Surface, "fill"> = { fill: "zinc-700" };
+
+/**
+ * An item of a card's list, or a pick among several: flat, with no fill
+ * or ring at rest, so spacing alone sets one row apart from the next and
+ * no box sits inside the card. Highlighted, it turns faint gray; selected, it
+ * takes the dark ring. `rowRoom` is its padding, in pixels.
+ */
+export const row: Surface = { fill: ["white", 0], ink: "zinc-900", radius: "xl" };
+export const rowHover: Surface = { ...row, ...highlightedInCard };
+export const rowSelected: Surface = { ...row, ...selected };
+export const rowRoom = { padX: 12, padY: 8 } as const;
+
+/**
+ * The page grid: cards in as many columns as fit, each at least `least`
+ * pixels wide and `gap` apart, each with `room` pixels of padding and a
+ * summary of at most `lines` lines. On a website's collection of pages,
+ * each item is a card of its own (a tile), beside the page's cards. In a
+ * card, as an app's grid view is, each item is a flat tile instead.
+ */
+export const grid = { least: 224, gap: 16, room: 24, lines: 3 } as const;
+export const tile: Surface = { fill: ["white", 0.85], ink: "zinc-900", radius: "2xl", ring: ["black", 0.05], shadow: "sm", blur: "md" };
+export const tileHover: Surface = { ...tile, ...highlighted, shadow: "md" };
+export const tileSelected: Surface = { ...tile, ...selected };
+
+/**
+ * An item of the page grid inside a card: flat, as a row of a card's list
+ * is, with no fill, ring, or shadow at rest, so no box sits inside the
+ * card. Highlighted, it turns faint gray; selected, it takes the dark ring. Its
+ * padding is a row's, `rowRoom`.
+ */
+export const flatTile: Surface = { fill: ["white", 0], ink: "zinc-900", radius: "xl" };
+export const flatTileHover: Surface = { ...flatTile, ...highlightedInCard };
+export const flatTileSelected: Surface = { ...flatTile, ...selected };
+
+/** How many columns of the page grid fit in `width` pixels, as the websites' `auto-fit` grid lays them. */
+export function gridColumns(width: number): number {
+  return Math.max(1, Math.floor((width + grid.gap) / (grid.least + grid.gap)));
+}
 
 /** How faint a control is while it can't be used. */
 export const disabled = 0.6;
 
 /** A field to type in: white, ringed, a pill on one line and a card's corners when it takes several. */
-export const field: Surface = { fill: "white", ink: "zinc-900", radius: "full", ring: ["zinc-900", 0.15] };
+export const field: Surface = { fill: "white", ink: "zinc-900", radius: "3xl", ring: ["zinc-900", 0.15] };
 export const fieldLines: Surface = { ...field, radius: "2xl" };
 export const fieldRoom = { size: "base", padX: 16, padY: 10 } as const;
 
@@ -131,14 +178,13 @@ export const tones = {
 export type Tone = keyof typeof tones;
 
 /**
- * Two kinds of pill, by what a thing does. What you press, a button or
- * a tab, is raised and solid (`shape`). What you read, a tag in a tone
- * (what's on sale, what a form answered), is flat, see-through and
- * snugger (`tag`), so it never looks pressable. Both at the copy's
- * size, medium; room in pixels.
+ * Actions are raised pills. Short labels are flat tags. Messages are
+ * flat panels with room for paragraphs. Each radius stays bounded when
+ * text wraps; all use the copy's size, with room in pixels.
  */
 export const shape = { size: "base", weight: "medium", padX: 20, padY: 10 } as const;
-export const tag = { size: "base", weight: "medium", padX: 12, padY: 4, radius: "full" } as const;
+export const tag = { size: "base", weight: "medium", padX: 12, padY: 4, radius: "2xl" } as const;
+export const notice = { size: "base", weight: "normal", padX: 16, padY: 16, radius: "xl" } as const;
 
 /** Text by its part: a card's heading, its copy, a quieter line, and a term over its value. */
 export const words = {
@@ -192,7 +238,7 @@ export function paint(p: Paint): string {
 /** A surface's box shadow as CSS, its ring first, as Tailwind stacks them. */
 export function boxShadow(s: Surface): string | undefined {
   const layers: string[] = [];
-  if (s.ring) layers.push(`0 0 0 1px ${paint(s.ring)}`);
+  if (s.ring) layers.push(`0 0 0 ${s.ringWidth ?? 1}px ${paint(s.ring)}`);
   if (s.shadow) {
     const color = paint(s.shadowColor ?? ["black", shadowOpacity]);
     for (const [x, y, b, spread] of shadow[s.shadow]) layers.push(`${x}px ${y}px ${b}px ${spread}px ${color}`);

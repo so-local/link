@@ -23,6 +23,8 @@ pub fn lnk_aws(dir: &Path, aws: &Path) -> Command {
         .env("LNK_SERVICES", "off")
         .envs(link_test_kit::keychain::isolated(&dir.join("home")))
         .env("LNK_AWS", aws)
+        // As `lnk cloud connect` runs it.
+        .env(link_cloud_contract::CONNECTING, "1")
         .env("PATH", "/usr/bin:/bin")
         // The shell's own AWS settings must not reach the account's CLI.
         .env("AWS_PROFILE", "someone-else")

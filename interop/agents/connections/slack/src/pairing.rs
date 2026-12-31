@@ -46,7 +46,7 @@ impl Pairing {
         mut progress: impl FnMut(PairingProgress),
     ) -> anyhow::Result<(String, String, String)> {
         let waiting = async {
-            while let Some(incoming) = crate::socket::event(&mut self.socket).await? {
+            while let Some(incoming) = crate::socket::event(&mut self.socket, |_| {}).await? {
                 let payload = match incoming {
                     crate::socket::Event::Connected => {
                         progress(PairingProgress::Connected);

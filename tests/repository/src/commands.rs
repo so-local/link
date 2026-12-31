@@ -1,7 +1,7 @@
 //! One verb per meaning: a command's last word is `verbs.toml`'s lifecycle
 //! pairs, `list`, `show`, `check`, `run`, or an `[[allowed]]` word with its
-//! reason; no word is `[banned]` and no flag is a `[banned_flags]` one or
-//! spells a banned word; and no group pairs lifecycle verbs across (`create` with
+//! reason; no word is `[banned]`, unless it's a thing's name in `[[nouns]]`
+//! and not last; no flag is a `[banned_flags]` one or spells a banned word; and no group pairs lifecycle verbs across (`create` with
 //! `remove`, `add` with `delete`). The commands are each module's declared
 //! ones (`actions.toml`), hidden ones included. The parser inventory
 //! requires every released program to declare them. Commands still to be
@@ -24,6 +24,10 @@ pub struct Verbs {
     /// The other words a command may end in, each group with its reason.
     #[serde(default)]
     pub allowed: Vec<Allowed>,
+    /// Banned verbs that are also the name of a thing, each group with its
+    /// reason: allowed in a command anywhere but its last word.
+    #[serde(default)]
+    pub nouns: Vec<Allowed>,
     /// Banned words, with what to say instead.
     pub banned: BTreeMap<String, String>,
     /// Banned flag names, with what to say instead.
@@ -39,6 +43,8 @@ pub struct Extra {
     #[serde(default)]
     pub allowed: Vec<Allowed>,
     #[serde(default)]
+    pub nouns: Vec<Allowed>,
+    #[serde(default)]
     pub held: BTreeMap<String, BTreeSet<String>>,
 }
 
@@ -48,6 +54,7 @@ impl Verbs {
     #[must_use]
     pub fn extended(mut self, extra: Extra) -> Self {
         self.allowed.extend(extra.allowed);
+        self.nouns.extend(extra.nouns);
         self.held = extra.held;
         self
     }
@@ -57,6 +64,11 @@ impl Verbs {
         self.pairs.iter().flatten().any(|w| w == word)
             || self.alone.iter().any(|w| w == word)
             || self.allowed.iter().any(|group| group.words.contains(word))
+    }
+
+    /// Whether `word` names a thing, so commands about it may follow it.
+    fn names(&self, word: &str) -> bool {
+        self.nouns.iter().any(|group| group.words.contains(word))
     }
 }
 
@@ -169,8 +181,12 @@ fn hits(verbs: &Verbs, commands: &[Command]) -> BTreeSet<String> {
     let mut by_parent: BTreeMap<&[String], BTreeSet<&str>> = BTreeMap::new();
     for command in commands {
         let name = command.words.join(" ");
-        let words = command.words.iter().skip(command.named);
-        for word in words.flat_map(|word| word.split('-')) {
+        let last = command.words.len().saturating_sub(1);
+        let words = command.words.iter().enumerate().skip(command.named);
+        let verbs_said = words
+            .filter(|(at, word)| *at == last || !verbs.names(word))
+            .flat_map(|(_, word)| word.split('-'));
+        for word in verbs_said {
             if let Some(instead) = verbs.banned.get(word) {
                 found.insert(format!("{name}: `{word}` is no verb, say {instead}"));
             }
@@ -302,6 +318,19 @@ mod tests {
         assert!(hits(&rule(), &named).is_empty());
         let found = hits(&rule(), &commands(&["sandbox-new run"]));
         assert_eq!(found.len(), 1, "{found:?}");
+    }
+
+    /// A banned verb that also names a thing may come before what's done to
+    /// it, and is still no verb itself.
+    #[test]
+    fn a_noun_that_spells_a_banned_verb_is_no_hit_until_its_last() {
+        let extra = "[[nouns]]\nreason = \"A rule that refuses\"\nwords = [\"deny\"]\n";
+        let verbs = rule().extended(toml::from_str(extra).unwrap());
+        assert!(hits(&verbs, &commands(&["safe deny add", "safe deny remove"])).is_empty());
+        for name in ["safe deny", "safe user deny", "safe deny forget"] {
+            assert_eq!(hits(&verbs, &commands(&[name])).len(), 1, "{name}");
+        }
+        assert_eq!(hits(&rule(), &commands(&["safe deny add"])).len(), 1);
     }
 
     #[test]

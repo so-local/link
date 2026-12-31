@@ -1,7 +1,6 @@
 # Output
 
-`lnk output` shows how Local Link's commands look in a terminal and
-changes it: color, emphasis, links, symbols, and the line width. Each
+**Output controls how Local Link's commands look in a terminal.** `lnk output` shows and changes color, emphasis, links, symbols, and the line width. Each
 setting is kept in your settings file, and each is also a variable that
 wins over the file while it's set.
 

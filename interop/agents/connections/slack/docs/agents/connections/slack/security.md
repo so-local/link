@@ -1,6 +1,6 @@
 # Security
 
-How a push from Slack is checked on [a machine that packs agents](guide.md#when-slack-pushes-its-messages),
+How a push from Slack is checked on [a machine that packs agents](more/delivery.md),
 beyond what every webhook's secret gets, which Link's [Credentials](../../../../../../../../modules/security/docs/config/credentials/webhook.md) page covers. At home the app runs in Socket Mode, and nothing listens.
 
 ## Pairing the owner

@@ -3,6 +3,7 @@
 use anyhow::Context;
 #[cfg(target_os = "linux")]
 use anyhow::ensure;
+use link_sandbox_contract::constants::RUN_ENDS;
 use link_sandbox_contract::owner_network::OwnerNetwork;
 #[cfg(target_os = "linux")]
 use tokio::net::TcpListener;
@@ -10,43 +11,27 @@ use tokio::net::TcpListener;
 #[cfg(target_os = "linux")]
 use crate::filter::Filter;
 
-/// This process's limit of open files before [`raise_open_files`], which
-/// the program it runs gets back.
-static OPEN_FILES: std::sync::OnceLock<libc::rlimit> = std::sync::OnceLock::new();
+/// What starts the name of a variable a run gives its program and not the
+/// programs of Link's in front of it, which read a variable of that name
+/// themselves: this proxy gives it to the program as its own.
+pub const GIVEN: &str = "LNK_SANDBOX_GIVEN_";
 
-/// Raises this process's limit of open files to its hard limit (macOS:
-/// at most 10240, the most it takes), since each proxied connection
-/// holds two or three: a Mac's default of 256 is a few dozen downloads
-/// at once.
+/// Raises this process's limit of open files as far as it goes, since each
+/// proxied connection holds two or three: a Mac's default of 256 is a few
+/// dozen downloads at once. The program it runs gets back what it had.
 pub fn raise_open_files() {
-    let mut limit = libc::rlimit {
-        rlim_cur: 0,
-        rlim_max: 0,
-    };
-    // SAFETY: `limit` is a valid rlimit for the call to fill.
-    if unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) } != 0 {
-        return;
-    }
-    let before = limit;
-    let most = match cfg!(target_os = "macos") {
-        true => limit.rlim_max.min(10240),
-        false => limit.rlim_max,
-    };
-    if most <= limit.rlim_cur {
-        return;
-    }
-    limit.rlim_cur = most;
-    // SAFETY: `limit` is a valid rlimit.
-    if unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) } == 0 {
-        let _ = OPEN_FILES.set(before);
-    }
+    link_format::Reported::reported(
+        link_secretive::process::raise_open_files(libc::RLIM_INFINITY),
+        "raise the proxy's limit of open files",
+    );
 }
 
 /// Runs `argv`, the program this proxy is in front of, and returns its
 /// exit code. A stop sent here (SIGTERM, SIGHUP) is passed on to it, the
-/// terminal's own reach it directly, and it's sent SIGTERM should this
-/// process end first: with no sandbox around it, nothing else would
-/// stop it with its proxy.
+/// terminal's own reach it directly, and it's killed once
+/// [`RUN_ENDS`] has passed since a
+/// SIGTERM. It's killed with its group should this process end first:
+/// with no sandbox around it, nothing else would stop it with its proxy.
 pub async fn run(argv: &[String]) -> anyhow::Result<i32> {
     run_at(argv, &Default::default()).await
 }
@@ -57,17 +42,28 @@ pub async fn run_at(
     argv: &[String],
     env: &std::collections::BTreeMap<String, String>,
 ) -> anyhow::Result<i32> {
+    run_within(argv, env, RUN_ENDS).await
+}
+
+/// [`run_at`], its program given `ends` to end once this is asked to stop.
+async fn run_within(
+    argv: &[String],
+    env: &std::collections::BTreeMap<String, String>,
+    ends: std::time::Duration,
+) -> anyhow::Result<i32> {
     let mut command = command(argv)?;
     command.envs(env);
-    link_secretive::process::ends_with_parent(command.as_std_mut(), libc::SIGTERM);
+    link_secretive::process::watched_by_parent(command.as_std_mut(), libc::SIGKILL)
+        .context("watching for this proxy's own end")?;
     let mut child = command
         .spawn()
         .with_context(|| format!("running {}", argv[0]))?;
-    let _group = Group::of(child.id().context("the program has no process ID")?);
+    let mut group = Group::of(child.id().context("the program has no process ID")?, ends);
     let status = child
         .wait()
         .await
         .with_context(|| format!("running {}", argv[0]))?;
+    group.finish()?;
     Ok(status.code().unwrap_or(1))
 }
 
@@ -84,7 +80,8 @@ struct Group {
 }
 
 impl Group {
-    fn of(id: u32) -> Self {
+    fn of(id: u32, ends: std::time::Duration) -> Self {
+        link_secretive::process::kill_once_asked(ends);
         link_secretive::process::stand_in_front_group(
             id,
             link_secretive::process::Terminal::Passed,
@@ -99,35 +96,136 @@ impl Group {
             // SAFETY: id is a group created for this child, never 0 or 1.
             unsafe { libc::kill(-id, libc::SIGCONT) };
         }
-        let reaper = link_secretive::process::reap_adopted(
+        let reaper = match link_secretive::process::reap_adopted(
             id as u32,
             link_sandbox_contract::constants::REAP_INTERVAL,
-        );
+            |error| link_format::aside_failed("reap abandoned child processes", &error),
+        ) {
+            Ok(reaper) => Some(reaper),
+            Err(why) => {
+                link_format::aside_failed("start reaping abandoned child processes", &why);
+                None
+            }
+        };
         Self {
             id,
             terminal,
-            reaper: Some(reaper),
+            reaper,
         }
     }
 }
 
+impl Group {
+    /// Complete cleanup once. Ordinary exits return errors; Drop invokes
+    /// the same path and logs errors during cancellation or unwinding.
+    fn finish(&mut self) -> anyhow::Result<()> {
+        if self.id == 0 {
+            return Ok(());
+        }
+        let mut errors = Vec::new();
+        if let Some(reaper) = self.reaper.take()
+            && let Err(error) = reaper.finish()
+        {
+            errors.push(anyhow::Error::new(error).context("reaping abandoned child processes"));
+        }
+        let id = std::mem::replace(&mut self.id, 0);
+        if id > 1 {
+            let can_wait = match stop_group(id) {
+                Ok(()) => true,
+                Err(error) => {
+                    errors.push(error.context(format!("stopping the run's process group {id}")));
+                    false
+                }
+            };
+            if can_wait {
+                loop {
+                    // SAFETY: this run's own child; one already reaped
+                    // answers ECHILD, as on an ordinary exit.
+                    if unsafe { libc::waitpid(id, std::ptr::null_mut(), 0) } >= 0 {
+                        break;
+                    }
+                    let error = std::io::Error::last_os_error();
+                    match error.raw_os_error() {
+                        Some(libc::EINTR) => continue,
+                        Some(libc::ECHILD) => break,
+                        _ => {
+                            errors.push(
+                                anyhow::Error::new(error)
+                                    .context(format!("reaping the run's process {id}")),
+                            );
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+        // The group's number is free from here, and may name another's.
+        link_secretive::process::stand_aside();
+        // Its program may have left a sandbox outside the run's group, and,
+        // where this run was asked to stop or is a service's own, nothing
+        // of it goes on: once a service's run has ended, no stop finds what
+        // it left.
+        let whole = link_secretive::process::asked_to_stop()
+            || link_service::apart::Apart::here()
+                .map(|apart| apart.is_this())
+                .unwrap_or_else(|error| {
+                    errors.push(error.context("telling whether this run is a service's"));
+                    false
+                });
+        let left = match whole {
+            // But for what Link started to outlive it, another agent's.
+            true => link_service::apart::end_all_left(|_| Ok(false)),
+            false => {
+                link_secretive::process::end_left(link_sandbox_contract::constants::BUBBLEWRAP)
+                    .map_err(anyhow::Error::from)
+            }
+        };
+        if let Err(error) = left {
+            errors.push(error.context("ending what the run left running"));
+        }
+        if let Some(ours) = self.terminal.take() {
+            foreground_group(ours);
+        }
+        let mut errors = errors.into_iter();
+        let Some(mut error) = errors.next() else {
+            return Ok(());
+        };
+        for more in errors {
+            error = error.context(format!("another cleanup step failed: {more:#}"));
+        }
+        Err(error)
+    }
+}
+
+/// Kills what's left of the run's group `id`. One with nothing left isn't
+/// an error.
+fn stop_group(id: libc::pid_t) -> anyhow::Result<()> {
+    // SAFETY: only this run's group, never group -1.
+    if unsafe { libc::kill(-id, libc::SIGKILL) } == 0 {
+        return Ok(());
+    }
+    let error = std::io::Error::last_os_error();
+    if error.raw_os_error() == Some(libc::ESRCH) {
+        return Ok(());
+    }
+    // A Mac refuses to signal a group whose programs have all ended and
+    // aren't reaped yet.
+    #[cfg(target_os = "macos")]
+    if error.raw_os_error() == Some(libc::EPERM) && link_service::group_ended(id)? {
+        return Ok(());
+    }
+    Err(error.into())
+}
+
 impl Drop for Group {
     fn drop(&mut self) {
-        // What's left is reaped below, by the one that ends it.
-        drop(self.reaper.take());
-        if self.id > 1 {
-            // SAFETY: only this run's group. In particular, never group -1.
-            unsafe { libc::kill(-self.id, libc::SIGKILL) };
-            // Its leader reaped, where it isn't yet: only once it has ended
-            // is what it left running this process's child, to end below.
-            // SAFETY: waits for this run's own child, the group's leader;
-            // one already reaped answers at once.
-            unsafe { libc::waitpid(self.id, std::ptr::null_mut(), 0) };
-        }
-        // And what its program left outside its group, handed here.
-        link_secretive::process::end_left(link_sandbox_contract::constants::BUBBLEWRAP);
-        if let Some(ours) = self.terminal {
-            foreground_group(ours);
+        if let Err(error) = self.finish() {
+            // An error or cancellation already has its caller's result;
+            // report cleanup separately without replacing that failure.
+            link_format::aside_failed(
+                "finish the sandbox's process cleanup",
+                &format!("{error:#}"),
+            );
         }
     }
 }
@@ -191,12 +289,18 @@ pub async fn run_with_dns(argv: &[String], bwrap: usize, filter: Filter) -> anyh
     let mut child = command
         .spawn()
         .with_context(|| format!("running {}", argv[0]))?;
-    let _group = Group::of(child.id().context("the program has no process ID")?);
+    let mut group = Group::of(
+        child.id().context("the program has no process ID")?,
+        RUN_ENDS,
+    );
     drop((info_write, block_read));
     let sockets = tokio::task::spawn_blocking(move || {
         let sockets = crate::dns::sockets(std::fs::File::from(info_read));
         // Whatever came of it, the sandbox goes on.
-        let _ = std::io::Write::write_all(&mut std::fs::File::from(block_write), b"x");
+        link_format::Reported::reported(
+            std::io::Write::write_all(&mut std::fs::File::from(block_write), b"x"),
+            "tell the parent the proxy is ready",
+        );
         sockets
     })
     .await?;
@@ -223,6 +327,7 @@ pub async fn run_with_dns(argv: &[String], bwrap: usize, filter: Filter) -> anyh
         .wait()
         .await
         .with_context(|| format!("running {}", argv[0]))?;
+    group.finish()?;
     Ok(status.code().unwrap_or(1))
 }
 
@@ -267,13 +372,35 @@ fn new_session(command: &mut std::process::Command) {
 /// `argv` as a command, its limit of open files as this process's was.
 fn command(argv: &[String]) -> anyhow::Result<tokio::process::Command> {
     let (program, args) = argv.split_first().context("nothing to run")?;
+    link_secretive::process::adopt_children()
+        .context("preparing to adopt the program's descendants")?;
     let mut command = tokio::process::Command::from(link_secretive::process::carried(program));
     // The owner's network is this proxy's way out and its tools', never
     // the program's: it leaves only through this proxy.
     command.env_remove(OwnerNetwork::carried_name());
+    // What the run gave the program alone, under its own name from here:
+    // one named as a secret is, this process took out of its own.
+    let set = command.as_std().get_envs();
+    let set = set.filter_map(|(name, value)| Some((name.to_owned(), value?.to_owned())));
+    let mine = std::env::vars_os()
+        .filter_map(|(name, _)| name.to_str()?.starts_with(GIVEN).then_some(name))
+        .filter_map(|name| std::env::var_os(&name).map(|value| (name, value)));
+    let given: Vec<_> = mine.chain(set).collect();
+    for (carried, value) in given {
+        if let Some(name) = carried.to_str().and_then(|name| name.strip_prefix(GIVEN)) {
+            command.env_remove(&carried);
+            command.env(name, value);
+        }
+    }
+    // Where a part of this program leaves why it failed is told to such a
+    // part alone, never to what it stands in front of.
+    let own = link_secretive::process::program().and_then(|exe| exe.canonicalize());
+    if !own.is_ok_and(|own| own == std::path::Path::new(program)) {
+        command.env_remove(link_format::INNER);
+    }
     // The program's limit is its own, as it was: some still use
     // `select`, which takes no descriptor past 1023.
-    if let Some(&limit) = OPEN_FILES.get() {
+    if let Some(limit) = link_secretive::process::open_files_before() {
         // SAFETY: setrlimit is async-signal-safe, and `limit` is a copy.
         unsafe {
             command.pre_exec(move || {
@@ -296,6 +423,78 @@ fn command(argv: &[String]) -> anyhow::Result<tokio::process::Command> {
 
 #[cfg(test)]
 mod tests {
+    /// As a run's program ends, what it started may have ended too and not
+    /// be reaped yet. A Mac refuses to signal such a group, and nothing in
+    /// it is left to stop.
+    #[test]
+    fn a_group_of_finished_programs_is_stopped_already() {
+        use std::os::unix::process::CommandExt;
+        let home = link_test_kit::TempDir::new("finished-group");
+        let leader = link_test_kit::ChildGroup::spawn(
+            link_test_kit::env::command("sleep", &home).arg("300"),
+        )
+        .unwrap();
+        let group = leader.id() as libc::pid_t;
+        let mut other = link_test_kit::env::command("sh", &home)
+            .args(["-c", "exit 0"])
+            .process_group(group)
+            .spawn()
+            .unwrap();
+        drop(leader);
+        link_test_kit::eventually(
+            "the group's other program finished",
+            std::time::Duration::from_secs(10),
+            || {
+                // SAFETY: a zeroed record the call fills; WNOWAIT leaves the
+                // child for `wait` below.
+                let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+                let options = libc::WEXITED | libc::WNOHANG | libc::WNOWAIT;
+                // SAFETY: this test's own child, and a record of its size.
+                let seen = unsafe { libc::waitid(libc::P_PID, other.id(), &mut info, options) };
+                assert_eq!(seen, 0, "{}", std::io::Error::last_os_error());
+                // SAFETY: the record waitid filled.
+                unsafe { info.si_pid() != 0 }
+            },
+        );
+        let stopped = super::stop_group(group);
+        other.wait().unwrap();
+        stopped.unwrap();
+    }
+
+    /// A program can fork and orphan a child before spawn returns. The
+    /// proxy must already adopt when its command is ready to start.
+    /// Read the kernel flag before launching anything, so a regression
+    /// neither races with a child nor leaves orphans for the machine's init.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn the_proxy_adopts_before_its_program_can_start() {
+        let adopting = || {
+            let mut yes: libc::c_int = 0;
+            // SAFETY: GET only writes this process's setting to yes.
+            assert_eq!(
+                unsafe {
+                    libc::prctl(
+                        libc::PR_GET_CHILD_SUBREAPER,
+                        &mut yes as *mut libc::c_int,
+                        0,
+                        0,
+                        0,
+                    )
+                },
+                0,
+                "reading the proxy's adoption setting: {}",
+                std::io::Error::last_os_error()
+            );
+            yes != 0
+        };
+        assert!(!adopting(), "the isolated test already adopts children");
+        let _command = super::command(&["/bin/true".into()]).unwrap();
+        assert!(
+            adopting(),
+            "the program can start before the proxy adopts its orphans"
+        );
+    }
+
     /// What a run's program leaves running as it ends is handed to its
     /// proxy, the subreaper: each that ends is reaped while the run goes
     /// on, never left a zombie of a proxy that runs for days.
@@ -316,7 +515,8 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let run = runtime.spawn(async move { super::run(&argv).await });
+        let mut run = runtime.spawn(async move { super::run(&argv).await });
+        let mut ended = None;
         let pids = dir.path().join("pids");
         let reaped = |pid: &str| !std::path::Path::new(&format!("/proc/{pid}")).exists();
         link_test_kit::wait::eventually(
@@ -327,13 +527,99 @@ mod tests {
                 let left: Vec<&str> = pids.split_whitespace().filter(|pid| !reaped(pid)).collect();
                 match left.is_empty() {
                     true => Ok(()),
-                    false => Err(format!("still there: {left:?}")),
+                    false => {
+                        if ended.is_none() && run.is_finished() {
+                            ended = Some(match runtime.block_on(&mut run) {
+                                Ok(Ok(code)) => format!("exit {code}"),
+                                Ok(Err(error)) => format!("run failed: {error:#}"),
+                                Err(error) => format!("joining the run failed: {error:#}"),
+                            });
+                        }
+                        let status: Vec<String> = left
+                            .iter()
+                            .map(
+                                |pid| match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                                    Ok(stat) => match stat.rsplit_once(')') {
+                                        Some((_, fields)) => format!(
+                                            "{pid} state/parent {:?}",
+                                            fields.split_whitespace().take(2).collect::<Vec<_>>()
+                                        ),
+                                        None => format!("{pid}: malformed process record"),
+                                    },
+                                    Err(error) => format!("{pid}: reading process state: {error}"),
+                                },
+                            )
+                            .collect();
+                        Err(format!(
+                            "still there: {left:?}; observer {}; {status:?}; run outcome {ended:?}",
+                            std::process::id(),
+                        ))
+                    }
                 }
             },
+        );
+        assert!(
+            ended.is_none(),
+            "the run ended before its release: {ended:?}"
         );
         std::fs::write(dir.path().join("done"), "").unwrap();
         let code = runtime.block_on(run).unwrap().unwrap();
         assert_eq!(code, 0);
+    }
+
+    /// A stop ends a run whose program ignores it, and what that started
+    /// in a session of its own, once the program's time to end is up: the
+    /// proxy does it, whose own stop would reach neither.
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn a_program_that_ignores_a_stop_ends_with_its_time() {
+        if !link_test_kit::gate::program("/usr/bin/python3", &["-Ic", ""]) {
+            return;
+        }
+        let dir = link_test_kit::TempDir::new("ignores-stop");
+        let script = r#"
+import os, signal, sys, time
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+ready, told = os.pipe()
+if os.fork() == 0:
+    os.setsid()
+    os.write(told, b"y")
+else:
+    os.read(ready, 1)
+    with open(sys.argv[1] + ".part", "w") as said:
+        said.write(str(os.getpid()))
+    os.rename(sys.argv[1] + ".part", sys.argv[1])
+time.sleep(120)
+"#;
+        let ready = dir.path().join("ready");
+        let argv: Vec<String> = ["/usr/bin/python3", "-Ic", script]
+            .map(String::from)
+            .into_iter()
+            .chain([ready.display().to_string()])
+            .collect();
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let run = runtime.spawn(async move {
+            super::run_within(
+                &argv,
+                &Default::default(),
+                std::time::Duration::from_secs(1),
+            )
+            .await
+        });
+        let ten = std::time::Duration::from_secs(10);
+        link_test_kit::wait::appears("the program to run", &ready, ten);
+        // SAFETY: a stop to this test's own process, whose handler passes
+        // it on.
+        unsafe { libc::kill(std::process::id() as libc::pid_t, libc::SIGTERM) };
+        link_test_kit::wait::eventually("the run to end", ten, || run.is_finished().then_some(()));
+        runtime.block_on(run).unwrap().unwrap();
+        // Every process it left would be this one's child, its subreaper.
+        // SAFETY: only asks whether this process has a child.
+        let left = unsafe { libc::waitpid(-1, std::ptr::null_mut(), libc::WNOHANG) };
+        assert_eq!(left, -1, "a process of the run's is left");
     }
 
     /// A run started in a session of its own leads it, with no

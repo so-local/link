@@ -85,6 +85,20 @@ fn an_account_is_what_its_adapter_describes() {
         0o600
     );
 
+    // A name written another way is the same account, and is said.
+    let again = lnk_cloud(&home, &bin)
+        .args(["connect", "fake", "--name", "Work"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&again.stderr);
+    assert!(again.status.success(), "{said}");
+    assert!(said.contains("Named work"), "{said}");
+    let shown = lnk_cloud(&home, &bin)
+        .args(["show", "WORK", "--json"])
+        .output()
+        .unwrap();
+    assert!(shown.status.success());
+
     let env = lnk_cloud(&home, &bin)
         .args(["env", "work", "--json"])
         .output()
@@ -373,4 +387,205 @@ fn an_adapters_refusal_is_the_connects_whole_answer() {
     assert!(stderr.contains("signing in needs a terminal"), "{stderr}");
     assert!(!stderr.contains("didn't finish"), "{stderr}");
     assert!(!stderr.contains("try again"), "{stderr}");
+}
+
+/// An account connected again on another cloud leaves nothing behind: the
+/// first cloud's adapter is told, and removes what it kept for it. A
+/// refused one tells it nothing.
+#[test]
+fn an_account_replaced_by_another_clouds_is_forgotten_by_its_own() {
+    let dir = TempDir::new("connect-another-kind");
+    let home = dir.join("home");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    for kind in ["moon", "mars"] {
+        link_test_kit::write_program(
+            &bin.join(format!("lnk-{kind}")),
+            format!(
+                "#!/bin/sh\necho \"$1\" >> {log}\n\
+                 case \"$1\" in\n\
+                 connect) [ -f {refuse} ] && exit 2\n\
+                 echo '{{\"name\": \"work\", \"kind\": \"{kind}\", \"place\": \"{kind}-1\"}}' ;;\n\
+                 disconnect) cat >> {log}; echo '{{}}' ;;\n\
+                 *) exit 1 ;;\nesac\n",
+                log = dir.join(kind).display(),
+                refuse = dir.join("refuse").display(),
+            ),
+        )
+        .unwrap();
+    }
+    let connect = |kind: &str| {
+        lnk_cloud(&home, &bin)
+            .args(["connect", kind, "--name", "work"])
+            .output()
+            .unwrap()
+    };
+    let told = || std::fs::read_to_string(dir.join("moon")).unwrap();
+    assert!(connect("moon").status.success());
+    assert!(connect("moon").status.success());
+    std::fs::write(dir.join("refuse"), "").unwrap();
+    assert!(!connect("mars").status.success());
+    std::fs::remove_file(dir.join("refuse")).unwrap();
+    assert!(!told().contains("disconnect"), "{}", told());
+    assert!(connect("mars").status.success());
+    assert!(told().contains("disconnect"), "{}", told());
+    assert!(told().contains("moon-1"), "{}", told());
+}
+
+/// Connecting an account again lets its adapter remove the credential
+/// file it had only once the account is saved with the new one, and one
+/// that couldn't be saved leaves the old one, removing its own.
+#[test]
+fn a_replaced_credential_file_goes_once_the_new_one_is_saved() {
+    let dir = TempDir::new("connect-replaced");
+    let home = dir.join("home");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    link_test_kit::write_program(
+        &bin.join("lnk-fake"),
+        "#!/bin/sh\nd=$(dirname \"$0\")/..\n[ \"$1\" = disconnect ] && { \
+         sed 's/.*\"KEY\":\"\\([^\"]*\\)\".*/\\1/' >> \"$d/forgotten\"; echo >> \"$d/forgotten\"; echo '{}'; exit 0; }\n\
+         echo x >> \"$d/count\"; n=$(wc -l < \"$d/count\" | tr -d ' ')\n\
+         echo '{\"name\": \"work\", \"kind\": \"fake\", \"place\": \"moon-1\", \
+         \"settings\": {\"KEY\": \"/kept/'$n'\"}, \"env\": {\"FAKE_SECRET\": \"s3cret\"}}'\n",
+    )
+    .unwrap();
+    let security = link_test_kit::keychain::stand_in(&dir);
+    let connect = || {
+        lnk_cloud(&home, &bin)
+            .env("LNK_SECURITY", &security)
+            .args(["connect", "fake", "--name", "work"])
+            .output()
+            .unwrap()
+    };
+    let forgotten = || -> Vec<String> {
+        let said = std::fs::read_to_string(dir.join("forgotten")).unwrap_or_default();
+        said.split_whitespace().map(str::to_string).collect()
+    };
+    assert!(connect().status.success());
+    assert_eq!(forgotten(), Vec::<String>::new());
+    assert!(connect().status.success());
+    assert_eq!(forgotten(), ["/kept/1"]);
+
+    // A Keychain that gives secrets and takes none: the account isn't
+    // saved.
+    let full = dir.join("security-full");
+    link_test_kit::write_program(
+        &full,
+        format!(
+            "#!/bin/sh\n[ \"$1\" = -i ] && {{ cat > /dev/null; exit 36; }}\nexec {} \"$@\"\n",
+            security.display()
+        ),
+    )
+    .unwrap();
+    let refused = lnk_cloud(&home, &bin)
+        .env("LNK_SECURITY", &full)
+        .args(["connect", "fake", "--name", "work"])
+        .output()
+        .unwrap();
+    assert!(!refused.status.success(), "{refused:?}");
+    assert_eq!(forgotten(), ["/kept/1", "/kept/3"]);
+}
+
+/// The adapter is told that `lnk cloud connect` runs it: it prints an
+/// account, its keys in it, to nothing else.
+#[test]
+fn an_adapter_is_told_what_connects_it() {
+    let dir = TempDir::new("connect-told");
+    let home = dir.join("home");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    link_test_kit::write_program(
+        &bin.join("lnk-fake"),
+        format!(
+            "#!/bin/sh\n[ -n \"${}\" ] || exit 2\n\
+             echo '{{\"name\": \"work\", \"kind\": \"fake\", \"place\": \"moon-1\"}}'\n",
+            link_cloud_contract::CONNECTING
+        ),
+    )
+    .unwrap();
+    let output = lnk_cloud(&home, &bin)
+        .args(["connect", "fake", "--name", "work"])
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{said}");
+}
+
+/// Another account is connected under a name of its own: without one it
+/// would take the place of the account named after its kind.
+#[test]
+fn another_account_is_offered_a_name() {
+    let dir = TempDir::new("connect-another");
+    let home = dir.join("home");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    link_test_kit::write_program(
+        &bin.join("lnk-fake"),
+        "#!/bin/sh\necho '{\"name\": \"fake\", \"kind\": \"fake\", \"place\": \"moon-1\"}'\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = lnk_cloud(&home, &bin).args(args).output().unwrap();
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let connected = run(&["connect", "fake"]);
+    let said = run(&["list"]);
+    assert!(said.contains("connect another"), "{connected}{said}");
+    assert!(
+        said.contains("lnk cloud connect <kind> --name <name>"),
+        "{said}"
+    );
+    let said = run(&["show", "work"]);
+    assert!(
+        said.contains("lnk cloud connect aws --name <name>"),
+        "{said}"
+    );
+}
+
+/// A cloud whose adapter is `lnk-lab-cloud` goes by `lab`: that's what a
+/// person types, what its account is called and what they're shown. The
+/// account keeps its adapter's kind, which other modules run it by.
+#[test]
+fn a_cloud_is_connected_by_its_word() {
+    let dir = TempDir::new("connect-word");
+    let home = dir.join("home");
+    let bin = dir.join("bin");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&bin).unwrap();
+    // As an adapter does, it names the account what --name says, and
+    // answers every other command with a reply.
+    link_test_kit::write_program(
+        &bin.join("lnk-lab-cloud"),
+        "#!/bin/sh\n[ \"$1\" = connect ] || { cat >/dev/null; echo '{}'; exit; }\necho \"{\\\"name\\\": \\\"$3\\\", \\\"kind\\\": \\\"lab-cloud\\\", \\\"place\\\": \\\"moon-1\\\"}\"\n",
+    )
+    .unwrap();
+    let run = |args: &[&str]| {
+        let output = lnk_cloud(&home, &bin).args(args).output().unwrap();
+        let said = String::from_utf8_lossy(&output.stderr).into_owned()
+            + &String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{args:?}: {said}");
+        said
+    };
+    for typed in ["lab", "lab-cloud"] {
+        let connected = run(&["connect", typed]);
+        assert!(!connected.contains("lab-cloud"), "{connected}");
+        for shown in [run(&["list"]), run(&["show", "lab"])] {
+            assert!(shown.contains("lab"), "{shown}");
+            assert!(!shown.contains("lab-cloud"), "{shown}");
+        }
+        let output = lnk_cloud(&home, &bin)
+            .args(["env", "lab", "--json"])
+            .output()
+            .unwrap();
+        let kept: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(kept["kind"], "lab-cloud");
+        let forgot = run(&["disconnect", "lab"]);
+        assert!(forgot.contains("lnk cloud connect lab"), "{forgot}");
+        assert!(!forgot.contains("lab-cloud"), "{forgot}");
+    }
 }

@@ -1,0 +1,10 @@
+# That an approved call was handed over.
+schema = 1
+kind = "approved call"
+current = 1
+command = "lnk agent"
+
+[[files]]
+location = "lnk.approvals"
+path = "*/open/*.started.json"
+encoding = "json"

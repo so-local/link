@@ -2,8 +2,8 @@
 
 > Tools That Make Local Link Easier to Use
 
-**Tooling is what developers use around Local Link to make it easier
-to use.** Its tools keep a program to the folders and hosts you allow,
+**Tooling is the sandbox and the programs you use around Local Link.**
+Its tools keep a program to the folders and hosts you allow,
 measure what each agent costs, read this manual offline, build Local
 Link's programs into one signed folder, carry agents' state in one
 file, and turn a failure into a bug report. Each tool is a module of its
@@ -70,3 +70,8 @@ private, for you to read and paste.
 ```sh
 lnk issue create
 ```
+
+## Fix a Command That Refused
+
+[Troubleshooting](../../../../core/cli/docs/tooling/troubleshooting.md) says what each of `lnk`'s own errors means and how to fix it. The error
+itself also names the next command to try.

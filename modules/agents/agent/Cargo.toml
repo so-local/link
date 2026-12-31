@@ -123,6 +123,9 @@ workspace = true
 [dependencies.link-memory-tool-contract]
 workspace = true
 
+[dependencies.link-notepad-tool-contract]
+workspace = true
+
 [dependencies.link-scheduler-tool-contract]
 workspace = true
 
@@ -144,6 +147,10 @@ workspace = true
 [dependencies.link-service]
 workspace = true
 
+[dev-dependencies.tokio]
+workspace = true
+features = ["test-util"]
+
 [dev-dependencies]
 # Reading what an archive holds, in the archive tests.
 flate2 = "1"
@@ -151,6 +158,8 @@ link-archive.workspace = true
 # A harness's ACP, faked, for the bridge's tests.
 link-connection-contract = { workspace = true, features = ["test-support"] }
 link-test-kit.workspace = true
+# What an agent notes after a switch, with the tool that notes it.
+link-notepad-tool.workspace = true
 link-agent-contract = { workspace = true, features = ["test-support"] }
 link-store-contract = { workspace = true, features = ["test-support"] }
 futures-util.workspace = true

@@ -37,8 +37,9 @@ Its installer downloads a pinned uv from GitHub and checks its SHA-256,
 then starts Hermes's package manager on a Python of the same minor
 version: this machine's, or one uv downloads. That package manager
 installs its own Python, Node and other tools into the payload's `tools`,
-each from its `pm/lock.json` and checked by hash. It runs no setup
-wizard and installs no service of its own.
+each from its `pm/lock.json` and checked by hash. On a Mac its ffmpeg
+comes from `ffmpeg.martin-riedl.de`, a site the install alone may reach.
+It runs no setup wizard and installs no service of its own.
 
 #### Installer's Python
 
@@ -51,6 +52,14 @@ the installer runs that Python, and it is published read-only with the
 rest of the payload. Hermes's package manager runs uv with its own
 interpreter and with Python downloads off, so it never puts a Python in
 the agent's home.
+
+#### Installer's Locks
+
+Hermes's package manager builds its apps with pnpm, which keeps its locks
+in a folder of `/tmp` shared by everything you run. The install step may
+not write there, so the adapter points pnpm's runtime folder
+(`XDG_RUNTIME_DIR`) at the payload's `installer-locks`. The adapter makes
+that folder first, since pnpm goes back to `/tmp` when it's missing.
 
 ### Its Python packages
 
@@ -89,7 +98,10 @@ dependency selection refuses publication.
 ### Its updates
 
 A new Hermes release comes with a release of this adapter, never
-fetched on its own, since the adapter pins its commit.
+fetched on its own, since the adapter pins its commit. Hermes also
+updates its plugins on its own; Link turns that off with
+`plugins.auto_apply: false` and `plugins.auto_update_check_hours: 0` in
+its `config.yaml`.
 
 ## Running it
 
@@ -108,6 +120,22 @@ ambient tools-store and install-stamp overrides.
 Hermes's local API, on 127.0.0.1, takes Link's key for each start,
 which only Link's bridge holds. It holds no connection's token: Link's
 bridge carries them.
+
+### No Telemetry
+
+Hermes's usage metrics are off until you agree to them, and Link answers
+no for you (`telemetry.shared_metrics`). It also checks for a newer
+release, and its computer use driver (to PostHog) and Photon channel
+report usage unless told not to. Link turns each off with
+`updates.check` and `computer_use.cua_telemetry` in `config.yaml`, and
+`DO_NOT_TRACK`, `CUA_DRIVER_RS_TELEMETRY_ENABLED` and `PHOTON_TELEMETRY`
+in `.env`, over any you set. Link's sandbox doesn't grant the metrics'
+or PostHog's hosts.
+
+### What Hermes Says of You
+
+Hermes's prompt names your home and folder, operating system, and, in a
+folder of code, branch and last commits.
 
 ### Its keys and addresses
 
@@ -129,7 +157,8 @@ so the agent can read its own API's key there.
 `~/.hermes/auth.json`, which `hermes login` writes when you run it in
 the agent's home yourself. Link never runs it nor relies on it: Link
 hands Hermes its model's key, or a placeholder for its proxy, in
-`.env`. One you made stays in the home, and moves with the agent by [`lnk agent move`](../../../../../../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud).
+`.env`. Under the data rule `zero_retention`, a start [warns of each
+provider](../../../../../../../../modules/agents/model/docs/agents/models/recommendations/README.md#requests-the-rule-does-not-reach) signed in to there. One you made stays in the home, and moves with the agent by [`lnk agent move`](../../../../../../../../modules/agents/agent/docs/agents/move/README.md#move-your-agent-to-the-cloud).
 
 ### Its terminal's home
 
@@ -146,22 +175,46 @@ Imported historical records establish no Link authority and do not
 replay tool effects. Instructions and skills remain subject to the
 agent's existing permissions.
 
+## Set Aside Without a Sandbox
+
+Hermes has no sandbox that replaces Link's here. So the first start without
+Link's [sets aside](../../../../../../../../modules/agents/agent/docs/agents/more/security.md#set-aside-at-the-switch) all of
+`~/.hermes` but its chats, memories, skills, and `SOUL.md`. Its settings,
+`.env`, plugins, hooks, scripts, and jobs go, with its terminal's home and
+the language servers it installed. Link writes its own settings again. In
+the agent's files, `.hermes/plugins` goes.
+
 ## Its ports
 
-Its endpoint, 8642 for `main` (another agent's is in its own block):
-with a local model's, the only localhost ports the sandbox lets it
-connect to.
+Its endpoint, 8642 for `main` (another agent's is in its own block), and
+its gateway, on the port after it: with a local model's, the only
+localhost ports the sandbox lets it connect to.
+
+### Gateway's Port
+
+Hermes would pick a free port for its gateway at each start, which a
+Mac's sandbox refuses, so the adapter sets `gateway.api_port` in
+`config.yaml`. On a Mac Link serves that port on the machine's loopback
+too. Any program on your Mac can then ask it, with no ticket, for the
+gateway's version and state, the model and its provider, how many
+sessions there are, and which channels and plugins are on. Conversations
+and every action need a ticket, which Hermes gives on a socket only you
+can open.
 
 ## Outside its home
 
 Unsandboxed, Hermes writes `~/.hermes`, `~/.local/bin/hermes` and its
 own service (the LaunchAgent `ai.hermes.gateway`, or the systemd unit
-`hermes-gateway.service`).
+`hermes-gateway.service`). A profile's own service is named for it whole
+(`hermes-gateway-work.service`), so one profile's is never taken for
+another's. Local Link doesn't find a service that `XDG_CONFIG_HOME` moved,
+one installed for the whole system, or one of a home outside `~/.hermes`.
 
 ### Finding and removing them
 
 [`lnk agent harness show --harness hermes`](../../../../../../../../modules/agents/agent/docs/agents/harnesses/use/harness/README.md#inspect-the-installation) looks for these; `lnk agent
-harness delete --harness hermes` deletes them with its home. Its own service
+harness delete --harness hermes` asks about them by themselves, and leaves
+them with `--yes`. Its own service
 would run outside the sandbox, so [`lnk agent start`](../../../../../../../../modules/agents/agent/docs/agents/README.md#start-your-agent) stops it and moves
 it aside.
 

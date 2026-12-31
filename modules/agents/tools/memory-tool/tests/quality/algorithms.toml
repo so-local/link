@@ -1,0 +1,38 @@
+# Candidate retrieval stays fixed for these comparisons.
+timing_repetitions = 32
+
+[[algorithms]]
+name = "reference"
+algorithm = { rank_offset = 60.0, words_weight = 1.0, meaning_weight = 1.0, evidence = "words-first", recency = { words = 0.1, meaning = 0.0 } }
+
+[[algorithms]]
+name = "words-only"
+algorithm = { rank_offset = 60.0, words_weight = 1.0, meaning_weight = 0.0, evidence = "words-first", recency = { words = 0.1, meaning = 0.0 } }
+
+[[algorithms]]
+name = "meaning-only"
+algorithm = { rank_offset = 60.0, words_weight = 0.0, meaning_weight = 1.0, evidence = "meaning-first", recency = { words = 0.1, meaning = 0.0 } }
+
+[[algorithms]]
+name = "best-rank"
+algorithm = { rank_offset = 60.0, words_weight = 1.0, meaning_weight = 1.0, evidence = "best-rank", recency = { words = 0.1, meaning = 0.0 } }
+
+[[algorithms]]
+name = "meaning-first"
+algorithm = { rank_offset = 60.0, words_weight = 1.0, meaning_weight = 1.0, evidence = "meaning-first", recency = { words = 0.1, meaning = 0.0 } }
+
+[[algorithms]]
+name = "words-weighted"
+algorithm = { rank_offset = 60.0, words_weight = 2.0, meaning_weight = 1.0, evidence = "words-first", recency = { words = 0.1, meaning = 0.0 } }
+
+[[algorithms]]
+name = "meaning-weighted"
+algorithm = { rank_offset = 60.0, words_weight = 1.0, meaning_weight = 2.0, evidence = "words-first", recency = { words = 0.1, meaning = 0.0 } }
+
+[[algorithms]]
+name = "best-rank-words-weighted"
+algorithm = { rank_offset = 60.0, words_weight = 2.0, meaning_weight = 1.0, evidence = "best-rank", recency = { words = 0.1, meaning = 0.0 } }
+
+[[algorithms]]
+name = "best-rank-meaning-weighted"
+algorithm = { rank_offset = 60.0, words_weight = 1.0, meaning_weight = 2.0, evidence = "best-rank", recency = { words = 0.1, meaning = 0.0 } }

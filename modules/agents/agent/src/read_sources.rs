@@ -81,6 +81,7 @@ fn valid_namespace(agent: &Settings, actual: &DefinedTool, native: &str) -> bool
         program.display().to_string(),
         "mcp-namespace".into(),
         path.display().to_string(),
+        "--held".into(),
     ];
     if actual.argv != expected {
         return false;

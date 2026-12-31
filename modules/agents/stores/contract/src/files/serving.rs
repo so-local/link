@@ -3,8 +3,6 @@
 
 use super::*;
 use link_format::sentence;
-#[cfg(test)]
-mod approval_tests;
 
 /// What an agent's calls reach: its Home's objects, how large its Home
 /// and index may be together (none: no cap), and the folders of its
@@ -157,18 +155,6 @@ impl InTeam {
 pub trait Homes: Send + Sync {
     /// The Home of `who`, an error for one it doesn't serve.
     fn home(&self, who: &Identity) -> anyhow::Result<Home>;
-    /// Existing allowed writes retain their policy. A source explicitly enables reviewed paths.
-    fn reviews_writes(&self, _who: &Identity, _team: Option<&TeamRef>, _path: &str) -> bool {
-        false
-    }
-    /// Source policy decides applicability. Waiting holds neither quota nor storage locks.
-    fn review_write(
-        &self,
-        _who: &Identity,
-        _write: &PreparedWrite,
-    ) -> anyhow::Result<Option<link_interactions::sources::ReviewedEffect>> {
-        Ok(None)
-    }
     /// The folder of the team `team` names, as `who` may reach it now:
     /// asked at every call naming it, so what was true at bind is never
     /// trusted. None, or an error, for a team it isn't on, or none of
@@ -375,40 +361,7 @@ impl Bridge {
                 path, data, expect, ..
             } => {
                 let data = decode(&data, WRITE_MAX, &path)?;
-                if !self.homes.reviews_writes(who, Some(team), &path) {
-                    let version = folder.store.put(&format!("{HOME}{path}"), &data, &expect)?;
-                    self.homes.team_changed(who, team, &path);
-                    return Ok(Answer::Written { version });
-                }
-                let prepared = super::approvals::freeze(
-                    &*folder.store,
-                    who,
-                    Some(team),
-                    &path,
-                    &data,
-                    &expect,
-                )?;
-                let before = self.keys.key_of(who);
-                let reviewed = self
-                    .homes
-                    .review_write(who, &prepared)?
-                    .context("source requires a reviewed write but supplied no authorization")?;
-                let _fence = reviewed.dispatch_fence()?;
-                let folder = self.team(who, team)?;
-                ensure!(
-                    InTeam::new(who, &folder)?.may("write", &path),
-                    "team grant changed during review"
-                );
-                ensure!(
-                    before.is_some() && before == self.keys.key_of(who),
-                    "source binding changed during review"
-                );
-                let application = Some(prepared.claim(reviewed)?);
-                let result = folder
-                    .store
-                    .put(&format!("{HOME}{path}"), &data, &prepared.expect);
-                super::approvals::report(application, &result)?;
-                let version = result?;
+                let version = folder.store.put(&format!("{HOME}{path}"), &data, &expect)?;
                 self.homes.team_changed(who, team, &path);
                 Ok(Answer::Written { version })
             }
@@ -477,38 +430,7 @@ impl Bridge {
                     granted(&home.write)
                 );
                 let data = decode(&data, WRITE_MAX, &path)?;
-                if !self.homes.reviews_writes(who, None, &path) {
-                    let version = self.put(who, &home, &format!("{HOME}{path}"), &data, &expect)?;
-                    self.homes.changed(who, &path);
-                    return Ok(Answer::Written { version });
-                }
-                let prepared =
-                    super::approvals::freeze(&*home.store, who, None, &path, &data, &expect)?;
-                let before = self.keys.key_of(who);
-                let reviewed = self
-                    .homes
-                    .review_write(who, &prepared)?
-                    .context("source requires a reviewed write but supplied no authorization")?;
-                let _fence = reviewed.dispatch_fence()?;
-                let home = self.homes.home(who)?;
-                ensure!(
-                    writes(&home.write, &path),
-                    "Home grant changed during review"
-                );
-                ensure!(
-                    before.is_some() && before == self.keys.key_of(who),
-                    "source binding changed during review"
-                );
-                let application = Some(prepared.claim(reviewed)?);
-                let result = self.put(
-                    who,
-                    &home,
-                    &format!("{HOME}{path}"),
-                    &data,
-                    &prepared.expect,
-                );
-                super::approvals::report(application, &result)?;
-                let version = result?;
+                let version = self.put(who, &home, &format!("{HOME}{path}"), &data, &expect)?;
                 self.homes.changed(who, &path);
                 Ok(Answer::Written { version })
             }
@@ -626,13 +548,6 @@ impl TeamCalls {
     pub fn act(&self, who: &Identity, team: &TeamRef, action: Action) -> Result<Answer, Failure> {
         let action = action.in_team(Some(team.clone()));
         let refused = |err: anyhow::Error| Failure::new(Why::Refused, format!("{err:#}"));
-        if let Action::Write { path, .. } = &action
-            && self.bridge.homes.reviews_writes(who, Some(team), path)
-        {
-            return Err(refused(anyhow::anyhow!(
-                "a reviewed write to team {team} is made by an agent bound to its bridge"
-            )));
-        }
         let (folder, member) = self.bridge.admit(who, team, &action).map_err(refused)?;
         self.bridge
             .serve_in_team(who, team, folder, member, action)
@@ -823,14 +738,18 @@ pub(super) fn decode(data: &str, max: u64, shown: &str) -> anyhow::Result<Vec<u8
         .with_context(|| format!("{shown}'s contents aren't base64"))
 }
 
-/// Whether the folders `write` grants hold `path`.
+/// Whether the folders `write` grants hold `path`: a file in a folder
+/// written, or any file of Home's but its conversations where all of it
+/// is (`.`), a file at its top among them.
 #[cfg(feature = "files-bridge")]
 pub(super) fn writes(write: &[String], path: &str) -> bool {
-    let top = path.split('/').next().unwrap_or("");
-    path.contains('/')
-        && write
-            .iter()
-            .any(|w| w == top || (w == "." && top != crate::harness::layout::CONVERSATIONS))
+    let (top, in_folder) = match path.split_once('/') {
+        Some((top, _)) => (top, true),
+        None => (path, false),
+    };
+    write.iter().any(|w| {
+        (in_folder && w == top) || (w == "." && top != crate::harness::layout::CONVERSATIONS)
+    })
 }
 
 #[cfg(feature = "files-bridge")]

@@ -304,19 +304,19 @@ fn packages(tree: &Tree, out: &mut String) {
     rows.sort_by(|a, b| {
         (a.rust == 0)
             .cmp(&(b.rust == 0))
-            .then_with(|| b.off_by(exponent).total_cmp(&a.off_by(exponent)))
+            .then_with(|| b.short_by(exponent).total_cmp(&a.short_by(exponent)))
     });
     let rust: usize = rows.iter().map(|m| m.rust).sum();
     let docs: usize = rows.iter().map(|m| m.docs).sum();
     let _ = writeln!(
         out,
-        "## Packages\n\n{} Cargo and npm owners: {docs} authored docs lines for {rust} ratio-input Rust lines. Expected docs are Rust lines to the {exponent}; `docs-ratio` allows {} times off either way. Source Rust keeps the established ratio; test-only packages use their maintained test implementation instead of an empty library stub. Production, test, and declared generated counts remain separate.\n",
+        "## Packages\n\n{} Cargo and npm owners: {docs} authored docs lines for {rust} ratio-input Rust lines. Expected docs are Rust lines to the {exponent}; `docs-ratio` allows {} times fewer, and any number more. Source Rust keeps the established ratio; test-only packages use their maintained test implementation instead of an empty library stub. Production, test, and declared generated counts remain separate.\n",
         rows.len(),
         limit.at_most
     );
     let _ = writeln!(
         out,
-        "| Package | Ratio Rust | Production | Tests | Generated | Docs | Words | Terminal branches | Supporting | Pages | Expected | Off by |\n|---|---|---|---|---|---|---|---|---|---|---|---|"
+        "| Package | Ratio Rust | Production | Tests | Generated | Docs | Words | Terminal branches | Supporting | Pages | Expected | Times short |\n|---|---|---|---|---|---|---|---|---|---|---|---|"
     );
     for m in &rows {
         let _ = writeln!(
@@ -339,8 +339,10 @@ fn packages(tree: &Tree, out: &mut String) {
             },
             if m.rust == 0 {
                 "N/A".into()
+            } else if m.docs as f64 >= m.expected(exponent) {
+                "None".into()
             } else {
-                format!("{:.1}", m.off_by(exponent))
+                format!("{:.1}", m.short_by(exponent))
             }
         );
         for problem in &m.problems {

@@ -1,0 +1,29 @@
+# How a typed answer to a yes or no question is read.
+#
+# The only words after `yes` that add nothing to it, whole and in any
+# case, with or without one `.` or `!` at their end. Anything else after
+# a yes is a condition. A word that could be read as one never goes here.
+# A thumbs-up (U+1F44D) may stand alone or end any of them.
+courtesies = [
+    "please",
+    "thanks",
+    "thank you",
+    "go ahead",
+    "do it",
+    "ok",
+    "okay",
+    "sure",
+    "of course",
+    "sounds good",
+    "\U0001F44D",
+    "please \U0001F44D",
+    "thanks \U0001F44D",
+    "thank you \U0001F44D",
+    "go ahead \U0001F44D",
+    "do it \U0001F44D",
+    "ok \U0001F44D",
+    "okay \U0001F44D",
+    "sure \U0001F44D",
+    "of course \U0001F44D",
+    "sounds good \U0001F44D",
+]

@@ -3,7 +3,6 @@
 use std::collections::BTreeSet;
 
 use anyhow::ensure;
-use link_format::WithinExt;
 use link_sandbox_client::{Confinement, Net, Proxy};
 
 use crate::spec;
@@ -126,7 +125,7 @@ pub fn given(
     // This run's own: never a hash of a secret, so a placeholder read
     // from one run is no use in the next.
     let placeholders = link_sandbox_route::Placeholders::new()?;
-    let mut git: Vec<(String, String)> = Vec::new();
+    let mut git = Vec::new();
     for mut given in with.secrets {
         check_given_variable(&given.url)?;
         check_given_variable(&given.placeholder)?;
@@ -146,24 +145,28 @@ pub fn given(
         // only form of it git sees.
         let placeholder = given.secret.placeholder.expose_owned();
         if given.git {
-            let header = given.secret.rule.header.as_ref().within(format!(
+            ensure!(
+                given.secret.rule.header.is_some(),
                 "secret {} goes in a path, and git sends a token in a header",
                 given.secret.name
-            ))?;
-            let filled = header.filled(&placeholder);
-            git.push((
-                format!("url.{url}/.insteadOf"),
-                format!("https://{}/", given.secret.rule.host),
-            ));
-            git.push((
-                format!("http.{url}/.extraHeader"),
-                format!("{}: {filled}", header.name),
-            ));
+            );
+            git.push((sealed.len(), url.clone()));
         }
         env.insert(given.url, url);
         env.insert(given.placeholder, placeholder);
         sealed.push(given.secret);
     }
+    let git: Vec<_> = git
+        .into_iter()
+        .map(
+            |(at, url): (usize, String)| link_secret_contract::route::ForGit {
+                rule: &sealed[at].rule,
+                url,
+                placeholder: &sealed[at].placeholder,
+            },
+        )
+        .collect();
+    let git = link_secret_contract::route::git_variables(&git);
     // Its secrets' route, handed with their values, as its proxy starts at
     // once: lnk-secret's bridge adds each, checked there.
     if !sealed.is_empty() {
@@ -184,11 +187,7 @@ pub fn given(
             "a run given a secret for git sets git's configuration itself: no GIT_CONFIG_ \
              variable of its own"
         );
-        env.insert("GIT_CONFIG_COUNT".into(), git.len().to_string());
-        for (i, (key, value)) in git.into_iter().enumerate() {
-            env.insert(format!("GIT_CONFIG_KEY_{i}"), key);
-            env.insert(format!("GIT_CONFIG_VALUE_{i}"), value);
-        }
+        env.extend(git);
     }
     Ok(env)
 }
@@ -207,7 +206,7 @@ mod tests {
                 socket: "/outside/secret.sock".into(),
                 start: vec![],
             },
-            env: [("QA_TOKEN".into(), "placeholder".into())].into(),
+            env: [("TEST_TOKEN".into(), "placeholder".into())].into(),
             ..Default::default()
         };
         link_sandbox_client::RunWith {
@@ -245,7 +244,7 @@ mod tests {
         };
         assert_eq!(proxy.caller.as_ref(), Some(&expected));
         assert_eq!(
-            proxy.route("secret").unwrap().env["QA_TOKEN"],
+            proxy.route("secret").unwrap().env["TEST_TOKEN"],
             "placeholder"
         );
         for mutation in 0..10 {
@@ -263,7 +262,7 @@ mod tests {
                     proxy.caller = Some(foreign);
                 }
                 3 => {
-                    with.env.insert("QA_TOKEN".into(), "override".into());
+                    with.env.insert("TEST_TOKEN".into(), "override".into());
                 }
                 4 => {
                     let Net::Proxied { proxy, .. } = &mut policy.net else {
@@ -283,7 +282,7 @@ mod tests {
                 8 => {
                     with.named.as_mut().unwrap().routes[0]
                         .env
-                        .insert("QA_TOKEN".into(), "not\0a-variable".into());
+                        .insert("TEST_TOKEN".into(), "not\0a-variable".into());
                 }
                 _ => with.named.as_mut().unwrap().caller.identity.owner = "../foreign".into(),
             }
@@ -348,11 +347,11 @@ mod tests {
         })
         .unwrap();
         let url = env["LNK_SEALED_GITHUB_TOKEN_URL"].clone();
-        assert_eq!(env["GIT_CONFIG_COUNT"], "2");
+        assert_eq!(env["GIT_CONFIG_COUNT"], "3");
         assert_eq!(env["GIT_CONFIG_KEY_0"], format!("url.{url}/.insteadOf"));
         assert_eq!(env["GIT_CONFIG_VALUE_0"], "https://github.com/");
         assert_eq!(env["GIT_CONFIG_KEY_1"], format!("http.{url}/.extraHeader"));
-        let header = &env["GIT_CONFIG_VALUE_1"];
+        let header = &env["GIT_CONFIG_VALUE_2"];
         assert!(header.starts_with("Authorization: Basic "), "{header}");
         assert!(!env.values().any(|v| v.contains("ghs_real")), "{env:?}");
         let refused = run(RunWith {

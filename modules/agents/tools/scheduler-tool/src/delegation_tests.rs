@@ -154,7 +154,10 @@ fn a_failed_dependency_cancels_what_waits_on_it() {
     assert_eq!(*asked.lock().unwrap(), 1, "only the first was ever fired");
     assert!(cancelled(&store, "aaaaaaaaaaf2"));
     assert!(cancelled(&store, "aaaaaaaaaaf3"));
-    assert!(store.jobs().is_empty());
+    // What waits is word of the failure, alone.
+    let left = store.jobs();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert_eq!(left[0].kind, Kind::Reply);
 }
 
 /// Cancelling a coordinator cancels its children and what waits on it,
@@ -180,9 +183,10 @@ fn cancelling_a_coordinator_cascades() {
     let (at_work, wait) = (Mutex::new(at_work), Mutex::new(wait));
     let driver: Arc<dyn Driver> = Arc::new(InProcess(move |_: &Firing| {
         at_work.lock().unwrap().send(()).unwrap();
-        let _ = wait.lock().unwrap().recv();
+        link_format::Reported::reported(wait.lock().unwrap().recv(), "wait for the coordinator");
         Ok(Fired {
             answer: "late".into(),
+            ..Fired::default()
         })
     }));
     // The coordinator and its first child fire, and neither answers yet.
@@ -249,6 +253,7 @@ impl Driver for Teammate {
         anyhow::ensure!(*asked > self.away, "the teammate is moving");
         Ok(Fired {
             answer: String::new(),
+            ..Fired::default()
         })
     }
 }
@@ -325,6 +330,101 @@ fn a_teammate_moving_or_removed() {
     assert!(cancelled(&store, "aaaaaaaaaah4"));
 }
 
+/// A teammate here, which isn't running.
+struct Down {
+    resident: bool,
+}
+impl Driver for Down {
+    fn reaches(&self, _: &str) -> bool {
+        true
+    }
+    fn resident(&self) -> bool {
+        self.resident
+    }
+    fn fire(&self, _: &Firing) -> anyhow::Result<Fired> {
+        Ok(Fired::default())
+    }
+    fn fire_to(&self, _: &str, _: &Firing) -> anyhow::Result<Fired> {
+        let refused = std::io::Error::from(std::io::ErrorKind::ConnectionRefused);
+        Err(anyhow::Error::new(refused).context("handing the message over"))
+    }
+}
+
+/// A message to a teammate that isn't running spends no try and none of the
+/// day's messages however long it waits, says why it waits, and is given up
+/// a day after it was sent.
+#[test]
+fn a_message_waits_a_day_for_a_teammate_that_isnt_running() {
+    let (_dir, store) = store("down");
+    let sent = now();
+    store
+        .put(&Job {
+            kind: Kind::Send,
+            thread: "agent-aaaaaaaaaaaa".into(),
+            answer: AnswerTo::Thread("telegram:42".into()),
+            to: Some(Peers {
+                from: "aaaaaaaaaaaa".into(),
+                to: "cccccccccccc".into(),
+            }),
+            created: sent,
+            ..job("aaaaaaaaaak1", 0)
+        })
+        .unwrap();
+    let driver: Arc<dyn Driver> = Arc::new(Down { resident: true });
+    // Past the tries a failed firing has.
+    // One only restarting has the message at the second look, nothing said.
+    look(&store, &driver, &CAPS, sent, true);
+    let job = store.get("aaaaaaaaaak1").expect("it waits");
+    assert_eq!(job.delayed, None);
+    let mut at = job.due;
+    assert!(at >= sent + limits().unreached_first_secs);
+    for _ in 0..=limits().retries + 1 {
+        look(&store, &driver, &CAPS, at, true);
+        let job = store.get("aaaaaaaaaak1").expect("it waits");
+        assert_eq!((job.tries, store.sent_on(at)), (0, 0));
+        assert!(job.delayed.unwrap().starts_with("isn't running"));
+        assert!(job.due <= at.max(now()) + limits().unreached_look_secs);
+        at = job.due;
+    }
+    look(
+        &store,
+        &driver,
+        &CAPS,
+        sent + limits().unreached_most_secs,
+        true,
+    );
+    let Some(How::Failed { why }) = outcome(&store, "aaaaaaaaaak1") else {
+        panic!("it's given up")
+    };
+    assert!(why.contains("wasn't running"), "{why}");
+    let told = store.jobs();
+    assert_eq!(told.len(), 1);
+    assert_eq!(told[0].thread, "telegram:42");
+    assert!(told[0].text.contains("wasn't running"), "{}", told[0].text);
+}
+
+/// A machine woken for each look at a teammate that isn't running is woken as
+/// seldom as for a held job.
+#[test]
+fn a_machine_isnt_woken_often_for_a_teammate_that_isnt_running() {
+    let sent = now();
+    let (_dir, store) = store("down-woken");
+    let asked = Job {
+        kind: Kind::Send,
+        to: Some(Peers {
+            from: "aaaaaaaaaaaa".into(),
+            to: "cccccccccccc".into(),
+        }),
+        created: sent,
+        ..job("aaaaaaaaaak2", 0)
+    };
+    store.put(&asked).unwrap();
+    let driver: Arc<dyn Driver> = Arc::new(Down { resident: false });
+    look(&store, &driver, &CAPS, sent, true);
+    let job = store.get("aaaaaaaaaak2").expect("it waits");
+    assert!(job.due >= sent + limits().held_wake_secs);
+}
+
 /// Subagent work is outside the day's budget: past it, a
 /// step still fires, and what waits on it still waits for it.
 #[test]
@@ -365,9 +465,18 @@ fn ended_jobs_are_kept_a_while() {
     assert!(store.ended("aaaaaaaaaaj1").is_some());
     store.prune(ended + limits().ended_keep_secs + 1);
     assert!(store.ended("aaaaaaaaaaj1").is_none());
-    assert!(How::done(&"é".repeat(limits().result_max)) != How::done(""));
+}
+
+/// A teammate's answer is given whole, far past what one turn writes, and
+/// one past even that says it was cut.
+#[test]
+fn an_answer_is_kept_whole_and_one_cut_says_so() {
+    let long = "é".repeat(100 << 10);
+    assert_eq!(How::done(&long), How::Done { answer: long });
     let How::Done { answer } = How::done(&"é".repeat(limits().result_max)) else {
         unreachable!()
     };
-    assert!(answer.len() <= limits().result_max && answer.chars().all(|c| c == 'é'));
+    let (kept, note) = answer.split_once('\n').unwrap();
+    assert!(kept.len() <= limits().result_max && kept.chars().all(|c| c == 'é'));
+    assert_eq!(note, "[cut here: the answer is over 512 KiB]");
 }

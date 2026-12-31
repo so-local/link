@@ -3,15 +3,12 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use anyhow::{Context, bail};
+use anyhow::bail;
 use link_sandbox_contract::net::Upstream;
 
-use link_sandbox_route::dial::CONNECT_TIMEOUT;
 pub use link_sandbox_route::dial::Dialed;
-use link_sandbox_route::dial::UPSTREAM_GONE;
 use link_sandbox_route::dial::connect_any;
-use link_sandbox_route::dial::http_connect;
-use link_sandbox_route::io::connect_tcp;
+use link_sandbox_route::dial::through_http;
 use link_sandbox_route::resolve::forget;
 use link_sandbox_route::resolve::prefer;
 use link_sandbox_route::resolve::resolve;
@@ -40,11 +37,6 @@ pub async fn dial(host: &str, port: u16, rules: Filter) -> anyhow::Result<Dialed
     if !internet && !lan {
         bail!("refused: {host} isn't one of the hosts this sandbox may reach");
     }
-    // This network's own NAT64 prefix, learned once before an address
-    // of it is judged as a machine of your network.
-    if lan {
-        crate::lan::learn_nat64().await;
-    }
     // A name `[lan]` lets through by its own name, or a name of no
     // internet's (`printer.local`, `nas`), is your network's: dialed from
     // here. Any other goes upstream unresolved, `[lan] *` or not, or,
@@ -55,7 +47,7 @@ pub async fn dial(host: &str, port: u16, rules: Filter) -> anyhow::Result<Dialed
                 .lan
                 .iter()
                 .any(|entry| entry.eq_ignore_ascii_case(host.trim_end_matches('.'))));
-    if let Upstream::Http(proxy) = rules.upstream
+    if rules.upstream.resolves_names()
         && !lans
         && host.parse::<IpAddr>().is_err()
         && !crate::http::ends_in_number(host)
@@ -66,20 +58,9 @@ pub async fn dial(host: &str, port: u16, rules: Filter) -> anyhow::Result<Dialed
                  (with an HTTP upstream, [lan] reaches a name only by its own)"
             );
         }
-        let connecting = async {
-            let stream = connect_tcp(*proxy).await.context(UPSTREAM_GONE)?;
-            http_connect(stream, host, port).await
-        };
-        return tokio::time::timeout(CONNECT_TIMEOUT, connecting)
-            .await
-            .unwrap_or_else(|_| {
-                Err(anyhow::anyhow!(
-                    "{host} didn't answer within {} seconds",
-                    CONNECT_TIMEOUT.as_secs()
-                ))
-            })
-            .map(Dialed::Tcp)
-            .with_context(|| format!("connecting to {host}"));
+        if let Some(dialed) = through_http(rules.upstream, host, port).await {
+            return dialed;
+        }
     }
     let addrs = resolve(host, port).await?;
     let allowed: Vec<(SocketAddr, &'static Upstream)> = addrs

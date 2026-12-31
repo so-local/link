@@ -63,6 +63,84 @@ fn runs_on_a_box_share_one_connection() {
     assert!(!world.dir.join("master").exists());
 }
 
+/// The connection several agents share is none's: what opened it is on
+/// record, both the connection and what reaches the box for it, so the stop
+/// of the agent whose command opened it leaves them.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_shared_connection_outlives_the_command_that_opened_it() {
+    if !link_test_kit::gate::program("setsid", &["--version"]) {
+        return;
+    }
+    let temp = TempDir::short_with_limit("", 23);
+    let home = temp.to_path_buf();
+    let Some(world) = World::at(temp, home, true) else {
+        return;
+    };
+    let stays = world.dir.join("stays");
+    std::fs::create_dir(&stays).unwrap();
+    /// Ends what the stand-in left, whatever happened.
+    struct End(std::path::PathBuf);
+    impl Drop for End {
+        fn drop(&mut self) {
+            for name in ["way", "connection"] {
+                let pid = std::fs::read_to_string(self.0.join(name)).unwrap_or_default();
+                if let Ok(pid) = pid.trim().parse::<i32>() {
+                    // SAFETY: a process this test's stand-in started.
+                    unsafe { libc::kill(pid, libc::SIGKILL) };
+                }
+            }
+        }
+    }
+    let _end = End(stays.clone());
+    world.lnk_box(&[
+        "box",
+        "create",
+        "--cloud",
+        "acct",
+        "--name",
+        "b1",
+        "--yes",
+        "--lnk.login=false",
+    ]);
+    world.lnk_box(&["box", "run", "b1", "--", "--version"]);
+    let kept = link_files::layout::Hidden::Apart.at(&world.home.join(".lnk"));
+    for name in ["way", "connection"] {
+        let pid = std::fs::read_to_string(stays.join(name)).unwrap();
+        // SAFETY: a plain getter.
+        let session = unsafe { libc::getsid(pid.trim().parse().unwrap()) };
+        assert!(
+            kept.join(format!("{session}.json")).is_file(),
+            "{name} would end with whoever opened it"
+        );
+    }
+}
+
+/// What an agent's tool runs on a box is still its there, where it gives no
+/// answer of the owner's; what a person runs is theirs.
+#[test]
+fn an_agents_tool_is_one_on_a_box_too() {
+    let Some(world) = World::new("tool", true) else {
+        return;
+    };
+    let b1: Vec<_> = "box create --cloud acct --name b1 --yes --lnk.login=false"
+        .split(' ')
+        .collect();
+    world.lnk_box(&b1);
+    let run = ["box", "run", "b1", "--", "--version"];
+    let says = "LNK_SANDBOX_CALLER_ID='a1b2c3d4e5f6' ";
+    let last = || {
+        let ssh = world.read("ssh.log");
+        let ran = |line: &&str| line.ends_with(r#""$HOME/.lnk/exec/bin/lnk" '--version'"#);
+        ssh.lines().rfind(ran).unwrap().to_string()
+    };
+    world.lnk_box(&run);
+    assert!(!last().contains("LNK_SANDBOX_CALLER_ID"), "{}", last());
+    let by_tool = world.run_with(&run, &[("LNK_SANDBOX_CALLER_ID", "a1b2c3d4e5f6")]);
+    assert!(by_tool.status.success(), "{by_tool:?}");
+    assert!(last().contains(says), "{}", last());
+}
+
 /// With `LNK_BOX_SSH=tunnel` (a cloud session, which can't reach port
 /// 22), every connection to a box goes through its cloud's tunnel: its
 /// adapter's `tunnel`, as ssh's ProxyCommand, and its keys stay pinned

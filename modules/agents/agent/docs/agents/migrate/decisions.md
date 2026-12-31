@@ -11,19 +11,13 @@ the copy those writes. Database headers identify these files before
 text rewriting, and absolute paths inside them are rewritten through
 SQL, so a database that happens to be valid UTF-8 is never edited as text.
 
-## Why open an original read-only beside its log?
+## Why never open a database where it is?
 
-A log or shared memory beside an original database means a harness
-holds it or stopped without closing, and its log may hold writes not
-yet in the database. Opened read-only, those writes are copied but
-never folded into the original.
-
-## Why open an original able to write alone?
-
-With nothing beside it, an original database is opened able to write,
-though nothing is written. Opened read-only, SQLite would make a log
-and shared memory beside it and couldn't take them away; able to
-write, it removes them on closing, with nothing to fold in.
+A database is never opened where it is, since SQLite writes a
+database's shared memory as it opens one, even to read. Its file and
+log are copied as they are, again until neither changed while copied,
+and that copy is read whole into the agent's. A key kept in a database,
+as OpenClaw's are, is read from such a copy too.
 
 ## Why skip a file that's gone mid-copy?
 

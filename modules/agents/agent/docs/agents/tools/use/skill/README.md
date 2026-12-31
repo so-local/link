@@ -40,13 +40,13 @@ The command copies the folder into
 `~/Link/Agents/<agent>/agent/skills/<name>/`. Edit the copied `SKILL.md`
 and its supporting files there. The collection moves with your agent;
 [Agent Configuration](../../../more/settings/README.md#agentskillsnameskillmd)
-describes the folder, and [Switch Harnesses](../../../harnesses/use/README.md#who-your-agent-is)
+describes the folder, and [Switch Harnesses](../../../harnesses/use/README.md#what-comes-along)
 explains what another harness receives.
 
 ### Know How the Harness Reads a Skill
 
 A harness decides how skills enter its prompt and how their full
-instructions are read. [Link Harness](../../../../../../harnesses/link/docs/agents/harnesses/link/guide.md#give-it-skills)
+instructions are read. [Link Harness](../../../../../../harnesses/link/docs/agents/harnesses/link/customize.md#how-skills-reach-the-model)
 lists metadata from the next message and reads the selected skill
 through memory. An adapter may translate skills into the harness's own
 files, so read that harness's documentation for its behavior.
@@ -64,7 +64,8 @@ lnk agent skill list
 ## Remove a Skill
 
 Remove a skill by name when the agent should no longer use its
-instructions. You can also delete the skill's folder from the skills collection.
+instructions. The name is the one its `SKILL.md` says, whatever its folder
+is called. You can also delete the skill's folder from the skills collection.
 The original folder you added from is a separate copy.
 
 ```sh

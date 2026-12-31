@@ -20,6 +20,7 @@ instructions = { description = "Print the system prompt the harness sends its mo
 written = { description = "Print the version that wrote an install's state in a home", effect = "find" }
 clean = { description = "Take secrets read on standard input out of a home's own files", effect = "delete" }
 secrets = { description = "Print the variables a store of the harness's own keeps in a home", effect = "find" }
+logins = { description = "Print the providers the harness keeps a login of its own for in a home", effect = "find" }
 native = { description = "Install the harness's own program and service for a home outside Link", effect = "insert" }
 export = { description = "Print the agent's portable state, changing nothing", effect = "find" }
 schedules = { description = "Print the harness's own scheduled jobs and their revision", effect = "find" }
@@ -161,6 +162,15 @@ output = "stored"
 home = { type = "string", description = "The harness's absolute home folder", required = true, x-link-cli = { position = 1 } }
 json = { x-link-cli = { shared = "json" } }
 
+[actions."harness-contract.harness-contract.logins"]
+description = "Print the providers the harness could send prompts to with a login of its own in the home it names, as JSON, for `lnk agent start` under `zero_retention`"
+role = "plumbing"
+output = "logins"
+
+[actions."harness-contract.harness-contract.logins".args]
+home = { type = "string", description = "The harness's absolute home folder", required = true, x-link-cli = { position = 1 } }
+json = { x-link-cli = { shared = "json" } }
+
 [actions."harness-contract.harness-contract.native"]
 description = "Install the harness's own program, unless one that reads the home is there, and its service for the home it names, for `lnk agent migrate --to`"
 role = "plumbing"
@@ -247,14 +257,23 @@ output = "conversations"
 [actions."harness-contract.conversations.list".args]
 json = { x-link-cli = { shared = "json" } }
 
+[actions."harness-contract.conversations.create"]
+description = "Create a chat, titled if given a title, and print it, as JSON"
+role = "plumbing"
+output = "history"
+
+[actions."harness-contract.conversations.create".args]
+title = { type = "string", maxLength = 120, description = "What the chat is called" }
+json = { x-link-cli = { shared = "json" } }
+
 [actions."harness-contract.conversations.fork"]
-description = "Copy the events before an owner's message into a fresh conversation, and print its typed history"
+description = "Copy the events before an owner's message into a new chat, and print its typed history"
 role = "plumbing"
 output = "history"
 
 [actions."harness-contract.conversations.fork".args]
 thread = { type = "string", description = "The conversation's thread identifier", required = true, x-link-cli = { position = 1 } }
-before = { type = "integer", minimum = 0, description = "The sequence number of the owner's message the copy stops before", required = true }
+before = { type = "string", description = "The ID of the owner's message the copy stops before, message:<id>", required = true }
 json = { x-link-cli = { shared = "json" } }
 
 [actions."harness-contract.conversations.move"]

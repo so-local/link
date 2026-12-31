@@ -1,0 +1,9 @@
+# The world region of a country, the one place a maker's country is turned
+# into a region. A reference table (UN geoscheme), not a recommendation rule.
+
+[region]
+Americas = ["AR", "BR", "CA", "CL", "CO", "MX", "PE", "US", "UY", "VE"]
+Europe = ["AT", "BE", "CH", "CZ", "DE", "DK", "EE", "ES", "FI", "FR", "GB", "GR", "HU", "IE", "IS", "IT", "LU", "NL", "NO", "PL", "PT", "RO", "RU", "SE", "UA"]
+Asia = ["AE", "CN", "HK", "ID", "IL", "IN", "JP", "KR", "MY", "SA", "SG", "TH", "TR", "TW", "VN"]
+Africa = ["EG", "KE", "MA", "NG", "ZA"]
+Oceania = ["AU", "NZ"]

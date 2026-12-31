@@ -1,0 +1,10 @@
+schema = 1
+# What an agent's owner was last told its instructions and skills hold,
+# beside its settings where no harness reaches
+# (`~/.lnk/safe/agents/<agent>/own-files.json`): each file's digest, by the
+# source it was looked at in.
+kind = "own files note"
+current = 1
+# State of this machine's bridge alone, never placed or upgraded on its
+# own: a mark it can't read is written afresh.
+holds = "inside"

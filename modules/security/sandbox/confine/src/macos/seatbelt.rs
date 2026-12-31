@@ -17,37 +17,13 @@ struct Rules<'a> {
 /// The Seatbelt profile for `common` and `macos` (paths already resolved).
 pub fn profile(common: &Common, macos: &Macos) -> String {
     let policy = &Rules { common, macos };
-    // A file as itself (this program), anything else as a folder.
-    let subpaths = |paths: &[PathBuf]| -> String {
-        paths
-            .iter()
-            .map(|p| {
-                let kind = if p.is_file() { "literal" } else { "subpath" };
-                format!("\n  ({kind} {})", literal(&folder(p)))
-            })
-            .collect()
-    };
-    let write = subpaths(&policy.common.write);
     let tmp = tmp_filter(policy.macos.tmp_prefix.as_deref(), "regex").unwrap_or_default();
-    // Unix sockets: only in its own folders, one rule per folder.
-    let filters: Vec<String> = policy
-        .common
-        .write
-        .iter()
-        .map(|p| format!("(subpath {})", literal(&p.display().to_string())))
-        .chain(
-            tmp_filter(policy.macos.tmp_prefix.as_deref(), "path-regex")
-                .map(|t| t.trim().to_string()),
-        )
-        .collect();
-    let socket_paths: String = filters
-        .iter()
-        .map(|f| {
-            format!(
-                "\n(allow network-bind (local unix-socket {f}))\n(allow network-outbound (remote unix-socket {f}))"
-            )
-        })
-        .collect();
+    let scratch = super::grants::scratch(policy.common, policy.macos.tmp_prefix.as_deref());
+    // Unix sockets: only in its own folders.
+    let socket_paths = tmp_filter(policy.macos.tmp_prefix.as_deref(), "path-regex")
+        .map(|own| super::grants::socket("allow", own.trim()))
+        .unwrap_or_default()
+        + &super::grants::sockets(policy.common, &scratch);
 
     let mut profile = format!(
         r#"(version 1)
@@ -191,14 +167,13 @@ pub fn profile(common: &Common, macos: &Macos) -> String {
   ; The user's locale and region, which Node and CoreFoundation read: in
   ; the system's Library and the user's alone.
   (regex #"^/Library/Preferences/\.GlobalPreferences[^/]*\.plist$")
-  (regex #"^{home}/Library/Preferences/\.GlobalPreferences[^/]*\.plist$"){read}{write}{tmp})
+  (regex #"^{home}/Library/Preferences/\.GlobalPreferences[^/]*\.plist$"){tmp})
 (allow file-write*
   (literal "/dev/null")
   (literal "/dev/dtracehelper")
   (literal "/dev/tty")
-  (regex #"^/dev/fd/"){write}{tmp})
+  (regex #"^/dev/fd/"){tmp})
 {listen}"#,
-        read = subpaths(&policy.common.read),
         exec = exec_rules(policy),
         etc = etc_rules(),
         sockets = socket_paths,
@@ -248,6 +223,10 @@ pub fn profile(common: &Common, macos: &Macos) -> String {
 (allow mach-lookup
   (global-name "com.apple.cfprefsd.daemon")
   (global-name "com.apple.cfprefsd.agent"))
+; The memory cfprefsd shares to say what changed: counters, no setting. With
+; the service reached and this closed, a program's sync of its own
+; preferences fails, and Codex then reads none of its settings.
+(allow ipc-posix-shm-read-data (ipc-posix-name-prefix "apple.cfprefs."))
 "#;
     }
     if policy.common.read_home {
@@ -256,58 +235,18 @@ pub fn profile(common: &Common, macos: &Macos) -> String {
             literal(&policy.common.home.display().to_string())
         );
     }
-    // After read-home, so it can't open them: what the policy hides, then
-    // what it names in there, which stays open.
-    for closed in &policy.common.closed {
+    // After read-home and the system's own rules, so neither opens what the
+    // policy hides.
+    profile += &super::grants::rules(policy.common, &scratch);
+    // Last, so no folder's hiding closes them: the files it inherits as
+    // its stdin, stdout and stderr, which it already holds open, to read
+    // what each is (Node's fstat at its start aborts it without), never
+    // what's in them.
+    for file in &policy.macos.inherited {
         profile += &format!(
-            "; Hidden, whatever else is allowed.\n(deny file-read* file-write* (subpath {}))\n",
-            literal(&closed.display().to_string())
-        );
-    }
-    let inside = |p: &PathBuf| {
-        policy
-            .common
-            .closed
-            .iter()
-            .any(|c| p.starts_with(c) && p != c)
-    };
-    for path in policy.common.read.iter().filter(|p| inside(p)) {
-        profile += &format!(
-            "(allow file-read* (subpath {}))\n",
-            literal(&path.display().to_string())
-        );
-    }
-    for path in policy.common.write.iter().filter(|p| inside(p)) {
-        let path = literal(&path.display().to_string());
-        profile +=
-            &format!("(allow file-read* (subpath {path}))\n(allow file-write* (subpath {path}))\n");
-    }
-    profile += &outside_rules(policy);
-    // Last, so nothing opens them: Link's own settings (tokens, keys,
-    // tools, these rules), to reading and writing.
-    for hidden in &policy.common.hide {
-        profile += &format!(
-            "; Link's own settings, whatever else is allowed.\n(deny file-read* file-write* (subpath {}))\n",
-            literal(&hidden.display().to_string())
-        );
-    }
-    for programs in &policy.common.programs {
-        profile += &format!(
-            "(deny file-read* file-write* (subpath {}))\n",
-            literal(&programs.display().to_string())
-        );
-    }
-    // Only the installed program trees explicitly named for reading.
-    for program in policy.common.read.iter().filter(|p| {
-        policy
-            .common
-            .programs
-            .iter()
-            .any(|root| p.starts_with(root) && *p != root)
-    }) {
-        profile += &format!(
-            "(allow file-read* (subpath {}))\n",
-            literal(&program.display().to_string())
+            "; A file it inherits as a stream: what it is, never what's in it.\n\
+             (allow file-read-metadata (literal {}))\n",
+            literal(&file.display().to_string())
         );
     }
     profile
@@ -339,51 +278,6 @@ fn etc_rules() -> String {
     rules
 }
 
-/// What runs outside the sandbox at the top of each folder it writes,
-/// read only, by path whether it's there or not, and whatever the case
-/// of its letters; what a link there points at too. Then any folder it
-/// writes inside one, open again: a later rule wins.
-fn outside_rules(policy: &Rules) -> String {
-    let mut denied = String::new();
-    let mut again = String::new();
-    for entry in &policy.common.outside {
-        let path = entry.path();
-        if policy.common.write.contains(&path) {
-            continue;
-        }
-        // A pinned folder itself only (renamed, removed), as a file is.
-        let file = entry.pin || (entry.kind == crate::dotfiles::Kind::File && entry.exists);
-        denied += &format!(
-            "\n  (regex #\"{}\")",
-            crate::dotfiles::seatbelt_regex(&entry.folder, &entry.rel, file)
-        );
-        if entry.kind == crate::dotfiles::Kind::Link
-            && let Ok(target) = path.canonicalize()
-        {
-            denied += &format!("\n  (subpath {})", literal(&target.display().to_string()));
-        }
-        for write in policy
-            .common
-            .write
-            .iter()
-            .filter(|w| w.starts_with(&path) && **w != path)
-        {
-            again += &format!(
-                "(allow file-write* (subpath {}))\n",
-                literal(&write.display().to_string())
-            );
-        }
-    }
-    if denied.is_empty() {
-        return String::new();
-    }
-    format!(
-        "; What runs outside the sandbox from the top of a folder it writes (git's\n\
-         ; settings and hooks, .envrc, an editor's tasks): read only.\n\
-         (deny file-write*{denied})\n{again}"
-    )
-}
-
 /// Which programs it may run: any, or only its `commands` (a file, or
 /// every file under a folder).
 fn exec_rules(policy: &Rules) -> String {
@@ -409,6 +303,10 @@ fn exec_rules(policy: &Rules) -> String {
     // xcrun starts through /bin/sh).
     if policy.macos.developer_tools {
         rules += DEVELOPER_TOOLS;
+        // Apple's scripts among them name it as what runs them (`pip3`
+        // starts `#!/usr/bin/xcrun python3`). What it starts is held to
+        // these rules too, so it runs nothing they don't.
+        rules += &format!("\n  (literal {})", literal(XCRUN));
         if !listed_sh {
             rules += &format!("\n  (literal {})", literal(SH));
         }
@@ -427,18 +325,23 @@ fn exec_rules(policy: &Rules) -> String {
 /// macOS's shell trampoline, which runs the shell [`SH_SELECTED`] names.
 const SH: &str = "/bin/sh";
 
+/// What finds and runs a developer tool by its name.
+const XCRUN: &str = "/usr/bin/xcrun";
+
 /// The link naming the shell macOS's `/bin/sh` runs.
 const SH_SELECTED: &str = "/private/var/select/sh";
 
 /// The developer tools' folders, which `developer_tools` opens to read
 /// and to run: the Command Line Tools and every Xcode.
+/// `link_sandbox_contract::toolchains::DeveloperTools` names to a program
+/// only tools in these.
 const DEVELOPER_TOOLS: &str =
     "\n  (subpath \"/Library/Developer\")\n  (regex #\"^/Applications/Xcode[^/]*\\.app/\")";
 
 /// `path` as Seatbelt matches it: a folder written with a final `/`
 /// (a toolchain's `~/.local/share/uv/python/`) without it, since a
 /// `subpath` ending in `/` matches nothing below it.
-fn folder(path: &Path) -> String {
+pub(super) fn folder(path: &Path) -> String {
     let text = path.display().to_string();
     match text.trim_end_matches('/') {
         "" => text,
@@ -501,7 +404,7 @@ fn listen_rules(policy: &Rules) -> String {
 }
 
 /// Which localhost ports it may connect to: all with `localhost`, else
-/// only `policy.macos.ports`. With `network`, "*:*" also matched localhost, so
+/// only `policy.macos.ports` and those it serves itself. With `network`, "*:*" also matched localhost, so
 /// localhost is denied again first.
 fn localhost_rules(policy: &Rules) -> String {
     if policy.macos.localhost {
@@ -520,7 +423,8 @@ fn localhost_rules(policy: &Rules) -> String {
         // too (it blocked the internet), so it can't close it.
         rules += "(deny network-outbound (remote ip \"localhost:*\"))\n";
     }
-    for port in &policy.macos.ports {
+    // Its own too: what a harness starts reaches the harness's endpoint.
+    for port in policy.macos.ports.union(&policy.macos.serves) {
         rules += &format!("(allow network-outbound (remote ip \"localhost:{port}\"))\n");
     }
     rules
@@ -562,3 +466,6 @@ mod etc_tests;
 
 #[cfg(test)]
 mod exec_tests;
+
+#[cfg(test)]
+pub(crate) mod reading;

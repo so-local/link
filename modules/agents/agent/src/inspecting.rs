@@ -14,7 +14,7 @@ use link_format::{
     sentence, states,
 };
 
-use crate::confine::{proxy_secrets, sandbox_can_run};
+use crate::confine::{proxy_secrets, sandbox_can_run, start_without};
 use crate::permissions::granted;
 use crate::tilde;
 
@@ -42,7 +42,7 @@ pub(crate) fn check_sandbox(
     }
     // Its probes stand in for the harness, which runs its adapter.
     let program = Adapter::find(name)?.program().to_path_buf();
-    sandbox_can_run()?;
+    sandbox_can_run(start_without(&settings.name))?;
     let mut boxed = Boxed::new(settings, name)?;
     boxed.ports.extend(settings.model_port());
     out.block(Note(sentence!(
@@ -51,9 +51,12 @@ pub(crate) fn check_sandbox(
     )));
     let profile = format!("{}-check", boxed.profile);
     // The sandbox it runs in: behind its proxy, the proxy is its only
-    // network (its own sockets' folder, not the running agent's).
-    let confinement = match settings.proxy_of(name) {
-        Some(upstream) => {
+    // network (its own sockets' folder, not the running agent's). On the
+    // network as it is, its proxy is beside it, outside the sandbox
+    // checked.
+    let confinement = match settings.behind_proxy(name) {
+        true => {
+            let upstream = settings.proxy_upstream();
             let mut spec = boxed.spec(true);
             // The check reaches no tool: it calls none; and its own probes
             // aren't counted against it.
@@ -69,7 +72,7 @@ pub(crate) fn check_sandbox(
             let way = link_sandbox_client::Way::Proxy(at);
             boxed.confinement(spec, &program, &profile, &[], &[], true, way)?
         }
-        None => {
+        false => {
             let (spec, way) = boxed.unproxied(&profile);
             boxed.confinement(spec, &program, &profile, &[], &[], true, way)?
         }
@@ -113,14 +116,12 @@ pub(crate) fn check_sandbox(
     };
     // What its placeholders are made with is nowhere in its home: only
     // the placeholders themselves are.
-    if settings.proxy_of(name).is_some() {
-        let kept = settings.placeholders()?.kept().keep();
-        probe(
-            "what its placeholders are made with".into(),
-            kept.as_ref().map(|k| k.expose().as_bytes()),
-            "kept in Link's settings",
-        );
-    }
+    let kept = settings.placeholders()?.kept().keep();
+    probe(
+        "what its placeholders are made with".into(),
+        kept.as_ref().map(|k| k.expose().as_bytes()),
+        "kept in Link's settings",
+    );
     // With keys on the wire, the real key must be nowhere it can read.
     if let Some(model) = settings.wired_model()? {
         probe(
@@ -147,9 +148,9 @@ pub(crate) fn check_sandbox(
     ));
     if !clean {
         return Err(Report::error(sentence!(
-            "Something got through the sandbox that shouldn't have."
+            "Something got through the sandbox that shouldn't have, or couldn't be tried."
         ))
-        .why(prose!("It shows as leaked above.")));
+        .why(prose!("It shows as leaked, missed or untried above.")));
     }
     Ok(Done::shown().next(
         cmd!("lnk agent harness-permission list --harness {}", &harness),
@@ -290,7 +291,7 @@ pub(crate) fn show(out: &mut Out, settings: &Settings, name: &str) -> Result<Don
                 "lnk agent harness delete --harness {}",
                 Name::new("harness", name)
             ),
-            "remove them with its home",
+            "remove its home, and choose whether these go",
         );
     }
     let off = !settings.sandbox;
@@ -325,6 +326,36 @@ pub(crate) fn guessed(trace: &traces::Trace) -> String {
         (true, Some(kind)) => kind.label().to_string(),
         (true, None) => String::new(),
         (false, _) => "by its name only: check it is this harness's".into(),
+    }
+}
+
+/// The harnesses' own installs outside Link's folders, which an uninstall
+/// leaves, in words, with how one is removed; nothing when none is here.
+pub(crate) fn installed_outside() -> String {
+    let keep = [settings::root(), link_files::installation_dir()];
+    let home = link_files::home_dir();
+    let mut found = Vec::new();
+    for (harness, _) in settings::harnesses() {
+        // One whose adapter isn't here says nothing of where it installs.
+        let Ok(adapter) = Adapter::find(&harness) else {
+            continue;
+        };
+        let at: Vec<String> = traces::declared(&adapter.traces(), &home, &keep)
+            .iter()
+            .map(|trace| tilde(&trace.path))
+            .collect();
+        if !at.is_empty() {
+            let named = crate::migrate::name_of(&harness);
+            found.push(format!("{named} ({})", at.join(", ")));
+        }
+    }
+    match found.is_empty() {
+        true => String::new(),
+        false => format!(
+            "What frameworks keep outside Link's folders isn't Link's, so it stays: {}. To remove \
+             one, use its own uninstaller, or delete what's named here.",
+            found.join("; ")
+        ),
     }
 }
 

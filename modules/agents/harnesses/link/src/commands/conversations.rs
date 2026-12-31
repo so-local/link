@@ -1,79 +1,50 @@
-//! A chat's conversations: the stretches of its one log that
-//! `/chat:create`, `/chat:fork` and `/chat:resume` begin. Nothing is copied
-//! or moved: each command that ran is kept as an event of its own, and
-//! a chat's conversations are read back from those events, in order.
-//!
-//! The chat's first events are its first conversation. `/chat:create`
-//! begins one holding nothing before it, `/chat:fork` one holding the
-//! conversation it was sent in as it stood, and `/chat:resume <n>` takes
-//! conversation `n` up again where it left off. `/chat:rename` names the
-//! conversation it's sent in.
+//! A chat's conversations ([`link_store_contract::store::conversations`]),
+//! as `/chat:resume` lists them and a turn reads the one its chat is on.
+//! Nothing is copied or moved: each command that ran is kept as an event
+//! of its own, and the conversations are read back from those events.
+
+use link_store_contract::store::conversations as log;
+pub use log::Began;
 
 use crate::event::{self, Event};
 use crate::window::Mark;
 
-/// How a `/chat:create` that ran is kept: as its name, or as `/new`, its
-/// alias and its name before the namespaces.
-const NEW_RAN: [&str; 2] = ["/chat:create", "/new"];
-const FORK: &str = "/chat:fork";
-const RESUME: &str = "/chat:resume";
-const RENAME: &str = "/chat:rename";
-
-/// What a command that ran began.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Began {
-    /// A conversation holding nothing before it.
-    New,
-    /// A conversation holding the one it was sent in, as it stood.
-    Fork,
-    /// Conversation `n`, from 1, taken up again.
-    Resume(usize),
+/// `event` as its chat's log is read.
+pub(crate) fn line(event: &Event) -> log::Line<'_> {
+    log::Line {
+        ran: event.role == event::COMMAND && !event.failed,
+        owner: event.role == event::USER && event.from.is_none(),
+        text: &event.text,
+    }
 }
 
 /// What `event` began: a command of the owner's that ran, never one
 /// refused.
 pub fn began(event: &Event) -> Option<Began> {
-    if event.role != event::COMMAND || event.failed {
-        return None;
-    }
-    let text = event.text.as_str();
-    if NEW_RAN.contains(&text) {
-        return Some(Began::New);
-    }
-    let (name, rest) = text.split_once(' ').unwrap_or((text, ""));
-    match name {
-        FORK => Some(Began::Fork),
-        RESUME => rest.trim().parse().ok().map(Began::Resume),
-        _ => None,
-    }
+    log::began(line(event))
 }
 
-/// Whether `event` started a new conversation: a `/chat:create` that ran.
+/// Whether `event` started a new conversation: a `/chat:reset` that ran.
 pub fn is_new(event: &Event) -> bool {
     began(event) == Some(Began::New)
 }
 
-/// The name a `/chat:rename` or `/chat:fork` that ran gave its
-/// conversation.
-fn renamed(event: &Event) -> Option<&str> {
-    if event.role != event::COMMAND || event.failed {
-        return None;
-    }
-    [RENAME, FORK]
-        .iter()
-        .find_map(|name| event.text.strip_prefix(name))
-        .and_then(|rest| rest.strip_prefix(' '))
-        .map(str::trim)
-        .filter(|name| !name.is_empty())
-}
-
 /// One conversation of a chat: its number, from 1, its name if it has
-/// one, and its events, by their index in the chat's.
+/// one, and what's listed of it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Conversation {
     pub number: usize,
     pub name: Option<String>,
-    pub events: Vec<usize>,
+    said: Said,
+}
+
+/// What's listed of a conversation's events.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Said {
+    /// The first thing the owner said in it, by its index in the chat's.
+    first: Option<usize>,
+    /// The owner's messages and the agent's answers it holds.
+    messages: usize,
 }
 
 impl Conversation {
@@ -83,11 +54,7 @@ impl Conversation {
         if let Some(name) = &self.name {
             return name.clone();
         }
-        let first = self
-            .events
-            .iter()
-            .map(|i| &events[*i])
-            .find(|e| e.role == event::USER && e.from.is_none());
+        let first = self.said.first.map(|i| &events[i]);
         match first.map(|e| e.text.lines().next().unwrap_or_default().trim()) {
             Some(text) if text.chars().count() > 60 => {
                 format!("{}...", text.chars().take(57).collect::<String>())
@@ -98,59 +65,37 @@ impl Conversation {
     }
 
     /// The owner's messages and the agent's answers it holds.
-    pub fn messages(&self, events: &[Event]) -> usize {
-        self.events
-            .iter()
-            .filter(|i| {
-                let e = &events[**i];
-                (e.role == event::USER && e.from.is_none()) || e.is_answer()
-            })
-            .count()
+    pub fn messages(&self) -> usize {
+        self.said.messages
     }
+}
+
+fn read(events: &[Event]) -> log::Chat<Said> {
+    log::conversations(events.iter().map(line), |said: &mut Said, i, line| {
+        if line.owner {
+            said.first.get_or_insert(i);
+        }
+        said.messages += usize::from(line.owner || events[i].is_answer());
+    })
 }
 
 /// Each conversation of a chat whose events, from its first, are
 /// `events`, and the index of the one it's on.
 pub fn conversations(events: &[Event]) -> (Vec<Conversation>, usize) {
-    let mut all = vec![Conversation {
-        number: 1,
-        name: None,
-        events: Vec::new(),
-    }];
-    let mut on = 0;
-    for (i, e) in events.iter().enumerate() {
-        match began(e) {
-            Some(Began::New) => {
-                all.push(Conversation {
-                    number: all.len() + 1,
-                    name: None,
-                    events: vec![i],
-                });
-                on = all.len() - 1;
-            }
-            Some(Began::Fork) => {
-                let mut held = all[on].events.clone();
-                held.push(i);
-                all.push(Conversation {
-                    number: all.len() + 1,
-                    name: renamed(e).map(str::to_string),
-                    events: held,
-                });
-                on = all.len() - 1;
-            }
-            Some(Began::Resume(n)) if (1..=all.len()).contains(&n) => {
-                on = n - 1;
-                all[on].events.push(i);
-            }
-            _ => {
-                if let Some(name) = renamed(e) {
-                    all[on].name = Some(name.to_string());
-                }
-                all[on].events.push(i);
-            }
-        }
-    }
-    (all, on)
+    let chat = read(events);
+    let numbered = (1..).zip(chat.all).map(|(number, held)| Conversation {
+        number,
+        name: held.name,
+        said: held.read,
+    });
+    (numbered.collect(), chat.on)
+}
+
+/// The events of the conversation a chat is on, by their index in
+/// `events`, the chat's from its first, and that conversation's number.
+pub fn held(events: &[Event]) -> (Vec<usize>, usize) {
+    let chat = read(events);
+    (chat.events(chat.on), chat.on + 1)
 }
 
 /// What a command did: what the owner is told, how it's kept when that
@@ -200,7 +145,7 @@ pub fn resume(events: &[Event], asked: &str) -> Done {
                 "\n{}. {}, {}",
                 c.number,
                 c.called(events),
-                messages(c.messages(events))
+                messages(c.messages())
             ));
             if c.number == on + 1 {
                 told.push_str(" (on)");
@@ -218,12 +163,12 @@ pub fn resume(events: &[Event], asked: &str) -> Done {
         )),
         Some(c) if c.number == on + 1 => Done::refused(format!("Already on {}.", c.number)),
         Some(c) => Done {
-            kept: Some(format!("{RESUME} {}", c.number)),
+            kept: Some(format!("{} {}", log::RESUME, c.number)),
             ..Done::told(format!(
                 "Resumed {}: {}, {}.",
                 c.number,
                 c.called(events),
-                messages(c.messages(events))
+                messages(c.messages())
             ))
         },
     }
@@ -322,13 +267,9 @@ pub fn conversation(
     if !events.iter().any(|e| began(e).is_some()) {
         return (events, mark);
     }
-    let (all, on) = conversations(&events);
+    let (of_it, _) = held(&events);
     let mut taken: Vec<Option<Event>> = events.into_iter().map(Some).collect();
-    let held: Vec<Event> = all[on]
-        .events
-        .iter()
-        .filter_map(|i| taken[*i].take())
-        .collect();
+    let held: Vec<Event> = of_it.iter().filter_map(|i| taken[*i].take()).collect();
     match mark {
         Some(mark) if held.iter().any(|e| e.seq == mark.seq && e.at == mark.at) => {
             (held, Some(mark))
@@ -371,7 +312,7 @@ mod tests {
 
         let events = vec![
             numbered(1, "hello"),
-            ran(2, "/chat:create"),
+            ran(2, "/chat:reset"),
             numbered(3, "one"),
             ran(4, "/new"),
             numbered(5, "two"),
@@ -391,12 +332,34 @@ mod tests {
         assert_eq!(mark, Some(Mark::at(&events[3], 1000)));
     }
 
+    /// A log whose goals all ended pursues none, whichever of its
+    /// conversations the chat is on next.
+    #[test]
+    fn every_goal_ended_is_ended_in_each_conversation() {
+        let mut events = vec![
+            numbered(1, "/goal post it all"),
+            ran(2, "/new"),
+            numbered(3, "/goal send it all"),
+            ran(4, log::EVERY_GOAL_ENDED),
+        ];
+        for on in [2, 1, 2] {
+            let (held, _) = conversation(events.clone(), None, usize::MAX);
+            assert_eq!(crate::goal::current(&held), None, "on {on}");
+            let seq = events.len() as u64 + 1;
+            events.push(ran(seq, &format!("/chat:resume {on}")));
+        }
+        // One set after it is pursued.
+        events.push(numbered(events.len() as u64 + 1, "/goal mine"));
+        let (held, _) = conversation(events, None, usize::MAX);
+        assert_eq!(crate::goal::current(&held).unwrap().condition, "mine");
+    }
+
     #[test]
     fn a_fork_holds_its_conversation_and_a_resume_takes_one_up() {
         let events = vec![
             numbered(1, "first"),
             ran(2, "/chat:rename work"),
-            ran(3, "/chat:create"),
+            ran(3, "/chat:reset"),
             numbered(4, "second"),
             ran(5, "/chat:fork"),
             numbered(6, "forked"),
@@ -406,14 +369,15 @@ mod tests {
         let (all, on) = conversations(&events);
         assert_eq!(all.len(), 3);
         assert_eq!((on, all[0].name.as_deref()), (0, Some("work")));
-        assert_eq!(all[2].events, vec![2, 3, 4, 5]);
+        assert_eq!(held(&events[..6]), (vec![2, 3, 4, 5], 3));
+        assert_eq!(all[2].messages(), 2);
         assert_eq!(all[1].called(&events), "second");
-        let (held, mark) = conversation(events.clone(), None, 1000);
+        let (of_it, mark) = conversation(events.clone(), None, 1000);
         assert_eq!(
-            texts(&held),
+            texts(&of_it),
             ["first", "/chat:rename work", "/chat:resume 1", "back"]
         );
-        assert_eq!(mark, Some(Mark::of(&held, 1000).unwrap()));
+        assert_eq!(mark, Some(Mark::of(&of_it, 1000).unwrap()));
         // A mark at one of its events stays; one at another's doesn't.
         let at = Mark::at(&events[7], 1000);
         assert_eq!(
@@ -436,7 +400,7 @@ mod tests {
         let events = vec![
             numbered(1, "first"),
             ran(2, "/chat:rename work"),
-            ran(3, "/chat:create"),
+            ran(3, "/chat:reset"),
             numbered(4, "second"),
         ];
         let listed = resume(&events, "").told;
@@ -456,7 +420,7 @@ mod tests {
 
     #[test]
     fn a_name_is_never_a_number_or_another_conversations() {
-        let events = vec![ran(1, "/chat:rename work"), ran(2, "/chat:create")];
+        let events = vec![ran(1, "/chat:rename work"), ran(2, "/chat:reset")];
         assert!(rename(&events, "7").refused);
         assert!(rename(&events, "work").refused);
         assert!(fork(&events, "work").refused);
@@ -478,7 +442,7 @@ mod tests {
         // One out of range takes nothing up.
         let events = vec![numbered(1, "a"), ran(2, "/chat:resume 9"), numbered(3, "b")];
         assert_eq!(conversations(&events).0.len(), 1);
-        assert!(is_new(&ran(1, "/chat:create")) && is_new(&ran(1, "/new")));
-        assert!(!is_new(&numbered(1, "/chat:create")));
+        assert!(is_new(&ran(1, "/chat:reset")) && is_new(&ran(1, "/new")));
+        assert!(!is_new(&numbered(1, "/chat:reset")));
     }
 }

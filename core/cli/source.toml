@@ -1,4 +1,5 @@
 cargo = "cargo"
+rustup = "rustup"
 binary = "lnk"
 fixtures = "tests"
 bin_directory = "bin"
@@ -10,3 +11,10 @@ install_profile = "release"
 # The file beside a module's Cargo.toml that declares it, and the modules it
 # needs, which --module installs with it.
 declaration = "module.toml"
+# The Cargo configuration file a source workspace's folder, or any folder
+# above it, may hold, and the build variable in its `[env]` naming the
+# component folders outside lnk's own workspace whose modules a build of
+# lnk lists: rebuilding lnk, `lnk up` gives it every one its sources' own
+# configurations name.
+cargo_configuration = ".cargo/config.toml"
+components = "LNK_COMPONENTS"

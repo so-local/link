@@ -86,6 +86,8 @@ impl Owner for Asked {
                 .into_iter()
                 .map(|(label, brought)| Ok((label, Selection::parse(&brought)?)))
                 .collect::<anyhow::Result<_>>()?,
+            notes: carried.notes,
+            missing: carried.missing,
         })
     }
 

@@ -44,6 +44,54 @@ pub fn child_pid(text: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
+/// What of a sandbox's a process outside it joins ([`join`]).
+#[cfg(target_os = "linux")]
+#[derive(Clone, Copy, Debug)]
+pub enum Part {
+    Mounts,
+    Network,
+}
+
+/// Joins `part` of the sandbox whose first process is `pid`, as its owner:
+/// this user owns the user namespace bubblewrap made, so it may, and has no
+/// right outside it after. Where root made one of the machine's own, it joins that alone.
+/// This process must have one thread, as joining a user namespace needs.
+#[cfg(target_os = "linux")]
+pub fn join(pid: u32, part: Part) -> anyhow::Result<()> {
+    use anyhow::Context;
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::fs::MetadataExt;
+    const NS_GET_USERNS: libc::c_ulong = 0xb701;
+    let (it, kind, flag) = match part {
+        Part::Mounts => ("the sandbox's mounts", "mnt", libc::CLONE_NEWNS),
+        Part::Network => ("the sandbox's network", "net", libc::CLONE_NEWNET),
+    };
+    let joined = std::fs::File::open(format!("/proc/{pid}/ns/{kind}")).context(it)?;
+    // SAFETY: an ioctl on our descriptor, returning a new one.
+    let user = unsafe { libc::ioctl(joined.as_raw_fd(), NS_GET_USERNS as _) };
+    if user < 0 {
+        return Err(std::io::Error::last_os_error()).with_context(|| format!("the owner of {it}"));
+    }
+    // SAFETY: just returned, owned by nothing else.
+    let user = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(user) });
+    // Linux refuses joining the user namespace already held.
+    let current = std::fs::metadata("/proc/self/ns/user")?;
+    let target = user.metadata()?;
+    if (current.dev(), current.ino()) != (target.dev(), target.ino()) {
+        // SAFETY: a call on a descriptor this holds.
+        let user = unsafe { libc::setns(user.as_raw_fd(), libc::CLONE_NEWUSER) };
+        if user != 0 {
+            let why = std::io::Error::last_os_error();
+            return Err(why).with_context(|| format!("joining the owner of {it}"));
+        }
+    }
+    // SAFETY: as above.
+    if unsafe { libc::setns(joined.as_raw_fd(), flag) } != 0 {
+        return Err(std::io::Error::last_os_error()).with_context(|| format!("joining {it}"));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

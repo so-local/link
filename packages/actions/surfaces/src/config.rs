@@ -32,7 +32,6 @@ pub(crate) struct OpenApi {
     pub version: String,
     pub title: String,
     pub api_version: String,
-    pub prefix: String,
     pub file: String,
 }
 
@@ -80,6 +79,10 @@ pub(crate) struct Reference {
     pub specs: String,
     pub hub: String,
     pub hub_hook: String,
+    /// The answer a command's reference leaves unsaid.
+    pub plain_answer: String,
+    /// The website a command's `docs` address is on.
+    pub site: String,
     /// The folders whose next folder names a module's domain, as
     /// `modules/tooling/bundle`'s `tooling`.
     pub domains: Vec<String>,
@@ -119,7 +122,7 @@ pub(crate) static SETTINGS: LazyLock<Settings> = LazyLock::new(|| {
 mod tests {
     #[test]
     fn the_shipped_settings_read() {
-        assert!(super::SETTINGS.openapi.prefix.starts_with('/'));
+        assert!(!super::SETTINGS.openapi.file.is_empty());
         assert!(!super::SETTINGS.surfaces.cli_only.is_empty());
     }
 

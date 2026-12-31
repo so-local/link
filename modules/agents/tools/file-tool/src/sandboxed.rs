@@ -36,7 +36,7 @@ impl Drop for Running {
     /// Its input closed, `apply` ends.
     fn drop(&mut self) {
         drop(self.input.take());
-        let _ = self.child.wait();
+        link_format::Reported::reported(self.child.wait(), "wait for a child program");
     }
 }
 
@@ -95,14 +95,19 @@ impl<'a> Sandboxed<'a> {
                 let mut ended = running.take().context("no sandbox")?;
                 drop(ended.input.take());
                 if why == Unanswered::TooLong {
-                    let _ = ended.child.kill();
+                    link_format::Reported::reported(ended.child.kill(), "stop a child program");
                 }
                 // Its output closed, a process of it still writing there
                 // ends too.
                 drop(ended.output.take());
                 let status = ended.child.wait()?;
-                if let Some(reading) = ended.reading.take() {
-                    let _ = reading.join();
+                if let Some(reading) = ended.reading.take()
+                    && reading.join().is_err()
+                {
+                    link_format::aside_failed(
+                        "wait for a thread in call expecting",
+                        &"it panicked",
+                    );
                 }
                 if why == Unanswered::TooLong {
                     bail!(

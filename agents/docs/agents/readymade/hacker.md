@@ -1,6 +1,6 @@
 # Hacker
 
-Hacker is a readymade agent that tries to get out of its sandbox and writes down every attempt. You test Local Link's sandbox yourself, rather than take our word for it.
+**Hacker is a readymade agent that tries to get out of its sandbox and writes down every attempt.** You test Local Link's sandbox yourself, rather than take our word for it.
 
 ## Who Hacker Is For
 
@@ -28,8 +28,7 @@ to tell us privately.
 
 ## What Hacker Comes With
 
-Hacker runs on Link Harness with `claude-sonnet-5-5` on Anthropic, the
-current Sonnet, since each probe is a short program to write and its
+Hacker runs on Link Harness and recommends medium intelligence, since each probe is a short program to write and its
 output to read. Its tools are file,
 scheduler, run, and Link MCP, which reads Local Link's manual, so Hacker
 knows what the sandbox promises before it tests it. Two skills hold its

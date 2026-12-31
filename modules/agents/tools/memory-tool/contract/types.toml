@@ -16,11 +16,20 @@ description = "How the memory engine serves a folder, as Link's memory contract 
 required = ["argv"]
 additionalProperties = false
 properties.argv = { type = "array", items = { type = "string" }, description = "The command serving MCP over stdio, its program first" }
-properties.allow = { type = "array", items = { type = "string" }, default = [], description = "The engine's calls that don't ask first: those that only read (search, read, list, links), and remember, which writes only the notes; every other call asks" }
+properties.allow = { type = "array", items = { type = "string" }, default = [], description = "The engine's calls that don't ask first: those that only read (search, read, list, links); every other call asks" }
 properties.models = { type = "boolean", description = "Whether it reaches the model runtimes on this machine (an embedding model, at LNK_MEMORY_MODEL): with model, that model's port alone; with none, the machine's whole network, which a cloud's machine refuses" }
 properties.model = { type = "string", description = "A model served for it outside its sandbox while it runs (lnk model serve), at LNK_MEMORY_MODEL, since its sandbox can't start one: implies models" }
 properties.shared = { type = "boolean", description = "Whether one process serves every agent of an owner on the machine (serve-many), started at a session's first need and ending after its last, argv what it serves each with; left out, it runs once a session, as argv" }
 properties.programs = { type = "array", items = { type = "string" }, default = [], description = "The Link modules whose programs it runs, by name (document-converter): its sandbox reads each one installed, found beside its own program" }
+
+[progress]
+type = "object"
+description = "How much of what the engine keeps can be searched by meaning"
+required = ["passages", "embedded"]
+additionalProperties = false
+properties.passages = { type = "integer", minimum = 0, description = "The passages it keeps, all of them searched by words; none before it first read anything" }
+properties.embedded = { type = "integer", minimum = 0, description = "Those searched by meaning too" }
+properties.seconds_left = { type = "integer", minimum = 0, description = "About how long the rest takes, in seconds, at the pace so far; left out until one is embedded, and once all are" }
 
 [agents]
 type = "object"
@@ -35,17 +44,3 @@ additionalProperties = false
 properties.argv = { type = "array", items = { type = "string" }, description = "The command command printed, its program first" }
 properties.env = { type = "object", additionalProperties = { type = "string" }, description = "The variables it would have run with, by name" }
 
-[note]
-type = "object"
-description = "One note the agent wrote itself"
-required = ["source", "text"]
-additionalProperties = false
-properties.source = { type = "string", description = "Where it came from: the file it's kept in" }
-properties.text = { type = "string", description = "Its words" }
-
-[remembered]
-type = "object"
-description = "The notes an agent's memory holds"
-required = ["notes"]
-additionalProperties = false
-properties.notes = { type = "array", items = "note", description = "Each note, as it was written" }

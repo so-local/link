@@ -10,11 +10,15 @@
 use std::collections::HashMap;
 
 use anyhow::Context;
-use link_connection_contract::pushed::{Held, HoldLine, HoldState, Sifting, Taking, Verdict};
+use link_connection_contract::pushed::{self, Held, HoldLine, HoldState, Sifting, Taking, Verdict};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
 use crate::{DIRECT_MESSAGES, Event, GUILD_MESSAGES, bridge, keep};
+
+/// The most lines that wait to be written, of one bot's Gateway and of
+/// all of them.
+const HELD: usize = 64;
 
 /// `sift`, for one line: a held update (a `MESSAGE_CREATE`'s data, which
 /// carries no secret) from the owner is taken, its thread the bridge's,
@@ -44,6 +48,9 @@ pub fn sift(sifting: &Sifting) -> Verdict {
         .map(str::to_string)
         .collect();
     let me = settings["bot_id"].as_str().unwrap_or_default();
+    if pushed::pairs(settings) {
+        return paired(&update, &allowed, me);
+    }
     match bridge::carried(&update, &allowed, &sifting.shared, me) {
         Some(message) => Verdict::Take {
             thread: bridge::thread(&message.connection),
@@ -52,6 +59,57 @@ pub fn sift(sifting: &Sifting) -> Verdict {
             from: message.from.map(|member| member.person),
         },
         None => Verdict::drop(200),
+    }
+}
+
+/// The styling Discord keeps around a pasted code (`pairing-code.toml`).
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CodeShape {
+    wrappers: Vec<String>,
+}
+
+static CODE_SHAPE: std::sync::LazyLock<CodeShape> = std::sync::LazyLock::new(|| {
+    link_spec::parse(include_str!("pairing-code.toml")).expect("Discord's pairing code read")
+});
+
+/// One update for a bot that pairs its owner's direct message by a code
+/// ([`pushed::PAIRS`]): direct messages alone, each named by its
+/// sender's user ID, which the owner's pairing allows. The owner's
+/// message is taken; anyone else's that is a code alone
+/// ([`link_connection_contract::looks_like_code`]) asks to pair them;
+/// anything else, a server's message among it, is dropped.
+fn paired(update: &Value, allowed: &[String], me: &str) -> Verdict {
+    if !update["guild_id"].is_null() {
+        return Verdict::drop(200);
+    }
+    let Some(user) = update["author"]["id"].as_str() else {
+        return Verdict::drop(200);
+    };
+    if let Some(message) = bridge::carried(update, allowed, &[], me) {
+        return Verdict::Take {
+            thread: bridge::thread(&message.connection),
+            chat: user.to_string(),
+            dedupe: message.id,
+            from: None,
+        };
+    }
+    // Not the owner's: a person's code alone, never a bot's or the bot's
+    // own.
+    let author = &update["author"];
+    let human = author["bot"] != true && author["system"] != true && update["webhook_id"].is_null();
+    let snowflake = !user.is_empty() && user.bytes().all(|b| b.is_ascii_digit());
+    match update["content"].as_str() {
+        Some(said) if human && snowflake && user != me => {
+            match link_connection_contract::looks_like_code(said, &CODE_SHAPE.wrappers) {
+                Some(code) => Verdict::Pair {
+                    chat: user.to_string(),
+                    code,
+                },
+                None => Verdict::drop(200),
+            }
+        }
+        _ => Verdict::drop(200),
     }
 }
 
@@ -82,7 +140,7 @@ pub async fn take(taking: Taking) -> anyhow::Result<()> {
     let bot = bridge::Bot {
         token: settings.bot_token.duplicate(),
     };
-    message.answer(&bot, &taking.bridge).await
+    message.answer(&bot, &taking.bridge, true).await
 }
 
 /// `hold`: holds a bot's Gateway for each `Hold` line, as its key, until
@@ -96,7 +154,7 @@ pub async fn hold(
     // Each key's connection, numbered: what an older one of the same key
     // got after it was let go isn't written.
     let mut holding: HashMap<String, (u64, tokio::task::JoinHandle<()>)> = HashMap::new();
-    let (got, mut gets) = mpsc::unbounded_channel::<(u64, Held)>();
+    let (got, mut gets) = mpsc::channel::<(u64, Held)>(HELD);
     let mut count = 0;
     loop {
         tokio::select! {
@@ -130,38 +188,63 @@ pub async fn hold(
 }
 
 /// One held bot's Gateway, as `key` (its `number`th hold), with the
-/// bridge's intents, for good: what it gets goes to `got`.
+/// bridge's intents, for good: what it gets goes to `got`. At most
+/// [`HELD`] of its lines wait: past that it reads no more from Discord,
+/// which keeps what comes.
 async fn connection(
     key: String,
     number: u64,
     settings: link_secretive::Secret<link_secretive::Json>,
-    got: mpsc::UnboundedSender<(u64, Held)>,
+    got: mpsc::Sender<(u64, Held)>,
 ) {
+    // Its own lines, so the room it waits for is only its to fill.
+    let (lines, mut waiting) = mpsc::channel(HELD);
     let line = |update: Option<Value>, state: Option<HoldState>| {
         let held = Held {
             key: key.clone(),
             update,
             state,
         };
-        let _ = got.send((number, held));
+        link_format::Reported::reported(lines.try_send((number, held)), "write a held line");
     };
-    let Some(token) = settings.expose()["bot_token"]
-        .as_str()
-        .filter(|t| !t.is_empty())
-    else {
-        link_connection_contract::warn(&format!("Discord ({key}): no bot token in its settings"));
-        line(None, Some(HoldState::Down));
-        return;
+    let holding = async {
+        let Some(token) = settings.expose()["bot_token"]
+            .as_str()
+            .filter(|t| !t.is_empty())
+        else {
+            link_connection_contract::warn(&format!(
+                "Discord ({key}): no bot token in its settings"
+            ));
+            line(None, Some(HoldState::Down));
+            return std::future::pending().await;
+        };
+        let room = || async {
+            // Closed only once this hold ends.
+            if let Err(err) = lines.reserve().await {
+                link_format::aside_failed("write a held line", &err);
+            }
+        };
+        let name = format!("Discord ({key})");
+        let intents = DIRECT_MESSAGES | GUILD_MESSAGES;
+        keep(token, intents, &name, room, |event| match event {
+            Event::Up(_) => line(None, Some(HoldState::Up)),
+            Event::Down => line(None, Some(HoldState::Down)),
+            Event::Refused => line(None, Some(HoldState::Refused)),
+            Event::Message(message) => line(Some(message.clone()), None),
+        })
+        .await;
     };
-    let name = format!("Discord ({key})");
-    let intents = DIRECT_MESSAGES | GUILD_MESSAGES;
-    keep(token, intents, &name, |event| match event {
-        Event::Up(_) => line(None, Some(HoldState::Up)),
-        Event::Down => line(None, Some(HoldState::Down)),
-        Event::Refused => line(None, Some(HoldState::Refused)),
-        Event::Message(message) => line(Some(message.clone()), None),
-    })
-    .await;
+    let writing = async {
+        while let Some(line) = waiting.recv().await {
+            if got.send(line).await.is_err() {
+                break;
+            }
+        }
+    };
+    tokio::select! {
+        () = holding => {}
+        () = writing => {}
+    }
 }
 
 #[cfg(test)]
@@ -197,6 +280,69 @@ mod tests {
                 from: None,
             }
         );
+    }
+
+    /// A bot that pairs on a cloud: before pairing, a person's code alone
+    /// in a direct message asks to pair them, named by their user ID, and
+    /// anything else of theirs is dropped; once their ID is allowed, their
+    /// direct messages are taken, named by it, and a stranger's, a
+    /// server's message, and the bot's own are dropped.
+    #[test]
+    fn a_bot_that_pairs_takes_its_owners_direct_messages_alone() {
+        const CODE: &str = "abcdefghijklmnopqrstuvwxyz";
+        const STRANGER: &str = "999999999999999999";
+        let at = |settings: Value, update: Value| {
+            sift(&Sifting {
+                settings,
+                body: update.to_string(),
+                ..Default::default()
+            })
+        };
+        let said = |user: &str, text: &str| {
+            let mut update = message(user);
+            update["content"] = json!(text);
+            update
+        };
+        let unpaired = json!({"allowed_users": [], "pairs": true, "bot_id": BOT});
+        let pair = |user: &str| Verdict::Pair {
+            chat: user.into(),
+            code: CODE.into(),
+        };
+        assert_eq!(at(unpaired.clone(), said(OWNER, CODE)), pair(OWNER));
+        assert_eq!(
+            at(unpaired.clone(), said(OWNER, &format!(" `{CODE}` "))),
+            pair(OWNER)
+        );
+        assert_eq!(at(unpaired.clone(), said(STRANGER, CODE)), pair(STRANGER));
+        for text in ["hi", "hello there", &format!("my code is {CODE}"), "short1"] {
+            assert_eq!(
+                at(unpaired.clone(), said(OWNER, text)),
+                Verdict::drop(200),
+                "{text}"
+            );
+        }
+        let mut bots = said("300000000000000003", CODE);
+        bots["author"]["bot"] = json!(true);
+        assert_eq!(at(unpaired.clone(), bots), Verdict::drop(200));
+        let mut in_server = said(OWNER, CODE);
+        in_server["guild_id"] = json!("900000000000000001");
+        assert_eq!(at(unpaired, in_server), Verdict::drop(200));
+
+        let paired = json!({"allowed_users": [OWNER], "pairs": true, "bot_id": BOT});
+        assert_eq!(
+            at(paired.clone(), said(OWNER, "hi")),
+            Verdict::Take {
+                thread: "discord:1200000000000000001".into(),
+                chat: OWNER.into(),
+                dedupe: "1300000000000000001".into(),
+                from: None,
+            }
+        );
+        assert_eq!(at(paired.clone(), said(STRANGER, "hi")), Verdict::drop(200));
+        let mut mention = said(OWNER, &format!("<@{BOT}> hi"));
+        mention["guild_id"] = json!("900000000000000001");
+        mention["mentions"] = json!([{"id": BOT, "bot": true}]);
+        assert_eq!(at(paired, mention), Verdict::drop(200));
     }
 
     #[test]

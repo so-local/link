@@ -11,6 +11,7 @@ fn asked(chat: &str, weight: u64) -> Asked {
         window: Some(1000),
         price: None,
         above: Vec::new(),
+        offers: Vec::new(),
         parent: None,
         parts: vec![Part {
             path: "instructions".into(),
@@ -22,9 +23,10 @@ fn asked(chat: &str, weight: u64) -> Asked {
 
 fn measured(input: u64) -> Option<Tokens> {
     Some(Tokens {
-        input,
-        output: 1,
-        cached: 0,
+        uncached: Some(input),
+        cache_read: Some(0),
+        output: Some(1),
+        ..Default::default()
     })
 }
 
@@ -105,6 +107,49 @@ fn a_full_chat_drops_its_oldest_half() {
     // The next goes on from the last, whatever was dropped.
     asked("main", 1).keep(&dir, "work", None).expect("kept");
     assert_eq!(read_chat(&dir, "main").latest.seq, 11);
+}
+
+/// An agent keeps its latest chats and no more: a new one takes the place
+/// of the one least recently used.
+#[test]
+fn a_new_chat_past_the_most_drops_the_least_recently_used() {
+    let dir = link_test_kit::TempDir::new("context-chats");
+    let folder = super::dir(&dir, "work").unwrap();
+    for n in 0..64 {
+        asked(&format!("chat-{n}"), 1)
+            .keep(&dir, "work", None)
+            .expect("kept");
+        File::options()
+            .write(true)
+            .open(folder.join(format!("chat-{n}.jsonl")))
+            .expect("file")
+            .set_modified(SystemTime::now() - Duration::from_secs(1000 - n))
+            .expect("dated");
+    }
+    // Used again, the first is no longer the oldest.
+    asked("chat-0", 1).keep(&dir, "work", None).expect("kept");
+    asked("another", 1).keep(&dir, "work", None).expect("kept");
+    let chats = super::read(&dir, "work", None).expect("read").chats;
+    assert_eq!(chats.len(), 64);
+    let kept = |name: &str| chats.iter().any(|kept| kept.chat == name);
+    assert!(kept("another") && kept("chat-0") && kept("chat-2"));
+    assert!(!kept("chat-1"));
+}
+
+/// Nothing a request names makes its line longer than a name is.
+#[test]
+fn a_long_name_is_kept_short() {
+    let dir = link_test_kit::TempDir::new("context-name");
+    let mut long = asked("main", 1);
+    long.model = Some("m".repeat(5 << 20));
+    long.parent = Some("p".repeat(5 << 20));
+    long.keep(&dir, "work", None).expect("kept");
+    let file = super::dir(&dir, "work").unwrap().join("main.jsonl");
+    let length = std::fs::metadata(file).expect("file").len();
+    assert!(length < CHAT_BYTES, "{length} bytes");
+    let kept = last(&super::dir(&dir, "work").unwrap().join("main.jsonl")).expect("a call");
+    assert_eq!(kept.call.model.as_deref(), Some("m".repeat(256).as_str()));
+    assert_eq!(kept.call.parent.map(|parent| parent.len()), Some(256));
 }
 
 #[test]

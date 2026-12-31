@@ -35,13 +35,13 @@ fn a_teammate_is_sent_a_message() {
         .iter()
         .find(|t| t["name"] == "send")
         .unwrap();
-    // A teammate asked answers in its reply, which goes back by itself,
-    // never with a send of its own that lands in another conversation of
-    // the asker's than the one waiting on it (`lead-asks-a-teammate`).
+    // A teammate asked answers in its reply, which goes back by itself;
+    // a send of its own back to the asker is refused
+    // (`lead-asks-a-teammate`).
     let described = send["description"].as_str().unwrap();
     assert!(
         described.contains("answered by your reply in that turn")
-            && described.contains("never send them your answer"),
+            && described.contains("a send back to them is refused"),
         "{described}"
     );
     let to: Vec<&str> = send["inputSchema"]["properties"]["to"]["enum"]
@@ -140,12 +140,125 @@ fn a_send_past_the_cap_says_what_the_owner_can_do() {
     for words in [
         "past the cap of 3",
         "since a person last spoke",
-        "Tell your owner",
-        "their next message starts a new chain",
+        "Your owner's next message starts a new chain",
         "a higher [tool.scheduler] hops",
     ] {
         assert!(said.contains(words), "{words:?} isn't in {said}");
     }
     let again = ask(&tool, "send", json!({"to": "checker", "message": "x"}), 0);
     assert_eq!(again["isError"], Value::Null, "{again}");
+}
+
+/// On the address driver a `send` tells the machine its message is due
+/// before it waits for the answer: the machine runs the agent's runner
+/// only once told, so told only after the wait, nothing fires the
+/// message while its call waits, and every answer comes back late: a
+/// lead's send to a teammate on such a machine waited out its whole wait
+/// with its message never sent.
+#[test]
+fn a_send_on_the_address_driver_tells_the_machine_before_it_waits() {
+    const ME: &str = "a1b2c3d4e5f6";
+    let (dir, mut tool) = on_a_team(CAPS);
+    let keys = dir.join("keys");
+    let binding = link_store_contract::testing::bound(&keys, ME);
+    let socket = dir.join("machine.sock");
+    let listener = std::os::unix::net::UnixListener::bind(&socket).unwrap();
+    let (told, posts) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (_, action) = link_sandbox_binding::take::<Value>(&stream, &binding).unwrap();
+            std::io::Write::write_all(&mut &stream, b"{}\n").unwrap();
+            if told.send(action).is_err() {
+                return;
+            }
+        }
+    });
+    tool.address = Some(crate::Address {
+        socket,
+        caller: crate::Caller {
+            agent: ME.into(),
+            keyring: link_sandbox_binding::Keyring::at(&keys),
+        },
+    });
+    tool.wait = std::time::Duration::from_secs(60);
+    std::thread::scope(|beside| {
+        let sending = beside.spawn(|| {
+            ask(
+                &tool,
+                "send",
+                json!({"to": "checker", "message": "Check it."}),
+                2,
+            )
+        });
+        // The machine's handshake: told while the call waits, far
+        // within its wait.
+        let posted = posts
+            .recv_timeout(std::time::Duration::from_secs(20))
+            .expect("the machine was told nothing while the send waited");
+        let job = tool.store.jobs().pop().expect("the message kept");
+        assert_eq!(posted, json!({"next": job.due}));
+        // Its runner fires it, and the teammate answers.
+        tool.store.claim(&job.id);
+        tool.store
+            .finish(&job.id, crate::How::done("Checked."))
+            .unwrap();
+        let sent = sending.join().unwrap();
+        assert_eq!(
+            sent["structuredContent"]["sent"][0]["reply"],
+            json!({"kind": "answered", "answer": "Checked."}),
+            "{sent}"
+        );
+    });
+}
+
+/// A turn answering a teammate's message answers it by its reply: a send
+/// to that teammate from it is refused, saying so, and nothing is sent,
+/// so two teammates never talk back and forth in each other's
+/// conversations while the asker's call waits on the answer
+/// (`team-send-waits-for-stopped`). Another teammate may still be asked,
+/// and the conversation with a teammate that no message started may
+/// send.
+#[test]
+fn a_teammates_message_is_answered_by_the_reply_never_a_send() {
+    let (_dir, tool) = on_a_team(CAPS);
+    let checker = "agent-p3q4r5s6t7u8";
+    let refused = ask_in(
+        &tool,
+        checker,
+        "send",
+        json!({"to": "checker", "message": "Blue."}),
+        1,
+    );
+    assert_eq!(refused["isError"], true, "{refused}");
+    let said = refused.to_string();
+    assert!(
+        said.contains("answering checker's message") && said.contains("in your reply"),
+        "{said}"
+    );
+    // Its whole team holds it too.
+    let team = ask_in(
+        &tool,
+        checker,
+        "send",
+        json!({"to": "research", "message": "Blue."}),
+        1,
+    );
+    assert_eq!(team["isError"], true, "{team}");
+    assert!(tool.store.jobs().is_empty(), "{:?}", tool.store.jobs());
+    let other = ask_in(
+        &tool,
+        checker,
+        "send",
+        json!({"to": "press/writer", "message": "Is blue fine?"}),
+        1,
+    );
+    assert_eq!(other["isError"], Value::Null, "{other}");
+    let unprompted = ask_in(
+        &tool,
+        checker,
+        "send",
+        json!({"to": "checker", "message": "Ready?"}),
+        0,
+    );
+    assert_eq!(unprompted["isError"], Value::Null, "{unprompted}");
 }

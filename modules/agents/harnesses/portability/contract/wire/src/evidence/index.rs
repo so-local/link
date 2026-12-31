@@ -50,6 +50,17 @@ pub fn index<'a>(records: impl IntoIterator<Item = Located<'a>>) -> anyhow::Resu
         ensure!(seq > last, "execution evidence event {seq} is out of order");
         last = seq;
         match &evidence.record {
+            Record::Began(began) => {
+                ensure!(!began.turn.is_empty(), "a turn began with no name");
+                ensure!(
+                    began.takes.iter().all(|message| *message < seq),
+                    "a turn takes a message that came after it began"
+                );
+            }
+            Record::Stopped { messages } => ensure!(
+                messages.iter().all(|message| *message < seq),
+                "a message was stopped before it came"
+            ),
             Record::ModelRequested { request } => {
                 request.validate()?;
                 let projected = resolve(before.as_ref(), request)?;
@@ -137,7 +148,12 @@ pub fn index<'a>(records: impl IntoIterator<Item = Located<'a>>) -> anyhow::Resu
                     "execution {call:?} finished twice"
                 );
                 match (execution.dispatched_ns, outcome) {
-                    (None, Outcome::Completed { .. } | Outcome::RemoteError { .. }) => {
+                    (
+                        None,
+                        Outcome::Completed { .. }
+                        | Outcome::RemoteError { .. }
+                        | Outcome::Told { made: true, .. },
+                    ) => {
                         bail!("execution {call:?} has a reply without a dispatch marker");
                     }
                     (Some(_), Outcome::Refused { .. }) => {
@@ -329,7 +345,6 @@ mod tests {
         Evidence::new(Record::Proposed(Proposal {
             phase: Phase::Turn,
             attempt: "attempt".into(),
-            work: None,
             started_unix_ms: 0,
             calls: vec![ProposedCall {
                 provider_id: "repeated-provider-id".into(),

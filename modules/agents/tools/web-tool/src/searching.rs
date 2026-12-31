@@ -2,6 +2,7 @@
 //! their results as hits.
 
 use super::*;
+use crate::tunnel::Unanswered;
 
 /// A search API it calls, with your key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -46,6 +47,8 @@ pub struct Search {
     #[duplicate]
     key: link_secretive::Secret,
     url: String,
+    /// Whether its host gave its address ([`SEARCH_URL_ENV`]).
+    hosted: bool,
 }
 
 impl Search {
@@ -83,19 +86,45 @@ impl Search {
                 provider.key_env()
             )
         })?;
-        let url = match var(SEARCH_URL_ENV).filter(|_| cfg!(debug_assertions)) {
-            Some(url) => test_url(&url)?,
+        // Empty or unreadable, it's an address lost on the way, and the key
+        // would go to the provider instead.
+        let given = std::env::var_os(SEARCH_URL_ENV);
+        let url = match &given {
+            Some(url) => own_url(url.to_str().unwrap_or_default())?,
             None => provider.url().to_string(),
         };
-        Ok(Some(Self { provider, key, url }))
+        let hosted = given.is_some();
+        Ok(Some(Self {
+            provider,
+            key,
+            url,
+            hosted,
+        }))
+    }
+
+    /// The variables that make it what it is: its key's, and its address's
+    /// where its host gave one, without which the key would go to the
+    /// provider.
+    pub(super) fn variables(&self) -> Vec<&'static str> {
+        let mut variables = vec![self.provider.key_env()];
+        if self.hosted {
+            variables.push(SEARCH_URL_ENV);
+        }
+        variables
     }
 }
 
-/// The search API's address a test gives (`LNK_WEB_SEARCH_URL`, read only
-/// by a debug build): https, or http only to this machine's loopback,
-/// where the key never crosses a network.
-fn test_url(url: &str) -> anyhow::Result<String> {
-    let parsed = Url::parse(url).with_context(|| format!("{SEARCH_URL_ENV} isn't a URL"))?;
+/// The address of a search service its host names (`LNK_WEB_SEARCH_URL`,
+/// from the tool's environment alone, since the key goes there): https, or
+/// http only to this machine's loopback, where the key never crosses a
+/// network.
+fn own_url(url: &str) -> anyhow::Result<String> {
+    let parsed = Url::parse(url.trim()).with_context(|| {
+        format!(
+            "{SEARCH_URL_ENV} isn't a URL: give your search service's address, or leave the \
+             variable out for the provider's own"
+        )
+    })?;
     let host = parsed.host_str().unwrap_or_default();
     let bare = host.trim_start_matches('[').trim_end_matches(']');
     let loopback = match bare.parse::<IpAddr>() {
@@ -104,10 +133,11 @@ fn test_url(url: &str) -> anyhow::Result<String> {
     };
     ensure!(
         parsed.scheme() == "https" || (parsed.scheme() == "http" && loopback),
-        "{SEARCH_URL_ENV} is https, or http to this machine's loopback, not {}",
-        link_format::clean(url)
+        "{SEARCH_URL_ENV} is https, or http to this machine's loopback, not {}://{}",
+        parsed.scheme(),
+        link_format::clean(host)
     );
-    Ok(url.to_string())
+    Ok(url.trim().to_string())
 }
 
 /// How recent a search's results are: `search`'s declared `freshness`.
@@ -138,7 +168,8 @@ impl Web {
         let query = query.trim();
         ensure!(!query.is_empty(), "search needs a 'query'");
         let count = count.clamp(1, crate::limits::results_max());
-        let client = self.clients.search()?;
+        let url = Url::parse(&search.url).context("the search API's address")?;
+        let client = self.clients.search(url.scheme() == "http")?;
         let request = match search.provider {
             Provider::Brave => {
                 let mut query = vec![("q", query.to_string()), ("count", count.to_string())];
@@ -174,14 +205,24 @@ impl Web {
             }
         };
         let name = search.provider.name();
-        let response = request
-            .send()
-            .map_err(|err| anyhow::anyhow!("{}", without_url(&err)))
-            .with_context(|| format!("asking {name}'s search API"))?;
+        let deadline = std::time::Instant::now() + crate::limits().timeout();
+        let doing = format!("asking {name}'s search API");
+        let response =
+            crate::tunnel::send(request, &url, deadline).map_err(
+                |unanswered| match unanswered {
+                    Unanswered::Failed(err) => crate::said::failed(&doing, name, &err),
+                    Unanswered::Refused(refusal) => {
+                        refusal.error(&doing, &self.proxy(&url).unwrap_or_default())
+                    }
+                },
+            )?;
         let status = response.status();
-        if status.as_u16() == 429 {
-            bail!("{name}'s search API says too many searches for now ({status}): try again later");
-        }
+        // A header of no number of seconds is passed over: the refusal is
+        // said without it.
+        let wait = response
+            .headers()
+            .get(reqwest::header::RETRY_AFTER)
+            .and_then(|wait| wait.to_str().ok()?.trim().parse().ok());
         let mut body = String::new();
         let read = response
             .take(crate::limits().page_max_bytes)
@@ -191,6 +232,17 @@ impl Web {
                 "{name}'s search API refused the key ({status}): check {} in the tool's environment",
                 search.provider.key_env()
             );
+        }
+        if let Some(said) = reason(status.as_u16(), &body) {
+            let wait = crate::said::again_in(wait);
+            return Err(crate::said::error(
+                &format!("{name}'s search API refused the search ({status}){wait}. It said"),
+                name,
+                &said,
+            ));
+        }
+        if status.as_u16() == 429 {
+            bail!("{name}'s search API says too many searches for now ({status}): try again later");
         }
         ensure!(status.is_success(), "{name}'s search API answered {status}");
         read.with_context(|| format!("reading {name}'s answer"))?;
@@ -214,6 +266,18 @@ fn key_refused(provider: Provider, status: u16, body: &str) -> bool {
             .ok()
             .and_then(|answer| answer.pointer("/error/code")?.as_str().map(str::to_string))
             .is_some_and(|code| limits.brave_key_refused_codes.contains(&code))
+}
+
+/// Why a search was refused, in its API's own words, where its answer, its
+/// `status` and `body`, says it as `{"error": {"message": ...}}`.
+fn reason(status: u16, body: &str) -> Option<String> {
+    if !crate::limits().reason_statuses.contains(&status) {
+        return None;
+    }
+    // A body of another shape gives no reason: the status is said alone.
+    let answer: Value = serde_json::from_str(body).ok()?;
+    let said = link_format::clean(answer.pointer("/error/message")?.as_str()?.trim());
+    (!said.is_empty()).then_some(said)
 }
 
 /// A search API's results, in our words.
@@ -249,24 +313,24 @@ fn hits(provider: Provider, answer: &Value) -> Vec<Hit> {
 mod tests {
     use super::*;
 
-    /// A test's search address carries the key only over https, or to
+    /// A search service's address carries the key only over https, or to
     /// this machine's loopback.
     #[test]
-    fn a_tests_search_address_is_https_or_loopback() {
+    fn a_search_services_address_is_https_or_loopback() {
         for url in [
             "https://search.example/api",
             "http://127.0.0.1:9/brave",
             "http://[::1]:9/x",
             "http://localhost:9/x",
         ] {
-            assert_eq!(test_url(url).unwrap(), url);
+            assert_eq!(own_url(url).unwrap(), url);
         }
         for url in [
             "http://search.example/api",
             "ftp://127.0.0.1/x",
             "not a url",
         ] {
-            assert!(test_url(url).is_err(), "{url}");
+            assert!(own_url(url).is_err(), "{url}");
         }
     }
 

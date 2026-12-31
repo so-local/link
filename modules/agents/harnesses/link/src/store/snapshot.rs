@@ -43,7 +43,7 @@ impl Snapshot {
 impl Files {
     pub(super) fn snapshot_read(&self, agent: &Agent, thread: &Thread) -> anyhow::Result<Snapshot> {
         let folder = self.folder(agent, thread, false)?;
-        match (self.kept(agent, folder.as_ref())?, folder) {
+        match (self.kept(agent, thread, folder.as_ref())?, folder) {
             (Some(Way::Driver(_)), _) => Ok(Snapshot::unknown(self.read(agent, thread)?)),
             (Some(Way::Compact), Some(folder)) => frames::snapshot(&folder),
             (Some(Way::Log), Some(folder)) => log::snapshot(&folder),

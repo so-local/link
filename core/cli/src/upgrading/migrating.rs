@@ -13,6 +13,7 @@ use std::path::{Path, PathBuf};
 use link_files::upgrade::{Answer, Change, Request, Stage};
 use link_format::{Note, Question, Table};
 
+use super::before::{self, Before};
 use super::*;
 
 /// Ask `program` to do `stage`, given `request`, none for the first plan
@@ -225,12 +226,19 @@ pub(super) fn said(out: &mut Out, made: &[Change], stopped: &[String]) {
         )));
     }
     for change in made {
-        if let Change::Kept { file, why, .. } | Change::Unread { file, why, .. } = change {
-            out.block(Note(sentence!(
+        match change {
+            Change::Kept { file, why, .. } => out.block(Note(sentence!(
                 "Kept {} as it was: {}.",
                 Shown::new(file),
                 link_format::clean(why)
-            )));
+            ))),
+            Change::Unread { file, why, .. } => out.block(Note(sentence!(
+                "Kept {} as it was: {}. Mend it or move it elsewhere, then run {} again.",
+                Shown::new(file),
+                link_format::clean(why),
+                cmd!("lnk upgrade")
+            ))),
+            _ => {}
         }
     }
     say_stopped(out, stopped);
@@ -249,29 +257,71 @@ pub(super) fn say_stopped(out: &mut Out, stopped: &[String]) {
     }
 }
 
-/// Stops what each of `modules` runs (its services, as `lnk module
-/// remove` stops them), before files of `agreed` change: nothing still
-/// running reads or writes an older shape once they change. What each
-/// said it stopped, for the person to start again; none when `agreed`
-/// changes no file.
-pub(super) fn stop_readers(modules: &[PathBuf], agreed: &[Change]) -> anyhow::Result<Vec<String>> {
-    let writes = agreed
+/// Stops what each of `modules`, installed programs, runs (its services,
+/// as `lnk module remove` stops them), before files of `agreed` change:
+/// nothing still running reads or writes an older shape once they change.
+/// One whose module declares no removal runs nothing. One that can't say
+/// what it runs, or can't stop it, is stopped by the program the release
+/// brings in its place, which `incoming` gives where there is one: an
+/// upgrade is what mends it. What they stop is listed in `before` ahead
+/// of the first, since an upgrade killed meanwhile says it to nobody. What
+/// each said it stopped is added to `stopped`, for the person to start
+/// again.
+pub(super) fn stop_readers(
+    modules: &[PathBuf],
+    incoming: impl Fn(&Path) -> Option<PathBuf>,
+    agreed: &[Change],
+    before: &Before,
+    stopped: &mut Vec<String>,
+) -> anyhow::Result<()> {
+    if !agreed
         .iter()
-        .any(|change| matches!(change, Change::Convert { .. } | Change::Transfer { .. }));
-    if !writes {
-        return Ok(Vec::new());
+        .any(|change| !before::written(change).is_empty())
+    {
+        return Ok(());
     }
-    let mut stopped = Vec::new();
-    for program in modules {
-        let said = crate::installing::stop_outside(program).with_context(|| {
-            format!(
-                "stopping what {} runs before its files change; nothing was changed",
-                program.display()
-            )
-        })?;
-        stopped.extend(Some(said.stops).filter(|stops| !stops.is_empty()));
+    let runs = |program: &&PathBuf| {
+        let declared = program
+            .file_name()
+            .and_then(|name| name.to_str()?.strip_prefix("lnk-"))
+            .and_then(|module| registry::REGISTRY.get(module));
+        declared.is_none_or(|declared| declared.removal.is_some())
+    };
+    let modules: Vec<&PathBuf> = modules.iter().filter(runs).collect();
+    // Listed before the first stops: one that fails partway would list
+    // only what still runs.
+    let listed: Vec<String> = modules
+        .iter()
+        .map(|program| {
+            crate::installing::stops(program)
+                .or_else(|| crate::installing::stops(&incoming(program)?))
+                .unwrap_or_default() // one that can't say is asked again as it stops
+        })
+        .collect();
+    let said_before: Vec<String> = listed.iter().filter(|s| !s.is_empty()).cloned().collect();
+    before.stopping(&said_before)?;
+    for (program, listed) in modules.into_iter().zip(listed) {
+        let said = crate::installing::stop_module(program)
+            .or_else(|err| match incoming(program) {
+                Some(new) => crate::installing::stop_module(&new)
+                    .with_context(|| format!("{err:#}; and its new release's")),
+                None => Err(err),
+            })
+            .with_context(|| {
+                format!(
+                    "stopping what {} runs before its files change; nothing was changed",
+                    program.display()
+                )
+            });
+        // One that failed may have stopped some of what it runs.
+        let stops = match &said {
+            Ok(said) if listed.is_empty() => said.stops_again.clone(),
+            _ => listed,
+        };
+        stopped.extend(Some(stops).filter(|stops| !stops.is_empty()));
+        said?;
     }
-    Ok(stopped)
+    Ok(())
 }
 
 /// The next steps a plan leaves: converting each spec of yours.
@@ -288,10 +338,31 @@ pub(super) fn next(done: Done, plan: &[Change]) -> Done {
 mod tests {
     use super::*;
 
+    /// What a module stops is said with the command that starts each thing
+    /// it ran again, for an upgrade that then fails or was killed.
+    #[test]
+    fn what_was_stopped_is_named_with_its_command() {
+        let dir = link_test_kit::TempDir::new("upgrade-start-again");
+        let program = dir.join("lnk-agent");
+        let parts = r#"{"parts": [], "stops": "Your agents stop: main.", "running": [{"what": "Your agent main", "restart": ["agent", "restart", "--agent", "main"]}]}"#;
+        let script = format!(
+            "#!/bin/sh\ncase \"$*\" in\n'uninstall --parts --json') echo '{parts}' ;;\nuninstall) ;;\nesac\n"
+        );
+        link_test_kit::write_program(&program, script).unwrap();
+        let listed = crate::installing::stops(&program).unwrap();
+        let stopped = crate::installing::stop_module(&program).unwrap();
+        assert_eq!(stopped.stops, "Your agents stop: main.");
+        let stopped = stopped.stops_again;
+        for said in [listed, stopped] {
+            assert!(said.starts_with("Your agents stop: main."), "{said}");
+            assert!(said.contains("lnk agent restart --agent main"), "{said}");
+        }
+    }
+
     /// Before files change, each module stops what it runs, as `lnk module
     /// remove` stops it, and what it said it stopped is kept to say; a
     /// plan changing no file stops nothing, and one that can't stop
-    /// stops the change.
+    /// stops the change. What they'll stop is listed before the first does.
     #[test]
     fn what_runs_stops_before_its_files_change() {
         let dir = link_test_kit::TempDir::new("upgrade-stop-readers");
@@ -305,7 +376,14 @@ mod tests {
             link_test_kit::write_program(&dir.join(name), script).unwrap();
         };
         let log = |name: &str| format!("echo {name} >> '{}'", stopped.display());
-        module("lnk-busy", "Your workers stop: main.", &log("busy"));
+        let (kept, listed) = (dir.join("kept"), dir.join("listed"));
+        let list = format!(
+            "cat '{}/1/.stopped' > '{}'",
+            kept.display(),
+            listed.display()
+        );
+        let busy = format!("{list}; {}", log("busy"));
+        module("lnk-busy", "Your workers stop: main.", &busy);
         module("lnk-quiet", "", &log("quiet"));
         let programs = [dir.join("lnk-busy"), dir.join("lnk-quiet")];
         let convert = Change::Convert {
@@ -314,13 +392,37 @@ mod tests {
             from: 1,
             to: 2,
         };
-        assert!(stop_readers(&programs, &[]).unwrap().is_empty());
+        let before = Before::new(&kept).unwrap();
+        let stop = |programs: &[PathBuf], agreed: &[Change]| {
+            let mut stopped = Vec::new();
+            stop_readers(programs, |_| None, agreed, &before, &mut stopped).map(|()| stopped)
+        };
+        assert!(stop(&programs, &[]).unwrap().is_empty());
         assert!(!stopped.exists(), "a plan changing no file stops nothing");
-        let said = stop_readers(&programs, std::slice::from_ref(&convert)).unwrap();
+        let said = stop(&programs, std::slice::from_ref(&convert)).unwrap();
         assert_eq!(said, ["Your workers stop: main."]);
         assert_eq!(std::fs::read_to_string(&stopped).unwrap(), "busy\nquiet\n");
-        module("lnk-stuck", "", "exit 1");
-        let refused = stop_readers(&[dir.join("lnk-stuck")], &[convert]).unwrap_err();
+        assert_eq!(
+            std::fs::read_to_string(&listed).unwrap(),
+            "Your workers stop: main.\n"
+        );
+        // A module of Link's that declares no removal runs nothing, and
+        // answers no `uninstall`: it's never asked. What an agent started
+        // of it stops with the agent.
+        assert!(registry::REGISTRY["memory-tool"].removal.is_none());
+        module("lnk-memory-tool", "", "exit 1");
+        let tool = [dir.join("lnk-memory-tool")];
+        assert!(
+            stop(&tool, std::slice::from_ref(&convert))
+                .unwrap()
+                .is_empty()
+        );
+        module("lnk-stuck", "Your workers stop: main, idle.", "exit 1");
+        let mut stopped = Vec::new();
+        let stuck = [dir.join("lnk-stuck")];
+        let refused =
+            stop_readers(&stuck, |_| None, &[convert], &before, &mut stopped).unwrap_err();
+        assert_eq!(stopped, ["Your workers stop: main, idle."]);
         assert!(
             format!("{refused:#}").contains("nothing was changed"),
             "{refused:#}"

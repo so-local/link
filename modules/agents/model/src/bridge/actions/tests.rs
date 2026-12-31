@@ -1,3 +1,8 @@
+mod counted;
+mod data_rule;
+mod left_out;
+mod refused;
+
 use super::*;
 use axum::{
     Json, Router,
@@ -29,6 +34,13 @@ async fn runtime() -> (u16, tokio::task::JoinHandle<()>, Arc<AtomicUsize>) {
     });
     (port, task, calls)
 }
+pub(super) fn agent_one() -> Identity {
+    Identity {
+        agent: "agent-one".into(),
+        service: "s1s2s3s4s5s6".into(),
+        ..Identity::default()
+    }
+}
 fn grant(port: u16) -> Api {
     Api {
         transcribe: None,
@@ -51,14 +63,14 @@ async fn ask(grant: &Api, method: &str, action: &str, body: Value, settings: &Pa
         "{method} /_link/model/{action} HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
         body.len()
     );
+    let who = agent_one();
     let serving = serve(
         Unsaid(server),
         head.as_bytes(),
         body,
         grant,
         settings,
-        "agent-one",
-        "s1s2s3s4s5s6",
+        &who,
         "direct",
     );
     let reading = async {
@@ -109,10 +121,11 @@ async fn namespace_actions_project_only_their_own_answer_types() {
     };
     assert_eq!(answer.text, "hello");
     assert_eq!(answer.calls[0].name, "file__read");
-    assert_eq!(answer.tokens.input, 12);
+    assert_eq!(answer.tokens.uncached, Some(12));
+    // The embeddings above gave no usage, so they're a gap beside the chat.
     assert_eq!(
         body(&ask(&grant, "GET", "usage", Value::Null, &dir).await),
-        json!({"requests":1,"unmetered":0,"tokens":{"input":12,"output":3,"cached":0}})
+        json!({"requests":2,"unmetered":1,"tokens":{"uncached":12,"cache_read":0,"output":3}})
     );
     assert!(!chat.contains("alice"));
     task.abort();
@@ -280,14 +293,18 @@ async fn a_refusal_says_why_without_the_credential() {
     let said = refused_by_provider(
         reqwest::StatusCode::FORBIDDEN,
         br#"{"error":{"message":"key sk-or-secret1 may not use this model"}}"#,
-        Some("sk-or-secret1"),
+        &Credentials::of("sk-or-secret1"),
     );
     assert_eq!(
         said,
         "the model provider answered 403 Forbidden: key <credential> may not use this model"
     );
     assert_eq!(
-        refused_by_provider(reqwest::StatusCode::BAD_GATEWAY, b"<html>", None),
+        refused_by_provider(
+            reqwest::StatusCode::BAD_GATEWAY,
+            b"<html>",
+            &Credentials::default()
+        ),
         "the model provider answered 502 Bad Gateway"
     );
 }
@@ -341,8 +358,7 @@ async fn leaving_a_chat_cancels_the_provider_before_it_answers() {
             body,
             &grant(port),
             &config,
-            "agent-one",
-            "s1s2s3s4s5s6",
+            &agent_one(),
             "direct",
         )
         .await
@@ -473,19 +489,29 @@ async fn a_refused_model_says_why() {
         (
             "429 Too Many Requests",
             "rate_limited",
-            "qa-limit per minute",
+            "test-limit per minute",
             "rate limit",
         ),
-        ("529 Overloaded", "overloaded", "qa-busy Overloaded", "busy"),
-        ("500 Internal Server Error", "failing", "qa-down", "failing"),
+        (
+            "529 Overloaded",
+            "overloaded",
+            "test-busy Overloaded",
+            "busy",
+        ),
+        (
+            "500 Internal Server Error",
+            "failing",
+            "test-down",
+            "failing",
+        ),
         (
             "400 Bad Request",
             "no_credit",
             "Your credit balance is too low",
-            "no credit",
+            "out of credit, its provider's",
         ),
     ] {
-        let body = format!(r#"{{"error":{{"type":"qa_error","message":"{provider}"}}}}"#);
+        let body = format!(r#"{{"error":{{"type":"test_error","message":"{provider}"}}}}"#);
         let response = format!(
             "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\
              Connection: close\r\n\r\n{body}",
@@ -499,6 +525,29 @@ async fn a_refused_model_says_why() {
         assert!(!message.contains(provider), "{status}: {message}");
         let said = last["said"].as_str().unwrap_or_default();
         assert!(said.contains(provider), "{status}: {last}");
+    }
+}
+
+/// A hosted provider that answers busy may mean this account, and may say
+/// for how long: that's told, and nothing here waits it out.
+#[tokio::test]
+async fn a_busy_provider_says_how_long_to_wait() {
+    let chat =
+        json!({"system":"s","messages":[{"role":"user","text":"hi"}],"answer":512,"window":8192});
+    let dir = link_test_kit::TempDir::new("model-busy");
+    for (asks, told) in [
+        ("", "it can't answer now"),
+        ("Retry-After: 5400\r\n", "try again in 90 minutes"),
+        ("Retry-After: soon\r\n", "it can't answer now"),
+    ] {
+        let busy = answered("503 Service Unavailable", &json!({}));
+        let busy = busy.replacen("\r\n", &format!("\r\n{asks}"), 1);
+        let said = hosted_with("chat", chat.clone(), busy, &dir).await;
+        let events = events(&said);
+        assert_eq!(
+            events.last().unwrap()["message"],
+            format!("its provider is busy, or you've used a lot in a short time: {told}")
+        );
     }
 }
 
@@ -516,6 +565,7 @@ fn a_failure_after_text_is_never_a_refusal() {
     let cut = anyhow::Error::new(chat::client::CutShort {
         kind: chat::Failure::TooLong,
         why: "the answer was cut short: model answer exceeds byte budget".into(),
+        tokens: None,
     });
     assert!(matches!(
         failure(&cut, true),
@@ -551,20 +601,20 @@ async fn a_refused_key_is_unauthorized() {
     assert_eq!(events[0]["kind"], "unauthorized", "{events:?}");
 }
 
-/// A provider that answers 402, its account out of credit (as
-/// OpenRouter's "requires more credits"), is a refusal that says so,
-/// never the generic refused request, so its owner knows to add credit.
+/// A provider that answers 402, its account unable to pay (as
+/// OpenRouter's "requires more credits"), says so, never the
+/// generic refused request, so its owner knows where to look.
 #[tokio::test]
-async fn an_account_out_of_credit_says_so() {
+async fn an_account_that_cant_pay_says_so() {
     let events = chat_with(
         b"HTTP/1.1 402 Payment Required\r\nContent-Type: application/json\r\nContent-Length: 61\r\nConnection: close\r\n\r\n\
           {\"error\":{\"code\":402,\"message\":\"This request requires more\"}}",
     )
     .await;
     assert_eq!(events.len(), 1, "{events:?}");
-    assert_eq!(events[0]["kind"], "refused", "{events:?}");
+    assert_eq!(events[0]["kind"], "no_credit", "{events:?}");
     let message = events[0]["message"].as_str().unwrap();
-    assert!(message.contains("out of credit"), "{message}");
+    assert!(message.contains("can't pay"), "{message}");
     assert!(
         !message.contains("requires more"),
         "Link's own words: {message}"
@@ -583,8 +633,10 @@ fn a_refused_key_names_the_one_command_that_hands_over_the_right_one() {
             provider: "anthropic".into(),
             key: link_model_contract::route::HostedKey::Model,
             placeholder: link_secretive::Secret::from("placeholder".to_string()),
+            made_for: Default::default(),
             server_tools: false,
             at: None,
+            models: None,
         },
     };
     let model = chat::client::Model {
@@ -592,8 +644,15 @@ fn a_refused_key_names_the_one_command_that_hands_over_the_right_one() {
         name: Some("claude-haiku-5-5".into()),
         base_url: None,
         api_key: link_secretive::Secret::from("sk-ant-wrong".to_string()),
+        names_requests: false,
     };
-    let said = failed(chat::Failure::Unauthorized, &hosted, &model, "hc85it9vr8dy");
+    let said = failed(
+        chat::Failure::Unauthorized,
+        &Limited::default(),
+        &hosted,
+        &model,
+        "hc85it9vr8dy",
+    );
     let (words, rest) = said.split_once("lnk ").expect("it names a command");
     assert!(!rest.contains("lnk "), "it names one command: {said}");
     let command = "agent model set anthropic/claude-haiku-5-5 --agent agent:hc85it9vr8dy ";
@@ -606,4 +665,248 @@ fn a_refused_key_names_the_one_command_that_hands_over_the_right_one() {
     assert!(words.contains("Anthropic's"), "{said}");
     assert!(after.contains("ANTHROPIC_API_KEY"), "{said}");
     assert!(!said.contains("sk-ant-wrong"), "{said}");
+}
+
+/// The key a hosted grant's calls are sent with.
+const REAL_KEY: &str = "sk-proj-not-a-real-secret";
+
+pub(super) fn hosted_grant() -> Api {
+    use link_model_contract::route::{Hosted, HostedKey};
+    let made = link_sandbox_route::Placeholders::new().unwrap();
+    let secret = link_secretive::Secret::from(REAL_KEY.to_string());
+    let key = HostedKey::Handed(secret.duplicate());
+    Api {
+        backend: Backend::Hosted {
+            hosted: Hosted::new(&made, "openai", key, &secret, false),
+        },
+        ..grant(0)
+    }
+}
+
+/// `action` of a hosted model whose provider answers `answer`, whatever
+/// it's asked.
+pub(super) async fn hosted_with(action: &str, input: Value, answer: String, dir: &Path) -> String {
+    let answer: &'static [u8] = answer.into_bytes().leak();
+    let (port, provider) = streaming(answer).await;
+    let grant = hosted_grant();
+    let asking = ask(&grant, "POST", action, input, dir);
+    let said = endpoint::TEST_PROVIDER.scope(port, asking).await;
+    tokio::time::timeout(Duration::from_secs(5), provider)
+        .await
+        .unwrap()
+        .unwrap();
+    said
+}
+pub(super) fn answered(status: &str, body: &Value) -> String {
+    let body = body.to_string();
+    format!(
+        "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+/// A hosted provider that repeats the key it was sent, which the bridge
+/// added outside the sandbox: no action's answer holds it.
+#[tokio::test]
+async fn a_refusal_repeating_the_real_key_is_told_without_it() {
+    let dir = link_test_kit::TempDir::new("model-key-said");
+    let error = json!({"error": {"message": format!("key {REAL_KEY} may not do this")}});
+    let refused = answered("400 Bad Request", &error);
+    let embed = hosted_with("embed", json!({"texts": ["hello"]}), refused, &dir).await;
+    assert!(embed.contains("400 Bad Request"), "{embed}");
+    assert!(embed.contains("may not do this"), "{embed}");
+    assert!(!embed.contains(REAL_KEY), "{embed}");
+    let busy = answered("503 Service Unavailable", &error);
+    let chat =
+        json!({"system":"s","messages":[{"role":"user","text":"hi"}],"answer":512,"window":8192});
+    let chat = hosted_with("chat", chat, busy, &dir).await;
+    assert!(chat.contains("may not do this"), "{chat}");
+    assert!(!chat.contains(REAL_KEY), "{chat}");
+}
+
+fn counted(dir: &Path) -> link_measure_contract::client::Tokens {
+    link_measure_contract::client::tokens::read(dir, "agent-one").unwrap_or_default()
+}
+
+/// A request whose usage never came: sent, so counted, and shown as a gap.
+fn a_gap() -> link_measure_contract::client::Tokens {
+    link_measure_contract::client::Tokens {
+        requests: 1,
+        unmetered: 1,
+        ..Default::default()
+    }
+}
+
+/// A caller that hangs up once it has the text it wanted still made its
+/// request, which its provider may bill.
+#[tokio::test]
+async fn a_chat_left_after_its_text_is_counted_without_usage() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let runtime = tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        link_sandbox_route::http::read_head(&mut socket)
+            .await
+            .unwrap();
+        let text = "data: {\"choices\":[{\"delta\":{\"content\":\"hello\"}}]}\n\n";
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+        socket
+            .write_all(format!("{head}{text}").as_bytes())
+            .await
+            .unwrap();
+        // The rest, with its usage, never comes while the caller waits.
+        let mut left = Vec::new();
+        link_format::Reported::reported(
+            socket.read_to_end(&mut left).await,
+            "read to the bridge's end",
+        );
+    });
+    let dir = link_test_kit::TempDir::new("model-left");
+    let (mut client, server) = tokio::io::duplex(4096);
+    let body =
+        json!({"system":"s","messages":[{"role":"user","text":"hi"}],"answer":512,"window":8192})
+            .to_string();
+    let head = format!(
+        "POST /_link/model/chat HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    );
+    let grant = grant(port);
+    let who = agent_one();
+    let serving = serve(
+        Unsaid(server),
+        head.as_bytes(),
+        body.into_bytes(),
+        &grant,
+        &dir,
+        &who,
+        "direct",
+    );
+    let leaving = async {
+        let mut got = Vec::new();
+        let mut piece = [0; 256];
+        while !String::from_utf8_lossy(&got).contains("hello") {
+            let n = client.read(&mut piece).await.unwrap();
+            assert!(n > 0, "it ended before its text");
+            got.extend_from_slice(&piece[..n]);
+        }
+        drop(client);
+    };
+    let both = async { tokio::join!(serving, leaving) };
+    let (served, ()) = tokio::time::timeout(Duration::from_secs(10), both)
+        .await
+        .unwrap();
+    assert!(served.is_err());
+    assert_eq!(counted(&dir), a_gap());
+    runtime.await.unwrap();
+}
+
+/// A voice note goes to a hosted provider as the form its API takes.
+#[tokio::test]
+async fn a_hosted_provider_hears_a_voice_note() {
+    let dir = link_test_kit::TempDir::new("model-hosted-voice");
+    let voice = json!({"name": "qwen3:8b",
+        "audio": {"kind": "voice", "media": "audio/ogg", "bytes": "T2dnUw=="}});
+    let answer = answered("200 OK", &json!({"text": "hello there"}));
+    let said = hosted_with("transcribe", voice, answer, &dir).await;
+    assert_eq!(body(&said), json!({"text": "hello there"}), "{said}");
+}
+
+/// A provider that takes each request whole, sends its answer's first
+/// words and holds the rest.
+#[cfg(target_os = "linux")]
+pub(super) async fn provider_holding() -> (u16, tokio::task::JoinHandle<()>) {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let provider = tokio::spawn(async move {
+        let mut open = tokio::task::JoinSet::new();
+        while let Ok((mut socket, _)) = listener.accept().await {
+            open.spawn(async move {
+                let (head, rest) = link_sandbox_route::http::read_head(&mut socket)
+                    .await
+                    .unwrap();
+                let length = RequestHead::parse(&head).unwrap().length().unwrap();
+                let left = length - rest.len() as u64;
+                tokio::io::copy(&mut (&mut socket).take(left), &mut tokio::io::sink())
+                    .await
+                    .unwrap();
+                let words = json!({"type": "response.output_text.delta", "delta": "first words"});
+                let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+                socket
+                    .write_all(format!("{head}data: {words}\n\n").as_bytes())
+                    .await
+                    .unwrap();
+                std::future::pending::<()>().await;
+            });
+        }
+    });
+    (port, provider)
+}
+
+/// The answer's end is sent before its count is written: another holds the
+/// counts' file, and the caller has its whole answer all the same. What
+/// reads the count next still finds it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_answers_end_waits_for_no_count() {
+    let (port, task, _) = runtime().await;
+    let dir = link_test_kit::TempDir::new("model-end");
+    let grant = grant(port);
+    let chat = || json!({"name":"qwen3:8b","system":"s","messages":[{"role":"user","text":"hi"}],"answer":512,"window":8192});
+    ask(&grant, "POST", "chat", chat(), &dir).await;
+    let locked =
+        std::fs::File::open(link_measure_contract::client::tokens::dir(&dir).join(".lock"))
+            .unwrap();
+    locked.lock().unwrap();
+    let (mut client, server) = tokio::io::duplex(1 << 16);
+    let sent = serde_json::to_vec(&chat()).unwrap();
+    let head = format!(
+        "POST /_link/model/chat HTTP/1.1\r\nContent-Length: {}\r\n\r\n",
+        sent.len()
+    );
+    let settings = dir.to_path_buf();
+    let serving = tokio::spawn(async move {
+        serve(
+            Unsaid(server),
+            head.as_bytes(),
+            sent,
+            &grant,
+            &settings,
+            &agent_one(),
+            "direct",
+        )
+        .await
+    });
+    let mut answer = String::new();
+    let whole = client.read_to_string(&mut answer);
+    tokio::time::timeout(Duration::from_secs(5), whole)
+        .await
+        .expect("the answer waited for its count")
+        .unwrap();
+    assert_eq!(events(&answer).pop().unwrap()["event"], "answer");
+    let usage = tokio::spawn({
+        let (grant, dir) = (self::grant(port), dir.to_path_buf());
+        async move { ask(&grant, "GET", "usage", Value::Null, &dir).await }
+    });
+    locked.unlock().unwrap();
+    assert_eq!(body(&usage.await.unwrap())["requests"], 2);
+    serving.await.unwrap().unwrap();
+    task.abort();
+}
+/// An answer that was paid for is given even when its count can't be
+/// written.
+#[tokio::test]
+async fn an_answer_is_given_when_its_count_cant_be_written() {
+    let (port, task, _) = runtime().await;
+    let dir = link_test_kit::TempDir::new("model-uncounted");
+    // A file where the counts' folder would be.
+    let counts = link_measure_contract::client::tokens::dir(&dir);
+    std::fs::create_dir_all(counts.parent().unwrap()).unwrap();
+    std::fs::write(&counts, "").unwrap();
+    let chat = json!({"name":"qwen3:8b","system":"s","messages":[{"role":"user","text":"hi"}],"answer":512,"window":8192});
+    let answer = ask(&grant(port), "POST", "chat", chat, &dir).await;
+    let last = events(&answer).pop().unwrap();
+    assert_eq!(last["event"], "answer", "{answer}");
+    let texts = json!({"texts": ["hello"]});
+    let vectors = ask(&grant(port), "POST", "embed", texts, &dir).await;
+    assert!(vectors.starts_with("HTTP/1.1 200"), "{vectors}");
+    task.abort();
 }

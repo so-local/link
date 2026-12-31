@@ -20,6 +20,12 @@ in a folder of the same name in the agent's data,
 `~/.lnk/data/agents/<name>/chats/`. Link Harness's sandbox writes both
 folders, and no other sandbox reaches the data's.
 
+### Turn Cleanup
+
+An interruption mark exists only while a turn is asked to stop. Starting
+or ending a turn clears that optional mark without a warning when no
+mark exists. Failures removing an existing mark are reported.
+
 ### `events.jsonl`
 
 `events.jsonl` holds each message as a line of JSON, in order, only
@@ -31,8 +37,17 @@ message's time, model, tokens as the provider counted them, and cost.
 Each line names its saved-file schema. The same schema applies to
 compact frames and store-driver records, and remains attached when a
 conversation moves between them. A newer schema is refused with an
-upgrade message. A line without a schema follows the shared saved-file
-policy and is read as the current shape.
+upgrade message, and so is a line that names none.
+
+### Deeply Nested Values
+
+An event nests objects and arrays at most 96 levels deep, since JSON
+nested much deeper can't be read back. What nests past that is left out,
+with `[left out: nested too deeply]` in its place, and the rest of the
+event is kept. A line that holds a deeper value already is read the same
+way. A part of a tool's reply that nests past 64 levels is recorded by
+its size and digest alone, and a call whose arguments do is refused, so
+the model can ask again with flatter ones.
 
 ### Derived Conversation Copy
 
@@ -46,11 +61,11 @@ and the memory search projection.
 
 A tool's call is in the message that makes it, and its answer is a line
 of its own, as is a summary of what left the window, and a command you
-ran, such as [`/chat:create`](../../../../../../agent/docs/agents/chat/README.md#manage-history).
+ran, such as [`/chat:reset`](../../../../../../agent/docs/agents/chat/README.md#manage-history).
 
 ### `lnk agent chat show`
 
-[`lnk agent chat show <chat>`](../../../../../../agent/docs/agents/chat/README.md#talk-to-it-here) prints a chat as `conversation.md`
+[`lnk agent chat show <chat>`](../../../../../../agent/docs/agents/chat/README.md#manage-history) prints a chat as `conversation.md`
 holds it, however it's kept.
 
 ```sh
@@ -59,13 +74,18 @@ lnk agent chat show telegram:123456789
 
 ## Open and fork a Link conversation
 
-History shows only the owner's messages and the agent's answers, with
-their original event numbers and UTC times.
+A chat is kept in its folder, `chats/chat-<id>/`, its record,
+`chat.json`, beside its events: its ID, its title, its opening words and
+when it was made and last said to, so a list reads no history. What a
+record doesn't say, its messages do, all but a title. Each
+message, the owner's or the agent's answer, has an ID of its own,
+minted when it's written. History shows only the owner's messages and
+the agent's answers, each by its ID, with its UTC time.
 
 ```sh
 lnk agent chat list --json
-lnk agent chat show link:main --json
-lnk agent chat fork link:main --before 7
+lnk agent chat show chat:k7m2p9q4r8s3 --json
+lnk agent chat fork chat:k7m2p9q4r8s3 --before message:a1b2c3d4e5f6
 ```
 
 ### The fork
@@ -146,14 +166,21 @@ runs it in memory's sandbox.
 
 ### Move the old ones
 
-Changing the key moves nothing: each chat stays where it is, read
-there, and a new chat starts the new way. To move the old ones too,
-stop your agent and rewrite them the new way, here `compact`.
+Changing the key moves nothing: each chat stays where it is, read and
+added to there, and a new chat starts the new way. To move the old ones too,
+stop your agent and rewrite them the new way, here `compact`. A chat its
+driver has no messages of stays with the driver, and the command says so.
 
 ```sh
 lnk agent stop
 lnk agent chat export --format compact
 ```
+
+#### Chats Kept Elsewhere
+
+Chats stay where they were begun when the setting changes. [Chat
+Places](chat-place/README.md) says how your agent finds them again, and what
+to do once a bucket that held some is gone.
 
 ### What isn't a message
 
@@ -244,8 +271,8 @@ The model answers the new message, and never the one whose turn failed.
 ### After a crash
 
 After a crash or restart, the harness attempts to resume turns whose
-leases have lapsed. A recovered answer is kept for the bridge to send
-to the chat. If the bridge stops while the harness remains available,
+leases have lapsed, as each does once its process ends. A
+recovered answer is kept for the bridge to send to the chat. If the bridge stops while the harness remains available,
 the harness can finish the turn and retain its answer for delivery
 after the bridge returns. An answer is kept for the chat only when it
 answered a message a person sent. One that read only teammates' messages
@@ -290,7 +317,8 @@ and your own figures win. A model on your computer gets [the window its
 runtime says it runs with](../../../../../../model/docs/agents/models/more/details.md),
 and a model nobody described gets 32,768
 tokens. A `[window] max` you set is used as you set it, whatever Link
-knows.
+knows. A model that refuses a prompt as too long is asked again without
+the conversation's older half, so you still get your answer.
 
 ### A Window Too Small
 
@@ -303,10 +331,10 @@ guess, so a turn that fills them is still sent: the model may take more.
 
 ### Where a turn starts
 
-Each turn starts the conversation at a message of yours. A turn whose
-own tool calls outgrow the window still sends your message, the calls,
-and their results together, so the model never gets a result without its
-call.
+Each turn starts the conversation at a message of yours. A turn that
+outgrows the window keeps your message and its newest rounds of calls, and
+its older rounds are summarized as it goes. The model never gets a result
+without its call.
 
 ### Past three quarters
 
@@ -357,10 +385,12 @@ since your last message isn't compacted twice.
 
 ### Notes and the summary
 
-Where the agent has notes (Link Memory's `remember`, with `lnk agent
-memory start`), the model saves what matters to them before it
+Where the agent has notes (Link Notepad's `remember`, with `lnk agent
+tool add notepad`), the model saves what matters to them before it
 summarizes. The summary is kept in the conversation's events, and never
-sent to you.
+sent to you. It keeps what was decided and what you allowed or refused,
+and Link Harness adds the names of the files the agent wrote, so it can
+read one again rather than ask you.
 
 ### `compact_at`, `compact_after` and `cache`
 

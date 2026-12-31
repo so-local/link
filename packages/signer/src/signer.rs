@@ -32,7 +32,7 @@ impl Signer {
     /// One kept in the file at `path`, as [`Signer::keep`] wrote it.
     pub fn read(protocol: Protocol, path: &Path) -> anyhow::Result<Self> {
         let kept = link_secretive::read_secret(path)?;
-        Self::from_kept(protocol, &kept).map_err(|e| anyhow::anyhow!("{}: {e}", path.display()))
+        Self::from_kept(protocol, &kept).map_err(|e| anyhow::anyhow!("{}: {e:#}", path.display()))
     }
 
     fn new(protocol: Protocol, secret: SigningSecret) -> anyhow::Result<Self> {

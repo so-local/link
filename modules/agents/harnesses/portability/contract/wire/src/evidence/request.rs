@@ -2,7 +2,7 @@
 //! selection here precedes provider-specific conversion, not proof of
 //! provider media delivery.
 
-use super::{Captured, Phase, WorkRef};
+use super::{Captured, Phase};
 use link_files::reading::ContentDigest;
 use link_model_contract::chat::media::Part;
 use serde::{Deserialize, Serialize};
@@ -94,12 +94,10 @@ pub enum MediaDelivery {
 pub struct ModelRequest {
     pub phase: Phase,
     pub attempt: String,
-    pub work: Option<WorkRef>,
     pub model: Option<String>,
     pub provider: String,
     pub system: ContentDigest,
     pub tools: Vec<RequestTool>,
-    pub no_calls: bool,
     pub projection: Captured<RequestProjection>,
     pub media_delivery: MediaDelivery,
 }

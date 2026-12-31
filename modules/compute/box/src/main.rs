@@ -12,8 +12,8 @@ mod tagging;
 mod users;
 use listing::{accounts, list};
 use making::{make, price};
-use reaching::{copy, forget, keep, reachable, refuse_gone, restart};
-use removing::{delete, released};
+use reaching::{adopt, copy, forget, keep, reachable, refuse_gone, restart};
+use removing::{delete, identity, released};
 use showing::{list_sizes, print_plan, print_spec};
 use tagging::{check_attachments_on, delete_id, link_tag, list_tagged};
 
@@ -31,7 +31,7 @@ use link_box::{
 };
 use link_cloud_contract::want::Want;
 use link_cloud_contract::want::word;
-use link_cloud_contract::{self as cloud, Account, Reply, Request};
+use link_cloud_contract::{self as cloud, Account, MachineState, Reply, Request};
 use link_format::clean;
 use link_format::{
     Address, Done, Exit, Name, Note, Out, Prose, Report, Sentence, Value, WithinExt, cmd, phrase,
@@ -171,10 +171,11 @@ fn dispatch(out: &mut Out) -> anyhow::Result<Done> {
             if let Some(machine) = link_box::native::find(&name)? {
                 let starting = out.activity(phrase!("Starting {}", shown(&name)));
                 link_box::native::start(&machine)?;
+                removing::kept(&name)?;
                 drop(starting);
+                let (next, why) = link_box::native::use_it(&machine);
                 return Ok(
-                    Done::success(sentence!("{} is up again here.", shown(&name)))
-                        .next(cmd!("lnk box ssh {}", shown(&name)), "open a shell in it"),
+                    Done::success(sentence!("{} is up again here.", shown(&name))).next(next, why),
                 );
             }
             let ip = restart(out, &name)?;
@@ -255,21 +256,24 @@ fn dispatch(out: &mut Out) -> anyhow::Result<Done> {
             let ip = reachable(out, Some(&name))?;
             // A port on the box's loopback is every user's of it: with
             // users of its own, only a socket in your runtime folder is yours alone.
+            let shared = |out: &Out| {
+                said(
+                    Report::error(sentence!(
+                        "Couldn't forward a port to {}, which has users of its own.",
+                        shown(&name)
+                    ))
+                    .why(prose!(
+                        "A port on its loopback is every one of its users' to reach, so your proxy would be theirs too; a socket in your runtime folder is yours alone."
+                    ))
+                    .next(out.typed().and("--socket <path>"), "forward a socket")
+                    .exit(Exit::Usage),
+                )
+            };
             if socket.is_none() && port.is_some() {
                 let users = image::box_users(&ip, None)
                     .within(format!("listing {name}'s users before forwarding a port"))?;
                 if !users.is_empty() {
-                    return Err(said(
-                        Report::error(sentence!(
-                            "Couldn't forward a port to {}, which has users of its own.",
-                            shown(&name)
-                        ))
-                        .why(prose!(
-                            "A port on its loopback is every one of its users' to reach, so your proxy would be theirs too; a socket in your runtime folder is yours alone."
-                        ))
-                        .next(out.typed().and("--socket <path>"), "forward a socket")
-                        .exit(Exit::Usage),
-                    ));
+                    return Err(shared(out));
                 }
             }
             let status = match (socket, port) {
@@ -280,7 +284,15 @@ fn dispatch(out: &mut Out) -> anyhow::Result<Done> {
                         link_format::Path::new(at)
                     )));
                 })?,
-                (None, Some(port)) => ssh::forward(&ip, port, proxy_port)?,
+                (None, Some(port)) => {
+                    let until = image::until_users(link_box::constants::USERS_EVERY);
+                    let (status, lines) = ssh::forward(&ip, port, proxy_port, &until)?;
+                    // One added since: the port ended with it.
+                    if lines.iter().any(|line| line == image::A_USER) {
+                        return Err(shared(out));
+                    }
+                    status
+                }
                 (None, None) => {
                     return Err(said(
                         Report::error(sentence!("Couldn't forward without a port or a socket."))
@@ -348,7 +360,31 @@ fn dispatch(out: &mut Out) -> anyhow::Result<Done> {
                 return list(out, refresh, all_regions, here).map_err(said);
             }
         }
-        Command::BoxStop(cli::BoxStopArgs { name }) => {
+        Command::BoxStop(cli::BoxStopArgs {
+            name,
+            id,
+            cloud,
+            zone,
+        }) => {
+            if let Some(id) = id {
+                let (Some(cloud), Some(zone)) = (cloud, zone) else {
+                    return Err(usage(
+                        sentence!("Couldn't stop a machine by its ID without its cloud and zone."),
+                        prose!("The flag --id needs --cloud and --zone."),
+                        cmd!("lnk box list --tag KEY=VALUE"),
+                        "list boxes by a tag, with their zones",
+                    ));
+                };
+                return tagging::stop_id(&id, &cloud, &zone);
+            }
+            let Some(name) = name else {
+                return Err(usage(
+                    sentence!("Couldn't stop a box without its name."),
+                    prose!("Give the name of the box to stop, or --id with --cloud and --zone."),
+                    cmd!("lnk box list"),
+                    "list your boxes",
+                ));
+            };
             if let Some(machine) = link_box::native::find(&name)? {
                 let stopping = out.activity(phrase!("Stopping {}", shown(&name)));
                 link_box::native::stop(&machine)?;
@@ -371,6 +407,7 @@ fn dispatch(out: &mut Out) -> anyhow::Result<Done> {
             }
             let machine = Boxes::load()?.pick(Some(&name))?.clone();
             let shown = Name::new("box", &name);
+            reaching::refuse_unstoppable(&machine, "stop")?;
             let stopping = out.activity(link_format::phrase!("Stopping {}", &shown));
             call(&machine, "stop").within("asking its cloud to stop it")?;
             drop(stopping);
@@ -382,9 +419,12 @@ fn dispatch(out: &mut Out) -> anyhow::Result<Done> {
                 }
             })
             .within("saving its state")?;
-            out.block(Report::warning(sentence!(
-                "Its disk is still billed until it's removed."
-            )));
+            out.block(Report::warning(match machine.deadline {
+                Some(_) => sentence!(
+                    "It won't be deleted at its deadline while it's stopped: its disk is billed until you delete it, and past its deadline it can't be started again."
+                ),
+                None => sentence!("Its disk is still billed until it's removed."),
+            }));
             return Ok(Done::success(sentence!("Stopped {}.", &shown))
                 .next(cmd!("lnk box start {}", &shown), "start it again")
                 .next(cmd!("lnk box delete {}", &shown), "delete it and its disk"));

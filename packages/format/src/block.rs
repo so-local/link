@@ -29,7 +29,7 @@ pub enum Block {
 }
 
 /// Something that happened along the way, worth a line: `Tagged your box
-/// qa-1 as yours in its cloud.` About the run, so on stderr; plain.
+/// test-1 as yours in its cloud.` About the run, so on stderr; plain.
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(transparent)]
 pub struct Note(pub Sentence);
@@ -172,6 +172,23 @@ impl Table {
         }
     }
 
+    /// A table whose headers come from what it shows, such as the
+    /// columns a query answered, each cleaned as a text value is.
+    pub fn named(headers: impl IntoIterator<Item = String>, empty: Sentence) -> Self {
+        let columns = headers
+            .into_iter()
+            .map(|h| Column {
+                header: crate::clean(&h),
+                align: Align::Left,
+            })
+            .collect();
+        Table {
+            columns,
+            rows: Vec::new(),
+            empty,
+        }
+    }
+
     /// Column `i` (from 0) lines up on the right.
     pub fn right(mut self, i: usize) -> Self {
         self.columns[i].align = Align::Right;
@@ -185,6 +202,25 @@ impl Table {
             assert_eq!(row.len(), self.columns.len(), "a row has a cell a column");
         }
         self.rows.push(row);
+    }
+
+    /// The table without each column every row leaves blank
+    /// ([`Value::blank`], an empty list): a header over nothing tells a
+    /// person nothing, and takes the width the rest needs.
+    pub fn without_blanks(mut self) -> Self {
+        if self.rows.is_empty() {
+            return self;
+        }
+        let kept: Vec<bool> = (0..self.columns.len())
+            .map(|i| self.rows.iter().any(|row| !row[i].is_blank()))
+            .collect();
+        let mut at = kept.iter();
+        self.columns.retain(|_| at.next() == Some(&true));
+        for row in &mut self.rows {
+            let mut at = kept.iter();
+            row.retain(|_| at.next() == Some(&true));
+        }
+        self
     }
 
     pub fn is_empty(&self) -> bool {
@@ -364,9 +400,10 @@ impl Verbatim {
         self
     }
 
+    /// A line, each tab in it four spaces.
     pub fn line(mut self, text: impl Into<String>) -> Self {
         self.lines.push(Line {
-            text: crate::clean(&text.into()),
+            text: crate::clean(&text.into().replace('\t', "    ")),
             comment: None,
         });
         self

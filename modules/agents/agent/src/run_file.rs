@@ -31,7 +31,11 @@ use link_agent::programs;
 use link_agent::sandbox_file::{self, Sandbox};
 use link_agent::settings::{self, Settings};
 use link_agent_spec::CodeServer;
+mod browser;
 mod context;
+use browser::desktop_browser;
+pub(crate) use browser::say_passed;
+pub use browser::written;
 
 /// Link run's module.
 pub const RUN: &str = "run-tool";
@@ -45,6 +49,10 @@ pub const CODE: &str = "code-tool";
 /// The tool `which` (`run`, `file` or `code`) of the agent keyed `key`
 /// ([`Settings::key`]) is served as.
 pub fn tool_of(which: &str, key: &str) -> String {
+    debug_assert!(
+        link_agent_contract::agent_sandbox::AGENTS_OWN_TOOLS.contains(&which),
+        "{which} isn't among the tools an agent's delete takes away"
+    );
     format!("{which}-{key}")
 }
 
@@ -58,6 +66,25 @@ pub fn tool(agent: &Settings, which: &str) -> Option<String> {
     record(agent, which)
         .exists()
         .then(|| tool_of(which, &agent.key()))
+}
+
+/// Whether tool `which` (`run`, `file` or `code`) was last defined with what
+/// the agent's sandbox file opens to it now. A start defines it, so a grant
+/// made since reaches it at the next one.
+pub fn has_its_grants(agent: &Settings, which: &str) -> anyhow::Result<bool> {
+    let Some(kept) = crate::defined::kept::<crate::defined::Tool>(&record(agent, which)) else {
+        return Ok(false);
+    };
+    let reach = match which {
+        "file" => Reach::Files,
+        "code" => Reach::Folders,
+        _ => Reach::of(agent),
+    };
+    let sandbox = sandbox_file::load(&agent.name)?;
+    let flags = sandbox_flags(&sandbox, &agent.folder(), &agent.team_reach(), reach);
+    // Written one after another, wherever in its command line.
+    let mut held = kept.argv.windows(flags.len().max(1));
+    Ok(held.any(|words| words == flags))
 }
 
 /// A File definition still running the exact managed native program.
@@ -84,24 +111,10 @@ fn current_read_fingerprint(
     Some(link_digest::sha256(&serde_json::to_vec(actual).ok()?))
 }
 
-/// The programs its `run` may start here, as the environment names them:
-/// those of its sandbox file's `[commands]` this machine has, or `*`;
-/// none when it has no `run`, or they lack the shell its call runs in.
-pub fn commands(agent: &Settings) -> Vec<String> {
-    match tool(agent, "run") {
-        Some(_) => sandbox_file::of(&agent.name)
-            .commands()
-            .map(|c| c.present(&programs::path(agent)))
-            .filter(|present| with_shell(present))
-            .unwrap_or_default(),
-        None => Vec::new(),
-    }
-}
-
-/// Whether agent `agent`'s sandbox file lets `run` start the shell its
+/// Whether agent `agent`'s sandbox file, `sandbox`, lets `run` start the shell its
 /// calls run in, here: without it, a start hands it no run.
-pub fn shell_allowed(agent: &Settings) -> bool {
-    sandbox_file::of(&agent.name)
+pub fn shell_allowed(agent: &Settings, sandbox: &sandbox_file::Sandbox) -> bool {
+    sandbox
         .commands()
         .is_some_and(|c| with_shell(&c.present(&programs::path(agent))))
 }
@@ -163,11 +176,7 @@ pub fn sandbox_flags(
     // dot file's path itself, and its sandbox, which runs as long as the
     // agent, would otherwise keep an empty placeholder over each one
     // missing in the person's folder where `run` writes them anyway.
-    for name in sandbox.write_dot_files() {
-        let path = match name == link_harness_contract::harness::WHOLE {
-            true => home.clone(),
-            false => folder.seen(&name).display().to_string(),
-        };
+    for path in sandbox.write_dot_files(folder) {
         flags.extend(["--files.write_dot_files".into(), path]);
     }
     for collection in link_agent_contract::folder::SEEN {
@@ -183,6 +192,9 @@ pub fn sandbox_flags(
     // runs: `file` reaches them too.
     for folder in sandbox.your_written() {
         flags.extend(["--files.write".into(), folder]);
+    }
+    for folder in sandbox.your_kept() {
+        flags.extend(["--files.keep".into(), folder]);
     }
     if !matches!(reach, Reach::Network { .. }) {
         for folder in sandbox.your_folders() {
@@ -355,6 +367,15 @@ fn run_file() -> &'static RunFile {
     &READ
 }
 
+/// How long a call of tool `which` has left once what it ran for ended
+/// ([`command_ms`]): its harness stops waiting then. None where its spec
+/// sets the call no timeout.
+pub(crate) fn margin(agent: &Settings, which: &str) -> anyhow::Result<Option<std::time::Duration>> {
+    let timeout = agent.spec()?.tool(which).timeout;
+    let ms = timeout.map(|timeout| margin_ms(link_agent_spec::millis(&timeout)));
+    Ok(ms.map(std::time::Duration::from_millis))
+}
+
 /// The milliseconds kept back of a call's `ms` ([`Margin`]): at most
 /// half of it, so a command always has the rest.
 fn margin_ms(ms: u64) -> u64 {
@@ -477,48 +498,6 @@ fn toolchain_flags(toolchains: &[link_sandbox_contract::toolchains::Toolchain]) 
         .iter()
         .flat_map(|t| ["--commands.toolchains".to_string(), t.word().to_string()])
         .collect()
-}
-
-/// The sandbox's flags that let a program `run` starts open a browser on
-/// the agent's desktop, inside the sandbox and drawing on its display
-/// alone: the program the agent's spec names for its browser
-/// (`[tool.browser] program`), and the Chromium found on `path`, the
-/// agent's programs' PATH, with the launcher scripts that start it, so
-/// `google-chrome <page>` works as typed. Each engine's folder, where its
-/// helpers are, is allowed and read too, never a folder of the system's
-/// programs, which would allow every program there. None when there's
-/// no browser here.
-fn desktop_browser(named: Option<&str>, path: &str) -> Vec<String> {
-    use link_browser_tool_contract::{constants, find};
-    let found = find::find_launch_on(Some(std::ffi::OsStr::new(path))).ok();
-    let engines = named
-        .map(std::path::PathBuf::from)
-        .into_iter()
-        .chain(found.iter().map(|launch| launch.engine.clone()))
-        .map(|engine| std::fs::canonicalize(&engine).unwrap_or(engine));
-    let mut flags = Vec::new();
-    for script in found.iter().flat_map(|launch| &launch.scripts) {
-        flags.extend(["--commands.allow".into(), script.display().to_string()]);
-    }
-    for engine in engines {
-        flags.extend(["--commands.allow".into(), engine.display().to_string()]);
-        let Some(folder) = engine.parent() else {
-            continue;
-        };
-        let system = constants::SYSTEM_ROOTS
-            .iter()
-            .any(|root| folder.starts_with(root));
-        if !system {
-            flags.extend(["--files.read".into(), folder.display().to_string()]);
-        }
-        if !constants::PROGRAM_FOLDERS
-            .iter()
-            .any(|f| folder == std::path::Path::new(f))
-        {
-            flags.extend(["--commands.allow".into(), format!("{}/", folder.display())]);
-        }
-    }
-    flags
 }
 
 /// A sandbox's flag for the developer tools, when the sandbox file grants
@@ -654,7 +633,7 @@ pub fn define(
         .to_string_lossy()
         .into_owned();
     let mut defined = Vec::new();
-    // Run: `lnk-run-tool serve`, each call `lnk sandbox run <flags> --
+    // Run: `lnk-run-tool serve`, each call `lnk-sandbox run <flags> --
     // <program> <args>`.
     match on("run") && with_shell(&commands) {
         false => forget(agent, "run"),
@@ -666,7 +645,14 @@ pub fn define(
                 timeout: millis(command_ms(agent, "run")?),
                 output_bytes: output_bytes(agent)?,
                 program: commands.clone(),
+                sealed: agent
+                    .sealed_described()?
+                    .iter()
+                    .map(serde_json::to_string)
+                    .collect::<Result<_, _>>()?,
                 var: Vec::new(),
+                // The file tool says where the files are, where it's on.
+                no_path: on("file"),
                 with_env: false,
                 state: None,
                 way_in: None,
@@ -715,7 +701,14 @@ pub fn define(
                 serve.with_env = true;
                 environment.insert(name.into(), serde_json::to_string(&context)?);
             }
-            let mut sandboxed = vec![lnk.clone(), "sandbox".into(), "run".into()];
+            // Each call is a program of its own, so it starts the sandbox's
+            // directly, as `lnk` would: `lnk sandbox tool add`, below,
+            // checks that it's this `lnk`'s and has what it needs.
+            let sandbox_program = link_core::module_program("sandbox")
+                .get_program()
+                .to_string_lossy()
+                .into_owned();
+            let mut sandboxed = vec![sandbox_program, "run".into()];
             sandboxed.extend(sandbox_flags(&sandbox, &folder, &teams, Reach::of(agent)));
             sandboxed.extend(programs::flags(agent)?);
             for command in &commands {
@@ -732,10 +725,16 @@ pub fn define(
                     "--files.read".into(),
                     auth.display().to_string(),
                 ]);
-                sandboxed.extend(desktop_browser(
+                let (flags, passed, browser) = desktop_browser(
                     spec.tool("browser").program.as_deref(),
                     &path,
-                ));
+                    &written(&sandbox, &folder, &teams),
+                )?;
+                say_passed(&passed);
+                sandboxed.extend(flags);
+                serve
+                    .var
+                    .extend(browser.map(|engine| format!("BROWSER={}", engine.display())));
             }
             serve.sandbox = sandboxed;
             let argv = std::iter::once(program.display().to_string())
@@ -762,6 +761,7 @@ pub fn define(
             // What its spec leaves out of it: `find`, and diffs.
             let file = spec.tool("file");
             let mut serve = link_file_tool_contract::cli::FileToolServeArgs {
+                files: Some(files.clone()),
                 no_find: file.find != Some(true),
                 no_diffs: file.diffs != Some(true),
                 team_bridge: Vec::new(),
@@ -841,6 +841,14 @@ pub fn define(
                     .map(|(language, why)| format!("{language}={why}"))
                     .collect(),
                 var,
+                // The owner's folders it's granted, as `file` has them: a
+                // file in one is asked about too, its server's sandbox
+                // reading or writing each as granted.
+                your_read: sandbox
+                    .your_written()
+                    .into_iter()
+                    .chain(sandbox.your_folders())
+                    .collect(),
                 sandbox: sandboxed,
             };
             let argv = std::iter::once(program.display().to_string())
@@ -855,10 +863,11 @@ pub fn define(
 /// Forgets tool `which`, if it was defined.
 pub fn forget(agent: &Settings, which: &str) {
     if std::fs::remove_file(record(agent, which)).is_ok() {
-        let _ = link_core::lnk()
-            .args(["sandbox", "tool", "remove", &tool_of(which, &agent.key())])
-            .output();
-        crate::confine::forget_defined_tools();
+        crate::answered::run_noted(
+            link_core::lnk().args(["sandbox", "tool", "remove", &tool_of(which, &agent.key())]),
+            "forget the tool",
+        );
+        crate::defined::forget_listed();
     }
 }
 
@@ -905,12 +914,11 @@ fn add_with_env(
     for folder in agent.team_reach().write {
         std::fs::create_dir_all(&folder).within(format!("creating {}", folder.display()))?;
     }
-    if crate::defined::kept(&record).as_ref() == Some(&defined)
-        && crate::confine::defined_tools().is_ok_and(|tools| tools.contains(&tool))
+    if crate::defined::kept(&record).as_ref() == Some(&defined) && crate::defined::is_current(&tool)
     {
         return Ok(tool);
     }
-    let _ = std::fs::remove_file(&record);
+    link_format::aside_unless_missing(&record, std::fs::remove_file(&record));
     // Run's calls ask nothing (its `[commands]` allows or refuses),
     // file's are scoped by `[files]`, the browser's by its own sandbox,
     // and the desktop's touch only its own display: none waits for you.
@@ -920,14 +928,19 @@ fn add_with_env(
         "browser" => link_browser_tool_contract::calls(),
         "desktop" => link_desktop_tool_contract::calls(),
         "code" => link_code_tool_contract::calls(),
+        "notepad" => link_notepad_tool_contract::calls(),
         _ => link_file_tool_contract::calls(),
     }?;
-    let mut add: Vec<String> = vec!["sandbox".into(), "tool".into(), "add".into(), tool.clone()];
+    let mut add = crate::defined::adding(&tool);
     if crate::screens::SCREENS.contains(&which) {
         add.push("--shared".into());
     }
-    for call in calls {
-        add.extend(["--add".into(), call]);
+    // A note is the owner's alone, and Notepad refuses everyone else's: one
+    // of the owner's own turns is asked about once someone else may have
+    // told the agent to write it.
+    match which {
+        "notepad" => add.extend(["--ask".into(), "owners".into()]),
+        _ => add.extend(calls.into_iter().flat_map(|call| ["--add".into(), call])),
     }
     for name in environment.keys() {
         add.extend(["--env".into(), name.clone()]);
@@ -941,7 +954,7 @@ fn add_with_env(
         .current_dir(&folder.home)
         .output()
         .within("running lnk sandbox tool add")?;
-    crate::confine::forget_defined_tools();
+    crate::defined::forget_listed();
     if !output.status.success() {
         // Not a refusal: the program Link runs to add its tool failed.
         bail!(

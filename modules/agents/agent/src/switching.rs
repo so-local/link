@@ -1,21 +1,27 @@
 //! `lnk agent harness set <harness>`'s question: what the switch leaves behind
 //! ([`link_harness_contract::harness::Contract::left_behind`]), said and
 //! agreed before anything changes; then the harness it leaves exported
-//! over ASP ([`exported`]) and kept in the agent's own folder ([`left`]),
+//! over ASP ([`leaving::read`]) and kept in the agent's own folder ([`left`]),
 //! and what went on elsewhere imported into the one it goes to
 //! ([`carry_in`]).
 
+use std::collections::BTreeSet;
 use std::sync::atomic::Ordering;
 
 use link_agent::adapter::{Adapter, Boxed};
+use link_agent::schedules;
 use link_agent::settings::Settings;
 use link_format::{
-    Name, Note, Notes, Out, Question, Report, Sentence, Value, cmd, prose, sentence,
+    Command, Count, Foreign, Name, Note, Notes, Out, Question, Report, Sentence, Value, cmd, prose,
+    sentence,
 };
 use link_harness_contract::asp;
+use link_harness_contract::asp::schedules::{Schedule, Schedules};
 use link_harness_contract::harness::features::Feature;
 
 use crate::permissions::{YES, declined};
+
+pub(crate) mod leaving;
 
 /// Says what agent `settings` leaves behind switching from harness
 /// `from` to `to`: what `from` keeps that `to` won't read, and what its
@@ -51,8 +57,15 @@ pub(crate) fn confirm_left_behind(
             ))
             .next(cmd!("lnk agent harness set {}", &from_name), "switch back"),
     );
+    // Agreed to, what the harness lacks isn't said again as it starts.
+    let lacked = || {
+        let (had, has) = (leaving.honors(), going.honors());
+        let lost = |f: &&Feature| had.contains_key(f) && !has.contains_key(f);
+        crate::launching::unhonored::agreed(on.iter().filter(lost).copied());
+    };
     if YES.load(Ordering::Relaxed) {
         out.block(Note(sentence!("Agreed by --yes.")));
+        lacked();
         return Ok(());
     }
     if !may_ask() {
@@ -63,9 +76,11 @@ pub(crate) fn confirm_left_behind(
                 &to_name,
                 left
             ),
-            sentence!("Nothing changed."),
+            sentence!(
+                "Nothing changed. Tell the person what you were told it omits, and use --yes only once they agree."
+            ),
         )
-        .next(out.typed().and("--yes"), "switch anyway"));
+        .next(out.typed().and("--yes"), "switch, once they agree"));
     }
     let anyway = Question::confirm(
         sentence!("Switch {} to {} anyway?", &agent, &to_name),
@@ -76,6 +91,7 @@ pub(crate) fn confirm_left_behind(
         &from_name
     ));
     if out.ask(anyway)? {
+        lacked();
         return Ok(());
     }
     Err(declined(
@@ -100,103 +116,245 @@ pub(crate) async fn exported(
     agent: &Settings,
     from: (&str, &Adapter),
 ) -> anyhow::Result<Option<asp::State>> {
+    reported(out, agent, from, &mut BTreeSet::new()).await
+}
+
+/// [`exported`], each omission it reports said once: those in `said` were.
+async fn reported(
+    out: &mut Out,
+    agent: &Settings,
+    from: (&str, &Adapter),
+    said: &mut BTreeSet<String>,
+) -> anyhow::Result<Option<asp::State>> {
     let (name, leaving) = from;
     let harness = Name::new("harness", name);
-    if let Some(bridge) = running(agent) {
-        match link_connection_contract::acp::exported(&bridge, asp::Kind::ALL.to_vec()).await {
+    if let Some(bridge) = running(agent, name)? {
+        match link_connection_contract::acp::exported(&bridge, asp::Kind::ALL.to_vec(), |_| true)
+            .await
+        {
             Ok((_, state)) => {
-                for omission in &state.omissions {
-                    out.block(
-                        Report::warning(sentence!(
-                            "{} retains state outside portable context.",
-                            &harness
-                        ))
-                        .why(Sentence::adopt(&omission.reason)),
-                    );
-                }
+                omissions(out, &harness, &state, said);
                 return Ok(Some(state));
             }
-            Err(err) => anyhow::bail!(
-                "{name} did not complete its state capture; the running source is retained: {err:#}"
-            ),
+            Err(err) => {
+                let contract = leaving.contract()?;
+                return Err(link_format::refused(anyhow::anyhow!(
+                    "{name} did not complete its state capture; the running source is retained: {err:#}. \
+                 If it doesn't come back, lnk agent stop --agent {}, then run this again: {}",
+                    agent.name,
+                    without_it(name, contract.offline_state, contract.identity)
+                )));
+            }
         }
     }
     let contract = leaving.contract()?;
     if !contract.offline_state && !contract.state.export.is_empty() {
         out.block(Note(sentence!(
-            "{} isn't answering: its conversations since it last left stay with it, and come \
-             along at a switch away from it while it runs.",
-            &harness
+            "{} isn't answering: its {} since it last left stay with it, and come along at a \
+             switch away from it while it runs.",
+            &harness,
+            Value::from(exports(&contract.state.export))
         )));
     }
     if !(contract.identity || contract.offline_state) {
         return Ok(None);
     }
-    let boxed = Boxed::new(agent, name)?;
+    let mut boxed = Boxed::new(agent, name)?;
+    crate::conversations::keeping_folders(&mut boxed, leaving, agent)?;
     // Its programs read its files: one never started here (a migrated
     // agent) has none installed yet, so they're installed first, as a
     // start would.
-    leaving.install(&boxed, &leaving.needs(agent)?, YES.load(Ordering::Relaxed))?;
-    let drivers = crate::conversations::store_drivers(agent)?;
+    crate::lossy(leaving.install(&boxed, &leaving.needs(agent)?, YES.load(Ordering::Relaxed)))?;
+    let drivers = crate::conversations::store_drivers(agent, &boxed)?;
     let state = leaving.exported(&boxed, &drivers)?;
-    for omission in &state.omissions {
-        out.block(
-            Report::warning(sentence!(
-                "{} retains state outside portable context.",
-                &harness
-            ))
-            .why(Sentence::adopt(&omission.reason)),
-        );
-    }
+    omissions(out, &harness, &state, said);
     Ok(Some(state))
+}
+
+/// Says each omission `state` of `harness` reports that isn't in `said`.
+fn omissions(out: &mut Out, harness: &Name, state: &asp::State, said: &mut BTreeSet<String>) {
+    for omission in &state.omissions {
+        if said.insert(omission.reason.clone()) {
+            out.block(
+                Report::warning(sentence!(
+                    "{} retains state outside portable context.",
+                    harness
+                ))
+                .why(Sentence::adopt(&omission.reason)),
+            );
+        }
+    }
+}
+
+/// The `kinds` of state a harness hands over while it runs, in words.
+fn exports(kinds: &[asp::Kind]) -> String {
+    let words: Vec<_> = kinds
+        .iter()
+        .map(|kind| match kind {
+            asp::Kind::Sessions => "conversations",
+            asp::Kind::Instructions => "instructions",
+            asp::Kind::Skills => "skills",
+            asp::Kind::Tools => "tools",
+            asp::Kind::Memory => "memories",
+            asp::Kind::Settings => "settings",
+            asp::Kind::Schedules => "schedules",
+        })
+        .collect();
+    match words.split_last() {
+        Some((last, [])) => (*last).into(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
+/// What a switch away from harness `name` brings while it doesn't run, by
+/// its contract: all it keeps in its files (`offline`), who the agent is
+/// (`identity`), or nothing of it.
+fn without_it(name: &str, offline: bool, identity: bool) -> String {
+    match (offline, identity) {
+        (true, _) => format!("it goes on from what {name} keeps in its files"),
+        (false, true) => format!(
+            "it goes on with who the agent is, from {name}'s files, and the conversations since \
+             it last left {name} stay with it"
+        ),
+        (false, false) => format!(
+            "it goes on without what {name} holds since it last left it, which stays with {name}"
+        ),
+    }
 }
 
 /// The endpoint of agent `agent`'s harness while it runs, as its bridge
 /// reaches it.
-fn running(agent: &Settings) -> Option<link_connection_contract::Bridge> {
-    let plan = link_agent::bridge::Plan::load(&agent.name).ok()?;
-    if plan.endpoint.is_empty() || !link_agent::service::running_anywhere(&agent.name) {
-        return None;
+///
+/// None too where another harness runs under its name, as a switch cut short
+/// may leave: that one's conversations aren't `harness`'s.
+fn running(
+    agent: &Settings,
+    harness: &str,
+) -> anyhow::Result<Option<link_connection_contract::Bridge>> {
+    // No plan: it never started here.
+    let Ok(plan) = link_agent::bridge::Plan::load(&agent.name) else {
+        return Ok(None);
+    };
+    let other = link_agent::settings::started_on(&agent.name)?.is_some_and(|on| on != harness);
+    if other || plan.endpoint.is_empty() || !link_agent::service::running_anywhere(&agent.name) {
+        return Ok(None);
     }
-    Some(link_connection_contract::Bridge {
+    Ok(Some(link_connection_contract::Bridge {
         agent: agent.name.clone(),
         identity: agent.identity(),
         endpoint: plan.endpoint,
         key: plan.key,
         proof: plan.proof,
         ..Default::default()
-    })
+    }))
+}
+
+/// The schedules a harness holds (`held`), shown with their whole messages
+/// beside those the agent has (`known`), and asked about before any becomes
+/// its owner's: each fires in their name. Whether they may come. With no
+/// one to ask, or `yes` given in place of answers, none does, and
+/// `asked_by`, a command and what it does, says how to be asked. None new:
+/// nothing asked.
+pub(crate) fn confirm_schedules(
+    out: &mut Out,
+    agent: &str,
+    known: &[Schedule],
+    held: &Schedules,
+    yes: bool,
+    asked_by: (Command, &'static str),
+) -> Result<bool, Report> {
+    for job in &held.not_carried {
+        // A file that can't be read is named by its path, as both.
+        let named = match job.name == job.job {
+            true => format!("{:?}", job.name),
+            false => format!("{:?} ({})", job.name, job.job),
+        };
+        out.block(Report::warning(Sentence::adopt(&format!(
+            "Schedule {named} is not carried: {}.",
+            job.reason
+        ))));
+    }
+    let new = schedules::offered(known, &held.carried)?;
+    if new.is_empty() {
+        return Ok(true);
+    }
+    out.block(Note(sentence!(
+        "It holds {} your agent doesn't have, and each would send your agent its message in your name.",
+        Count::new(new.len() as u64, "schedule", "schedules")
+    )));
+    for schedule in &new {
+        out.block(Note(Sentence::adopt(&schedules::said(schedule))));
+    }
+    let ask = !yes && out.can_ask();
+    let come = ask
+        && out.ask(
+            Question::confirm(
+                sentence!(
+                    "Bring {} in?",
+                    match new.len() {
+                        1 => "this schedule",
+                        _ => "these schedules",
+                    }
+                ),
+                false,
+            )
+            .why(prose!(
+                "Yes turns on its scheduler tool, so it can also start subagents and set one-time messages without asking you; lnk agent tool remove scheduler --agent {} turns it off, and these with it. No leaves them in the harness's own copy.",
+                Name::new("agent", agent)
+            )),
+        )?;
+    if come {
+        return Ok(true);
+    }
+    let none = Report::warning(sentence!("No schedule was brought in."));
+    out.block(match ask {
+        true => none.why(prose!("They stay in the harness's own copy.")),
+        false => none
+            .why(prose!(
+                "Only you can agree to a schedule, in a terminal and without --yes. They stay in the harness's own copy."
+            ))
+            .next(asked_by.0, asked_by.1),
+    });
+    Ok(false)
 }
 
 /// A switch away from harness `from`, which holds `state` of agent
 /// `agent`: kept in the agent's own folder, so a switch back finds it,
 /// and who the agent became there brought into it
-/// ([`link_agent::carried::left`]), said.
+/// ([`link_agent::carried::left`]), said; its schedules brought in where
+/// they `come`, agreed to. It's stopped by now, and its scheduler too.
 pub(crate) fn left(
     out: &mut Out,
     agent: &Settings,
     from: &str,
     state: &asp::State,
-) -> anyhow::Result<()> {
-    if let Some(schedules) = &state.schedules {
-        crate::schedules_report(out, schedules);
-        let adapter = Adapter::find(from)?;
-        // Stop both native execution and its scheduler before clearing.
-        link_agent::service::stop(&agent.name)?;
-        link_agent::service::stop_foreground(&agent.name)?;
+    come: bool,
+) -> Result<(), Report> {
+    if let Some(held) = state.schedules.as_ref().filter(|_| come) {
         let uid = link_service::user_id().unwrap_or_default();
-        let native = adapter
+        let native = Adapter::find(from)?
             .traces()
             .into_iter()
             .find(|t| t.kind == link_harness_contract::harness::traces::Kind::Home)
             .ok_or_else(|| anyhow::anyhow!("adapter exports schedules but names no native home"))?
             .at(&agent.box_of(from), &uid);
-        link_agent::schedules::import(agent, from, &native, None, schedules)?;
+        schedules::import(agent, from, &native, None, held)?;
+        if !held.carried.is_empty() {
+            out.block(Note(sentence!(
+                "Its scheduler tool is on, so Link runs its schedules."
+            )));
+        }
     }
     let spec = agent.spec()?;
     let own = agent.folder().agent;
-    let taken = link_agent::carried::left(&spec.spec, &own, from, state)?;
-    let came = link_agent::carried::workspace_files(agent, from)?;
+    let link_agent::carried::Left { taken, no_room } =
+        link_agent::carried::left(&spec.spec, &own, from, state)?;
+    let link_agent::carried::Brought {
+        came,
+        stayed,
+        newer,
+    } = link_agent::carried::workspace_files(agent, from)?;
     if !came.is_empty() {
         out.block(Note(sentence!(
             "From {}'s workspace: {}, into {}, where the next harness works.",
@@ -204,6 +362,57 @@ pub(crate) fn left(
             Value::List(came.into_iter().map(Value::from).collect()),
             Value::from(link_settings::folders::tilde(&agent.files()))
         )));
+    }
+    for (path, why) in stayed {
+        out.block(
+            Report::warning(sentence!(
+                "{} stays in {}'s workspace: {}.",
+                link_format::Path::new(&path),
+                Name::new("harness", from),
+                Foreign::new(&format!("{why:#}"))
+            ))
+            .why(prose!(
+                "Look it over there, then copy what you need of it into {}, where the next \
+                 harness works.",
+                link_format::Path::new(agent.files())
+            )),
+        );
+    }
+    if !newer.is_empty() {
+        let more = newer.len().saturating_sub(NEWER_NAMED);
+        let mut named: Vec<Value> = newer
+            .iter()
+            .take(NEWER_NAMED)
+            .map(|path| Value::from(link_format::Path::new(path)))
+            .collect();
+        if more > 0 {
+            named.push(Value::from(format!("{more} more")));
+        }
+        out.block(
+            Report::warning(sentence!(
+                "{}'s workspace holds newer work that stays there: {}.",
+                Name::new("harness", from),
+                Value::List(named)
+            ))
+            .why(prose!(
+                "A switch replaces nothing in {}, where the next harness works: copy what you \
+                 need of it there.",
+                link_format::Path::new(agent.files())
+            )),
+        );
+    }
+    if let Some(folder) = no_room {
+        out.block(
+            Report::warning(sentence!(
+                "What {} remembered on another harness isn't in its notes: they leave no room.",
+                Name::new("agent", &agent.name)
+            ))
+            .why(prose!(
+                "All of it is in {}. Shorten the agent's notes in {}, and the next switch adds it.",
+                link_format::Path::new(&folder),
+                link_format::Path::new(own.join(link_harness_contract::harness::layout::NOTES))
+            )),
+        );
     }
     if !taken.is_empty() {
         out.block(Note(sentence!(
@@ -215,6 +424,9 @@ pub(crate) fn left(
     }
     Ok(())
 }
+
+/// How many files of a workspace that stay there ([`left`]) are named.
+const NEWER_NAMED: usize = 10;
 
 /// The key of agent `agent`'s harness's endpoint now, if it has one: a
 /// start after makes another.
@@ -232,32 +444,40 @@ pub(crate) struct Arriving {
     state: asp::State,
     count: usize,
     complete: bool,
+    /// Whether the agent is on the harness they go to: until its settings
+    /// say so, a switch that ends any way takes the mark away.
+    on_it: bool,
+}
+
+impl Arriving {
+    /// The agent is on the harness they go to: the mark stays until
+    /// they're in.
+    pub(crate) fn settled(&mut self) {
+        self.on_it = true;
+    }
 }
 
 impl Drop for Arriving {
     fn drop(&mut self) {
-        if self.complete {
-            let _ = std::fs::remove_file(&self.mark);
+        if self.complete || !self.on_it {
+            link_format::aside_unless_missing(&self.mark, std::fs::remove_file(&self.mark));
         }
     }
 }
 
 /// The conversations that went on elsewhere since harness `to` last held
 /// them ([`link_agent::carried::elsewhere`]), marked as arriving:
-/// none for a harness that takes none in, or when there are none.
+/// none for a harness that takes none in, or when there are none, and
+/// then no mark of an earlier switch stays either.
 pub(crate) fn arriving(agent: &Settings, to: (&str, &Adapter)) -> anyhow::Result<Option<Arriving>> {
     let (name, going) = to;
-    if !going
-        .contract()?
-        .state
-        .import
-        .contains(&asp::Kind::Sessions)
-    {
-        return Ok(None);
-    }
-    let state = link_agent::carried::elsewhere(&agent.folder().agent, name)?;
-    let count = state.sessions.as_ref().map_or(0, Vec::len);
     let mark = link_connection_contract::arriving(&agent.name);
+    let takes = going.contract()?.state.import;
+    let state = match takes.contains(&asp::Kind::Sessions) {
+        true => link_agent::carried::elsewhere(&agent.folder().agent, name)?,
+        false => asp::State::default(),
+    };
+    let count = state.sessions.as_ref().map_or(0, Vec::len);
     if count == 0 {
         match std::fs::remove_file(&mark) {
             Ok(()) => {}
@@ -272,6 +492,7 @@ pub(crate) fn arriving(agent: &Settings, to: (&str, &Adapter)) -> anyhow::Result
         state,
         count,
         complete: false,
+        on_it: false,
     }))
 }
 
@@ -288,7 +509,11 @@ pub(crate) fn carry_in(
     mut arriving: Arriving,
     before: Option<link_secretive::Secret>,
 ) -> bool {
-    let (state, count) = (&arriving.state, arriving.count);
+    let count = arriving.count;
+    let state = &mut arriving.state;
+    // What came of the tries so far: one goes on where the last was cut off.
+    let (mut imported, mut named) = (asp::methods::Imported::default(), None);
+    let mut recorded = false;
     let runtime = match tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -301,25 +526,47 @@ pub(crate) fn carry_in(
             return false;
         }
     };
-    let mut window = Window::default();
+    let window = Window::default();
     let mark = arriving.mark.clone();
     let attempt = || {
-        let bridge = running(agent).filter(|_| key_now(agent) != before);
+        let bridge = match running(agent, name) {
+            Ok(bridge) => bridge.filter(|_| key_now(agent) != before),
+            Err(err) => return (false, Err(err)),
+        };
         let answering = bridge.is_some();
         let tried = match bridge {
             // What it holds first: a version from elsewhere that parted
             // from its own goes beside it.
             Some(bridge) => runtime.block_on(async {
-                let kinds = vec![asp::Kind::Sessions];
-                let (_, held) = link_connection_contract::acp::exported(&bridge, kinds).await?;
-                let mut coming = state.clone();
-                link_agent::carried::chats(&mut coming);
-                let named = link_agent::carried::beside(&held, &mut coming);
-                let expected:Vec<_> = coming.sessions.iter().flatten().map(|s|s.session_id.clone()).collect();
-                let imported = link_connection_contract::acp::imported(&bridge, coming).await?;
-                anyhow::ensure!(expected.iter().all(|id|imported.sessions.contains_key(id)),
-                    "the destination did not acknowledge every retained conversation; messages remain blocked");
-                anyhow::Ok((imported, named))
+                if named.is_none() {
+                    let kinds = vec![asp::Kind::Sessions];
+                    let theirs = link_agent::carried::names(state);
+                    let wanted = |id: &asp::acp::schema::v1::SessionId| theirs.contains(&*id.0);
+                    let (_, held) =
+                        link_connection_contract::acp::exported(&bridge, kinds, wanted).await?;
+                    window.goes_on(&mark)?;
+                    named = Some(link_agent::carried::beside(&held, state));
+                }
+                if let Some(named) = named.as_ref().filter(|_| !recorded) {
+                    link_agent::carried::named_beside(&agent.folder().agent, named)?;
+                    recorded = true;
+                }
+                let mut at = (imported.sessions.len(), 0);
+                let each = |taken| {
+                    at = match taken == at.0 {
+                        true => (taken, at.1 + 1),
+                        false => (taken, 0),
+                    };
+                    window.took(&mark, at)
+                };
+                link_connection_contract::acp::imported(&bridge, state, &mut imported, each)
+                    .await?;
+                anyhow::ensure!(
+                    (state.sessions.iter().flatten())
+                        .all(|session| imported.sessions.contains_key(&session.session_id)),
+                    "the destination did not acknowledge every retained conversation; messages remain blocked"
+                );
+                anyhow::Ok(())
             }),
             None => Err(anyhow::anyhow!("{name} isn't answering yet")),
         };
@@ -332,11 +579,11 @@ pub(crate) fn carry_in(
             link_connection_contract::constants::ARRIVING,
         )
     };
-    let imported = retried(&notes, name, attempt, open, RETRY);
-    match imported {
-        Ok((imported, named)) => {
+    let tried = retried(&notes, name, attempt, open, RETRY);
+    match tried {
+        Ok(()) => {
             arriving.complete = true;
-            for (thread, copy, from) in named {
+            for (thread, copy, from) in named.into_iter().flatten() {
                 notes.note(sentence!(
                     "{} holds its own version of {}, which the conversation from {} doesn't go on \
                      from: that one is beside it, as {}.",
@@ -423,11 +670,14 @@ fn retried<T>(
 /// How long [`carry_in`] goes on trying. A harness a switch starts may
 /// install first, which takes Hermes minutes: that counts against no
 /// deadline, its mark kept fresh meanwhile so a message waits for it
-/// rather than finding it stale. From when it first answers, it has
-/// `limit` to take the conversations in.
+/// rather than finding it stale. From when it first answers, and from each
+/// part that gets further than any before, it has `limit` to get further
+/// still: tries that all fail at the same place end.
 #[derive(Default)]
 struct Window {
-    answered: Option<std::time::Instant>,
+    answered: std::cell::Cell<Option<std::time::Instant>>,
+    /// The furthest it got ([`Window::took`]).
+    furthest: std::cell::Cell<(usize, usize)>,
 }
 
 impl Window {
@@ -435,23 +685,52 @@ impl Window {
     /// or not. Refused once `mark` is gone: a switch that failed takes it
     /// away, and with it whatever waited.
     fn open(
-        &mut self,
+        &self,
         mark: &std::path::Path,
         answering: bool,
         limit: std::time::Duration,
     ) -> anyhow::Result<bool> {
-        if let Some(answered) = self.answered {
+        if let Some(answered) = self.answered.get() {
             return Ok(answered.elapsed() <= limit);
         }
         if answering {
-            self.answered = Some(std::time::Instant::now());
+            return self.goes_on(mark).map(|()| true);
         }
-        std::fs::File::options()
-            .write(true)
-            .open(mark)?
-            .set_modified(std::time::SystemTime::now())?;
+        fresh(mark)?;
         Ok(true)
     }
+
+    /// The harness answered a part, having taken `at.0` conversations and
+    /// `at.1` parts of the next: `mark` is kept fresh, and its time begins
+    /// anew where no try got so far. An error once `mark` is gone.
+    fn took(&self, mark: &std::path::Path, at: (usize, usize)) -> anyhow::Result<()> {
+        if at <= self.furthest.get() {
+            return fresh(mark);
+        }
+        self.furthest.set(at);
+        self.goes_on(mark)
+    }
+
+    /// The harness got further: its time begins anew, and `mark` is kept
+    /// fresh. An error once `mark` is gone.
+    fn goes_on(&self, mark: &std::path::Path) -> anyhow::Result<()> {
+        fresh(mark)?;
+        self.answered.set(Some(std::time::Instant::now()));
+        Ok(())
+    }
+}
+
+/// Says at `mark` that conversations are still arriving.
+fn fresh(mark: &std::path::Path) -> anyhow::Result<()> {
+    let opened = std::fs::File::options().write(true).open(mark);
+    // Gone: the switch that brought them took it away.
+    if let Err(err) = &opened
+        && err.kind() == std::io::ErrorKind::NotFound
+    {
+        anyhow::bail!("the switch was given up");
+    }
+    let mark = opened?;
+    Ok(mark.set_modified(std::time::SystemTime::now())?)
 }
 
 /// Names each MCP server harness `from` was given by its owner, not by
@@ -485,8 +764,42 @@ pub(crate) fn tools_left(out: &mut Out, from: &str, to: &str, state: &asp::State
     );
 }
 
-/// Names content the destination cannot use before a switch changes the
-/// running harness. Exact updates remain in the source snapshot.
+/// What `destination` can't use of a state's conversations.
+struct Omitted {
+    /// Each kind of content, in words.
+    kinds: Vec<String>,
+    /// The limits on tools it doesn't keep, said.
+    limits: Option<asp::methods::NotTaken>,
+    /// Each of them, a limit by its conversation, to tell what's new.
+    all: BTreeSet<String>,
+}
+
+fn omitted(destination: &link_harness_contract::harness::Contract, state: &asp::State) -> Omitted {
+    let mut omitted = Omitted {
+        kinds: Vec::new(),
+        limits: None,
+        all: BTreeSet::new(),
+    };
+    if !destination.state.import.contains(&asp::Kind::Sessions) {
+        // The conversation refusal is already named by left_behind.
+        return omitted;
+    }
+    let kinds = destination.session_omissions(state).into_iter();
+    omitted.kinds = kinds.map(|kind| kind.words().to_string()).collect();
+    omitted.all.extend(omitted.kinds.iter().cloned());
+    if !destination.tools {
+        let sessions = state.sessions.as_deref().unwrap_or_default();
+        omitted.limits = asp::methods::NotTaken::tool_limits(sessions);
+        let limited = sessions.iter().filter(|session| session.tools.is_some());
+        let limited = limited.map(|session| format!("limits on tools of {}", session.session_id));
+        omitted.all.extend(limited);
+    }
+    omitted
+}
+
+/// Names content the destination cannot use, and conversations whose limit
+/// on tools it can't keep, before a switch changes the running harness.
+/// Exact updates remain in the source snapshot.
 pub(crate) fn confirm_content(
     out: &mut Out,
     agent: &Settings,
@@ -494,41 +807,52 @@ pub(crate) fn confirm_content(
     destination: &link_harness_contract::harness::Contract,
     state: &asp::State,
 ) -> Result<(), Report> {
-    if !destination.state.import.contains(&asp::Kind::Sessions) {
-        // The conversation refusal is already named by left_behind.
-        return Ok(());
-    }
-    let omissions: Vec<String> = destination
-        .session_omissions(state)
-        .into_iter()
-        .map(|kind| kind.words().to_string())
-        .collect();
-    if omissions.is_empty() {
+    let Omitted {
+        kinds: mut omissions,
+        limits,
+        ..
+    } = omitted(destination, state);
+    if omissions.is_empty() && limits.is_none() {
         return Ok(());
     }
     let who = Name::new("agent", &agent.name);
     let harness = Name::new("harness", to);
-    let content = Value::List(omissions.iter().cloned().map(Value::from).collect());
-    out.block(
-        Report::warning(sentence!(
-            "{} cannot use {} in the continued conversation.",
-            &harness,
-            content.clone()
-        ))
-        .why(prose!(
-            "The original session updates stay in the harness snapshots of {}.",
-            &who
-        )),
-    );
+    let listed = |all: &[String]| Value::List(all.iter().cloned().map(Value::from).collect());
+    if !omissions.is_empty() {
+        out.block(
+            Report::warning(sentence!(
+                "{} cannot use {} in the continued conversation.",
+                &harness,
+                listed(&omissions)
+            ))
+            .why(prose!(
+                "The original session updates stay in the harness snapshots of {}.",
+                &who
+            )),
+        );
+    }
+    if let Some(limits) = limits {
+        out.block(
+            Report::warning(sentence!(
+                "{} cannot limit a conversation to some of the agent's tools.",
+                &harness
+            ))
+            .why(Sentence::adopt(&limits.reason)),
+        );
+        omissions.push("limits on tools".to_string());
+    }
+    let content = listed(&omissions);
     if YES.load(Ordering::Relaxed) {
         return Ok(());
     }
     if !may_ask() {
         return Err(declined(
             sentence!("Switching to {} omits {}.", &harness, content),
-            sentence!("Nothing changed."),
+            sentence!(
+                "Nothing changed. Tell the person what you were told it omits, and use --yes only once they agree."
+            ),
         )
-        .next(out.typed().and("--yes"), "switch anyway"));
+        .next(out.typed().and("--yes"), "switch, once they agree"));
     }
     let with = Question::confirm(
         sentence!("Switch {} to {} with these omissions?", &who, &harness),
@@ -544,77 +868,4 @@ pub(crate) fn confirm_content(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::time::{Duration, SystemTime};
-
-    /// A harness that installs for longer than the window isn't given up
-    /// on: its mark is kept fresh until it answers, and only then does
-    /// the window to take the conversations in start.
-    #[test]
-    fn the_window_opens_when_the_harness_first_answers() {
-        let dir = link_test_kit::TempDir::new("arriving");
-        let mark = dir.path().join("arriving");
-        std::fs::write(&mark, b"").unwrap();
-        // Made before an install as long as the window itself.
-        let then = SystemTime::now() - link_connection_contract::constants::ARRIVING;
-        std::fs::File::options()
-            .write(true)
-            .open(&mark)
-            .unwrap()
-            .set_modified(then)
-            .unwrap();
-        let mut window = Window::default();
-        assert!(window.open(&mark, false, Duration::ZERO).unwrap());
-        let age = std::fs::metadata(&mark)
-            .unwrap()
-            .modified()
-            .unwrap()
-            .elapsed()
-            .unwrap_or_default();
-        assert!(age < Duration::from_secs(60), "{age:?}");
-        // Answering: the window starts now, so one of none is shut.
-        assert!(window.open(&mark, true, Duration::ZERO).unwrap());
-        assert!(!window.open(&mark, true, Duration::ZERO).unwrap());
-    }
-
-    /// A harness that answers but whose import fails says why at each
-    /// failed try, while the handoff goes on, each reason once: a
-    /// handoff that never finishes explains itself before its window
-    /// closes.
-    #[test]
-    fn a_failed_import_says_its_reason_as_it_happens() {
-        let (out, captured) = Out::capture(false, &[]);
-        let notes = out.notes();
-        let reason = "sessions.py exited 1: no module named hermes_state";
-        let mut tries = 0;
-        // A stand-in harness: starting, then answering with an import
-        // that fails twice, then taking the conversations in.
-        let attempt = || {
-            tries += 1;
-            match tries {
-                1 => (false, Err(anyhow::anyhow!("hermes isn't answering yet"))),
-                2 | 3 => (true, Err(anyhow::anyhow!(reason))),
-                _ => (true, Ok(())),
-            }
-        };
-        let said = retried(&notes, "hermes", attempt, |_| Ok(true), Duration::ZERO);
-        assert!(said.is_ok());
-        let stderr = captured.stderr();
-        assert_eq!(stderr.matches(reason).count(), 1, "{stderr}");
-        assert!(!stderr.contains("isn't answering yet"), "{stderr}");
-    }
-
-    /// A switch that failed took the mark away: nothing waits, so
-    /// nothing is carried in.
-    #[test]
-    fn a_mark_taken_away_ends_the_window() {
-        let dir = link_test_kit::TempDir::new("arriving-gone");
-        let mut window = Window::default();
-        assert!(
-            window
-                .open(&dir.path().join("arriving"), false, Duration::ZERO)
-                .is_err()
-        );
-    }
-}
+mod tests;

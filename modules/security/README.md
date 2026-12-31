@@ -9,12 +9,12 @@ secret module owns the secrets, and the sandbox module owns the sandbox.
 
 ### Pages
 
-- [Credentials](docs/config/credentials/README.md): A credential is a secret that authenticates: it proves who is asking
-  - [Held Credentials](docs/config/credentials/held.md): The credentials you hold for other services, such as a model provider's API key or a cloud account's keys, which Local Link keeps and uses but never mints
-  - [Agent Credentials](docs/config/credentials/agent.md): What proves a call comes from an agent, and what keeps another program from acting as it: its key, its memory's embedding proof and its sandbox proxy's secret
+- [Credentials](docs/config/credentials/README.md): A credential is a secret that proves who is asking
+  - [Held Credentials](docs/config/credentials/held.md): Held credentials are the credentials you hold for other services, such as a model provider's API key
+  - [Agent Credentials](docs/config/credentials/agent.md): Agent credentials prove a call comes from an agent, and keep another program from acting as the agent
   - [Installation Credentials](docs/config/credentials/installation.md): Installation credentials prove which installation is asking
-  - [Access Tokens](docs/config/credentials/access-token.md): An access token identifies a principal and the authority it may exercise at one audience until an expiry time
-  - [Webhook Secrets](docs/config/credentials/webhook.md): What proves a post from outside comes from the sender that holds the secret, and the one way every receiver of Link's checks it
+  - [Access Tokens](docs/config/credentials/access-token.md): An access token proves who is calling, which service the caller may reach, and until when
+  - [Webhook Secrets](docs/config/credentials/webhook.md): A webhook secret proves a post from outside comes from the sender that holds the secret
 
 ### Modules
 

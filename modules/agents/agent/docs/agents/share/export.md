@@ -1,6 +1,6 @@
 # Export Your Agent
 
-Export an agent you made to one archive file, and give it to your friends or your community. Whoever imports the archive gets a copy of their own, with an ID of its own.
+**Export an agent you made to one archive file.** Give the file to your friends or your community. Whoever imports the archive gets a copy of their own, with an ID of its own.
 
 ```sh
 lnk agent stop --agent link-up
@@ -13,8 +13,18 @@ An archive holds everything the agent has, its chats and Home included,
 and export lists what it holds before you send it. Share an agent you
 made for sharing rather than the one you talk to every day, and read its
 Home and instructions for anything private first.
-[Make an Agent Worth Sharing](worth-sharing.md#test-as-a-stranger-would)
+[Prepare an Agent](worth-sharing.md#test-as-a-stranger-would)
 shows how to try it as its recipient will.
+
+### Leave Private Files Out
+
+To keep something private out of the archive, leave it out as you export,
+by adding `--without notes/private.md` to the command above. Your files
+stay as they are. `--without` takes a file or folder by its path in the
+agent's folder or its Home, once for each. It leaves out whole files, not
+lines. Chats and memory can quote what you left out. `--without chats` and
+`--without memory` leave out every copy of them, and any `--without` leaves
+out memory's index, which is made again.
 
 ## What an Archive Carries
 
@@ -24,7 +34,34 @@ An agent's archive carries its whole state, its two folders under
 memory and Home from `~/Link/Agents/<name>/`. Its secrets,
 connections' tokens, installed harness and approvals stay behind, since
 none of them is under `~/Link`, and so do its ID and ports, which are
-this machine's records.
+this machine's records. The turn it was in the middle of stays behind too.
+
+### Messages Scheduled in a Chat
+
+An archive keeps the messages scheduled for an agent, so nothing of the
+agent is lost. An import leaves them out and says how many there were,
+so an imported agent never acts by itself. The schedules in the agent's
+specification go with it, and start when the agent does.
+
+### Chats and Files Kept in a Database
+
+What an agent keeps through a store driver, such as `sqlite`, goes as the
+files its own folder would hold, and the database itself stays here. A
+chat kept in a bucket is read from the bucket. Each chat arrives as a log
+of its messages, and instructions, skills, and notes arrive as files in
+the new agent's folder. Two chats whose names make one folder both
+arrive, one under a name with a number added. The archive that `lnk agent
+delete` makes holds the same, except what a bucket keeps, which stays in the bucket, and the
+delete says so.
+
+### Files an Agent No Longer Reads
+
+Skills, instructions, and notes stay where they were when an agent's
+specification changes where it keeps them. An export looks in the agent's
+folder, its database, and its bucket. The ones the agent uses arrive in
+their places, and the others arrive in a folder of the agent's own named
+for where they were, such as `unread-from-sqlite`. The export names what is there. The new agent reads
+none of them until you move them into place.
 
 ### Chats Without This Machine's Work
 
@@ -36,6 +73,11 @@ every event as it was written. A chat kept compact goes as that log
 too. The chats on this machine stay as they are, as
 [`archive.carry`](../../../../../tooling/archive/contract/docs/tooling/archive/more/questions.md#archivecarry)
 describes.
+
+### Schedules Go On
+
+An agent's schedules come with what each has done: one that ran once
+stays over, one you cancelled stays cancelled, and the rest go on.
 
 ## Stopped, Here, on Link Harness
 

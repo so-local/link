@@ -1,0 +1,23 @@
+# How Link ranks models it may recommend. Facts and measures only: it
+# names no maker, country, region or kind of weights, and a test holds it.
+
+# A model whose terms are these is never recommended. A model whose
+# license is unknown is.
+excluded_license = "restricted"
+
+# A model is recommended only if released within this many months.
+recent_months = 6
+
+# Rows the default table shows.
+rows = 6
+
+# The lowest score of each level on the pinned index: a model's level is the
+# highest floor its score reaches, and a score under the lowest is min. They
+# were tuned so the Anthropic and OpenAI models landed at the levels their own
+# tiers name. A newer model may outgrow its tier's level, and a new index
+# version needs every floor checked.
+[score_floor]
+low = 24.0
+medium = 50.0
+high = 55.0
+max = 61.0

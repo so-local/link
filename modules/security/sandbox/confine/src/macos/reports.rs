@@ -86,11 +86,11 @@ pub fn parse(line: &str) -> Option<Report> {
 /// What a refused program is told, as on Linux: which file, and the fix
 /// ([`crate::programs::fix`]), here knowing only the temp folders among
 /// those the sandbox writes.
-pub fn refusal(program: &Path) -> String {
+pub fn refusal(program: &Path, programs: &[std::path::PathBuf]) -> String {
     format!(
         "lnk sandbox: refused {}: {}",
         program.display(),
-        crate::programs::fix(program, program, &[])
+        crate::programs::fix(program, program, &[], programs)
     )
 }
 
@@ -134,6 +134,28 @@ pub fn learn_lines(programs: &[PathBuf]) -> String {
         .iter()
         .map(|p| format!("{}\t{}\n", p.display(), p.display()))
         .collect()
+}
+
+/// Whether `log stream` streams, by the wait for its first line. One that
+/// ends without a line is how macOS answers a user who isn't an admin: no
+/// failure to say at every sandbox's start, and the run goes on without
+/// the reports. A slow one still reads, though what it missed is said.
+#[cfg_attr(
+    not(target_os = "macos"),
+    allow(dead_code, reason = "only a Mac's sandbox reports")
+)]
+fn streams(first: Result<(), std::sync::mpsc::RecvTimeoutError>) -> bool {
+    match first {
+        Ok(()) => true,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => false,
+        Err(slow @ std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            link_format::Reported::reported(
+                Err::<(), _>(slow),
+                "wait for the sandbox report stream to start",
+            );
+            true
+        }
+    }
 }
 
 /// macOS's log, streaming Seatbelt's reports of programs run while a
@@ -189,7 +211,14 @@ pub mod stream {
                 for line in std::io::BufReader::new(stdout).lines() {
                     let Ok(line) = line else { break };
                     if let Some(ready) = first.take() {
-                        let _ = ready.send(());
+                        match ready.send(()) {
+                            Ok(()) => {}
+                            Err(mpsc::SendError(())) => {
+                                // `start` stopped waiting for the first
+                                // line (its wait passed), which is no
+                                // failure: the stream runs on without it.
+                            }
+                        }
                     }
                     if let Some(report) = parse(&line) {
                         // Another run's never takes the room of this one's.
@@ -200,12 +229,17 @@ pub mod stream {
                         {
                             kept.push(report.clone());
                         }
-                        let _ = lines.send(Some(report));
+                        // The stream dropped, as its run ended: nobody reads
+                        // what follows, so reading stops.
+                        if lines.send(Some(report)).is_err() {
+                            break;
+                        }
                     }
                 }
             });
-            let _ = started.recv_timeout(Duration::from_secs(2));
-            if matches!(child.try_wait(), Ok(Some(_))) {
+            if !super::streams(started.recv_timeout(Duration::from_secs(2))) {
+                link_format::Reported::reported(child.kill(), "stop a child program");
+                link_format::Reported::reported(child.wait(), "wait for a child program");
                 return None;
             }
             Some(Stream {
@@ -249,8 +283,8 @@ pub mod stream {
             if !late.is_zero() {
                 std::thread::sleep(late);
             }
-            let _ = self.child.kill();
-            let _ = self.child.wait();
+            link_format::Reported::reported(self.child.kill(), "stop a child program");
+            link_format::Reported::reported(self.child.wait(), "wait for a child program");
             self.kept.lock().map(|k| k.clone()).unwrap_or_default()
         }
     }
@@ -294,6 +328,16 @@ pub mod stream {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A Mac user who isn't an admin gets no log: `log stream` ends at
+    /// once, and the sandbox runs without its reports.
+    #[test]
+    fn a_log_that_ends_without_a_line_is_no_stream() {
+        use std::sync::mpsc::RecvTimeoutError::{Disconnected, Timeout};
+        assert!(streams(Ok(())));
+        assert!(!streams(Err(Disconnected)));
+        assert!(streams(Err(Timeout)));
+    }
 
     #[test]
     fn a_refused_program_is_read_from_each_style() {
@@ -386,7 +430,7 @@ mod tests {
             "/bin/sh\t/bin/sh\n/usr/bin/id\t/usr/bin/id\n/usr/bin/git\t/usr/bin/git\n"
         );
         assert_eq!(
-            refusal(Path::new("/usr/bin/id")),
+            refusal(Path::new("/usr/bin/id"), &[]),
             "lnk sandbox: refused /usr/bin/id: grant its toolchain, shell \
              (--commands.toolchains shell), or add it to [commands] allow"
         );

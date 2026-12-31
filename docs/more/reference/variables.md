@@ -56,13 +56,18 @@ Each variable with its type, its default, and the crate defining it.
 - `no_proxy`, string, from `core`: `NO_PROXY` as some programs spell it
 - `npm_config_https_proxy`, string, from `core`: npm's HTTPS proxy
 - `npm_config_noproxy`, string, from `core`: The hosts npm reaches without its proxy
-- `LNK_ASKER_BUILT_FROM`, string, from `link-core`: The commit the program asking a question was built from, handed to the module answering it, which refuses the question when it was built from another.
-- `LNK_BUILD`, string, from `link-core`: The build a program is compiled as: `dev`, `staging` or `prod`, set by `lnk bundle create` as it compiles a bundle's programs and read as each is compiled. Left out, a build from source.
-- `LNK_COMPONENTS`, string, from `link-core`: Component folders outside `lnk`'s own workspace, joined as `PATH` is, whose modules a build of `lnk` lists, read as it's compiled. `lnk bundle create` sets it from the bundle's `components` and clears any other, so a bundle's `lnk` never depends on the shell or folder it was built from.
-- `LNK_DEV_ML_DSA`, string, from `link-core`: The ML-DSA-65 line (`ml-dsa-65 <key> <name>`) of the signer a dev build is signed with, which `lnk bundle create --build dev` derives from your signer and a dev build reads as it's compiled, refusing to compile without it.
-- `LNK_DEV_SIGNER`, string, from `link-core`: The allowed-signers line of the key a dev build is signed with, which `lnk bundle create --build dev` derives from your signer and a dev build reads as it's compiled, refusing to compile without it.
-- `LNK_PROD_ML_DSA`, string, from `link-core`: The ML-DSA-65 line (`ml-dsa-65 <key> <name>`) of the signer a prod build is signed with, which `lnk bundle` derives from the bundle's signer and a prod build reads as it's compiled, requiring a release's ML-DSA signature by it.
-- `LNK_PROD_SIGNER`, string, from `link-core`: The allowed-signers line of the signer a prod build is signed with, which `lnk bundle` derives from the bundle's signer and a prod build reads as it's compiled, trusting it alone.
+- `GH_TOKEN`, string, from `core-framework`: The GitHub CLI's existing authentication token, forwarded only to that CLI when reading an authenticated GitHub release source. The normal GitHub CLI login is used when neither token variable is set.
+- `GITHUB_TOKEN`, string, from `core-framework`: The GitHub CLI's alternate authentication token, forwarded only to that CLI when reading an authenticated GitHub release source.
+- `LNK_ASKER_BUILT_FROM`, string, from `core-framework`: The commit the program asking a question was built from, handed to the module answering it, which refuses the question when it was built from another.
+- `LNK_BUILD`, string, from `core-framework`: The build a program is compiled as: `dev`, `staging` or `prod`, set by `lnk bundle create` as it compiles a bundle's programs and read as each is compiled. Left out, a build from source.
+- `LNK_BUNDLE_RELEASES`, string, from `core-framework`: The release download source selected by the bundle's releases field, embedded when its programs are compiled. A runtime `LNK_RELEASES_URL` or a local release copy takes precedence.
+- `LNK_COMPONENTS`, string, from `core-framework`: Component folders outside `lnk`'s own workspace, joined as `PATH` is, whose modules a build of `lnk` lists, read as it's compiled. `lnk bundle create` sets it from the bundle's `components` and clears any other, so a bundle's `lnk` never depends on the shell or folder it was built from.
+- `LNK_CORE_VERSION`, string, from `core-framework`: The version of the `lnk` that runs a module, handed to that process alone, which refuses to run when its own is another.
+- `LNK_DEV_ML_DSA`, string, from `core-framework`: The ML-DSA-65 line (`ml-dsa-65 <key> <name>`) of the signer a dev build is signed with, which `lnk bundle create --build dev` derives from your signer and a dev build reads as it's compiled, refusing to compile without it.
+- `LNK_DEV_SIGNER`, string, from `core-framework`: The allowed-signers line of the key a dev build is signed with, which `lnk bundle create --build dev` derives from your signer and a dev build reads as it's compiled, refusing to compile without it.
+- `LNK_PROD_ML_DSA`, string, from `core-framework`: The ML-DSA-65 line (`ml-dsa-65 <key> <name>`) of the signer a prod build is signed with, which `lnk bundle` derives from the bundle's signer and a prod build reads as it's compiled, requiring a release's ML-DSA signature by it.
+- `LNK_PROD_SIGNER`, string, from `core-framework`: The allowed-signers line of the signer a prod build is signed with, which `lnk bundle` derives from the bundle's signer and a prod build reads as it's compiled, trusting it alone.
+- `LNK_TEST_NEWER_COPY`, string, from `core-framework`: Debug builds only: a program taken for root's copy of the one running, and compared with it as a released build's is.
 - `LNK_DISCORD_API`, string, from `discord`: Discord's HTTP API, for tests; the Gateway's address comes from it
 - `LNK_DISCORD_TOKEN`, string, carries the secret `discord.bot_token`, from `discord`: The Discord bot's token, read by connect, which asks for it when it's unset
 - `LNK_SIGNAL_CLI`, string, from `signal`: On Link Harness, a `signal-cli` of your own to carry Signal with, for tests; the account stays in `~/.lnk/safe/agents/<agent>/connections/signal`
@@ -71,25 +76,37 @@ Each variable with its type, its default, and the crate defining it.
 - `LNK_SLACK_API`, string, from `slack`: Slack's Web API, for tests
 - `LNK_SLACK_APP_TOKEN`, string, carries the secret `slack.app_token`, from `slack`: The app-level token (xapp-...), with the bot token or neither, read by connect, which asks for it when it's unset
 - `LNK_SLACK_BOT_TOKEN`, string, carries the secret `slack.bot_token`, from `slack`: The bot token (xoxb-...), with the app token or neither, read by connect, which asks for it when it's unset
+- `LNK_SLACK_SIGNING_SECRET`, string, carries the secret `slack.signing_secret`, from `slack`: The app's signing secret, which `lnk agent connect slack` reads on an agent a cloud hosts, with the bot token, and asks for when it's unset
 - `LNK_TELEGRAM_API`, string, from `telegram`: Telegram's Bot API, for tests
 - `LNK_TELEGRAM_TOKEN`, string, carries the secret `telegram.bot_token`, from `telegram`: The bot token from BotFather, read by connect, which asks for it when it's unset; no flag takes a connection's token
+- `CLAUDE_CODE_DISABLE_CRON`, string, from `claude`: Set to 1 for Claude Code, whose own scheduled jobs are off, since Link's scheduler fires the agent's schedules
 - `CLAUDE_CONFIG_DIR`, string, from `claude`: Claude Code's own folder, which Link sets in the harness's launch to its folder in the harness's home, never the owner's `~/.claude`
-- `IS_SANDBOX`, string, from `claude`: Set to 1 in Claude Code's launch, so it runs its mode that never asks inside Link's sandbox
+- `IS_SANDBOX`, string, from `claude`: Set to 1 for Claude Code when Link's sandbox guards it, so it runs its mode that never asks; left unset when it runs in its own sandbox with --no-sandbox
+- `CODEX_CONFIG`, string, from `codex`: Configuration codex-acp lays over every settings file of Codex's, which keeps its own sandbox as Link set it with --no-sandbox
 - `CODEX_HOME`, string, from `codex`: Codex's own folder, which Link sets in the harness's launch to its folder in the harness's home, never the owner's `~/.codex`
+- `DISABLE_MCP_CONFIG_FILTERING`, string, from `codex`: Has codex-acp give Codex every tool of a session, one its settings name too, laid over them, so Link sets how long Codex waits for each; Link always sets it to true
+- `INITIAL_AGENT_MODE`, string, from `codex`: The mode codex-acp starts each Codex session in, which Link sets by the sandbox that guards it: agent-full-access in Link's sandbox, agent in its own with --no-sandbox
 - `LNK_MODEL_CREDENTIAL`, string, from `deepseek`: The model's key in dsh's .env, which its provider reads by name
 - `npm_config_cache`, string, from `deepseek`: npm's cache folder, which a harness's install gives npm inside the harness's home, never the machine user's.
 - `npm_config_update_notifier`, string, from `deepseek`: Whether npm checks for a newer npm: false in a harness's install, so npm never checks for its own updates.
 - `HERMES_HOME`, string, from `hermes`: Where Hermes keeps its configuration and state: the agent's own folder, given to each Hermes process it runs.
 - `LNK_HERMES_MANAGED_GATEWAY`, string, from `hermes`: Set to 1 in the Hermes gateway Link starts, so its workarounds know Link manages it
 - `LNK_HERMES_MODEL_URL`, string, from `hermes`: The model's address in Hermes's `config.yaml`, reached through Link's proxy with the proxy's secret in it
+- `LNK_OPENCLAW_BOOT_IDENTITY`, string, from `openclaw`: On a Mac, the boot's identity OpenClaw's processes are told when they ask macOS for its boot session ID, derived from kern.boottime and read by the adapter's Node preload
 - `LNK_OPENCLAW_GATEWAY_TOKEN`, string, from `openclaw`: The OpenClaw gateway's token, kept in its .env and read back from it
 - `LNK_OPENCLAW_MODEL_URL`, string, from `openclaw`: The model's address in an OpenClaw provider's entry, reached through Link's proxy with the proxy's secret in it
+- `LNK_OPENCLAW_PACKAGE`, string, from `openclaw`: An OpenClaw release's npm package, which a test of the boot identity's preload reads when the pin moves
 - `NODE_OPTIONS`, string, from `openclaw`: Node.js's options, which OpenClaw's gateway is started with, with Link's own added
+- `OPENCLAW_CONFIG_PATH`, string, from `openclaw`: Which settings file OpenClaw reads, taken out of OpenClaw's commands on an install a move out wrote, so they reach that one
+- `OPENCLAW_GATEWAY_RESTART_RESUME_SCOPE`, string, from `openclaw`: Which start of OpenClaw's gateway may resume a turn that was cut off: each start gets its own, so none does
 - `OPENCLAW_HOME`, string, from `openclaw`: Where OpenClaw keeps its configuration and state, which OpenClaw's processes never inherit: Link names their folders itself.
+- `OPENCLAW_PROFILE`, string, from `openclaw`: Which of OpenClaw's profiles its commands use, taken out of OpenClaw's commands on an install a move out wrote, so they reach that one
+- `OPENCLAW_STATE_DIR`, string, from `openclaw`: Where OpenClaw keeps its state, taken out of OpenClaw's commands on an install a move out wrote, so they reach that one
 - `LNK_*`, a namespace, from `aws`: CLI test overrides: append the uppercase program name (such as AWS) to `LNK_` when selecting the external AWS CLI.
 - `LNK_*`, a namespace, from `gcp`: CLI test overrides: append the uppercase program name (such as GCLOUD or GSUTIL) to `LNK_` when selecting the external Google Cloud CLI.
 - `ANTHROPIC_API_KEY`, string, from `agent`: The provider's own key variable, read by `lnk agent start`, `create`, `move` and `model set`: no flag takes a key. With no model yet, the one that is set (several set: refused, to unset all but one); with a hosted model, its provider's, to renew the key; with `--model`, the provider its name says; with a model on this computer, one that is set is asked about in a terminal (switch to that provider?), else said. Never passed to a harness or to a box.
 - `CURL_CA_BUNDLE`, string, from `agent`: Certificates curl trusts, which a harness's installer is given.
+- `LNK_AFTER_TURN`, string, from `agent`: An agent's stop count and name, set by `lnk agent` for the restart an agent asked of itself while it answers: that restart waits for the turn to end.
 - `LNK_AGENT`, string, from `agent`: The agent's name, for harness programs.
 - `LNK_AGENT_DATA`, string, from `agent`: The agent's data (`~/.lnk/data/agents/<name>`), beside `LNK_AGENT_FOLDER`, for a harness that keeps Link's collections (Link Harness): what it derives, adds to or leases of them, such as each conversation's events.
 - `LNK_AGENT_FOLDER`, string, from `agent`: The agent's own folder (`~/Link/Agents/<name>/agent`), for a harness that keeps Link's collections (Link Harness): each one kept at `file` a folder of it.
@@ -100,8 +117,12 @@ Each variable with its type, its default, and the crate defining it.
 - `LNK_MEASURES`, string, from `agent`: For harness programs: the file in the harness's home it may append its own measures to, as OTLP (`.lnk/safe/measures/measures.jsonl`), which `lnk measure` reads.
 - `LNK_OWNER`, string, from `agent`: The agent's owner, for harness programs.
 - `LNK_PORT`, string, from `agent`: The agent's base port, for harness programs: every agent's own.
+- `LNK_SANDBOXED_BY`, string, from `agent`: Which sandbox is around the agent, for harness programs: `link` for Link's, or `harness` when `lnk agent start --no-sandbox` leaves it to the harness's own, where it has one.
+- `LNK_STOPS_SEEN`, integer, from `agent`: How many times an agent's owner had stopped it when it asked for its own restart, set by `lnk agent` on that restart: a stop since ends it.
+- `LNK_STORAGE`, string, from `agent`: Set to `stdin` for a harness's command that reads or moves conversations: the storage bridge it reaches those kept off this machine through, and the key to prove its calls with, are on its stdin.
 - `LNK_TEST_BRIDGE_NONE_FOR_MS`, string, from `agent`: Debug builds only: milliseconds an empty shared bridge waits before it stops.
 - `LNK_TEST_MIGRATE_STOP`, string, from `agent`: Debug builds only: stop migration before this numbered step so recovery can be tested.
+- `LNK_TEST_MOVE_STOP`, string, from `agent`: Debug builds only: end the program before this numbered step of putting a moved or deleted agent's folders aside, back or in place, so a stop there can be tested.
 - `OPENAI_API_KEY`, string, from `agent`: The provider's own key variable, read by `lnk agent start`, `create`, `move` and `model set`: no flag takes a key. With no model yet, the one that is set (several set: refused, to unset all but one); with a hosted model, its provider's, to renew the key; with `--model`, the provider its name says; with a model on this computer, one that is set is asked about in a terminal (switch to that provider?), else said. Never passed to a harness or to a box.
 - `OPENROUTER_API_KEY`, string, from `agent`: The provider's own key variable, read by `lnk agent start`, `create`, `move` and `model set`: no flag takes a key. With no model yet, the one that is set (several set: refused, to unset all but one); with a hosted model, its provider's, to renew the key; with `--model`, the provider its name says; with a model on this computer, one that is set is asked about in a terminal (switch to that provider?), else said. Never passed to a harness or to a box.
 - `PIP_CERT`, string, from `agent`: Certificates pip trusts, which a harness's installer is given.
@@ -112,24 +133,28 @@ Each variable with its type, its default, and the crate defining it.
 - `LNK_RUN`, string, from `harness-contract`: The run tool's address in a harness's environment: its commands, each in a sandbox of its own
 - `LNK_MODEL_URL`, string, from `model`: The calling agent's granted model namespace, which the typed model commands call when it's set
 - `LNK_FALLBACK_MODEL_URL`, string, from `link-model-contract`: The fallback model's namespace, handed to a sandbox whose grant has one, beside `LNK_MODEL_URL`
+- `LNK_MODEL_REFUSAL_URL`, string, from `link-model-contract`: Where whatever runs an agent's harness asks its models' bridge which refusal ended a turn
 - `LNK_STORE_AGENT`, string, from `store`: Storage driver protocol: the agent the storage bridge selected for the request being served
 - `LNK_STORE_DATA`, string, from `store`: Storage driver protocol: for the file store, the agent's absolute data folder (`~/.lnk/data/agents/<name>`), beside `LNK_STORE_DIR`, where it keeps each conversation's events, tools and lease, its schedule and its files' revisions
 - `LNK_STORE_DIR`, string, from `store`: Storage driver protocol: the absolute folder holding the agent collections the storage bridge asks the driver to serve
 - `CHROMIUM`, string, from `browser-tool`: The Chromium the browser's tests drive, ahead of one on PATH or Playwright's
-- `LNK_TEST_NOTES_PARENT`, string, from `memory-tool`: A folder the notes test, on a Mac, saves beneath where memory's sandbox can't read it; the test runs only when it's set
+- `LNK_TEST_MEMORY_BENCHMARK`, string, from `memory-tool`: The typed TOML settings for an explicitly invoked standard benchmark, LongMemEval or SciFact, in place of the checked in ones
+- `LNK_TEST_MEMORY_CAPTURE`, string, from `memory-tool`: The capture TOML for an explicitly invoked real local embedding recording
+- `LNK_TEST_MEMORY_EMBEDDINGS`, string, from `memory-tool`: A real embedding recording to replay for memory algorithm comparisons; tests otherwise use the checked in recording when present
+- `LNK_TEST_MEMORY_SCALE`, string, from `memory-tool`: The typed TOML settings for an explicitly invoked disk-adaptive memory benchmark
 - `LNK_MEMORY`, string, from `memory`: The agent's memory's address in its harness's environment: an MCP server over HTTP
 - `LNK_MEMORY_DRIVER`, string, from `memory`: The store driver the agent's specification keeps its conversations by, the only one memory runs to read them; unset, it runs none
-- `LNK_MEMORY_FROM`, boolean, from `memory`: 1 when the agent's harness is sent messages from others, so memory writes notes only in the owner's conversations
 - `LNK_MEMORY_MODEL`, string, from `memory`: The address of the embedding model memory ranks by, an OpenAI-style API on this machine; empty when no runtime here has the model
-- `LNK_MEMORY_NOTES`, string, from `memory`: The agent's notes file memory may write; unset, it writes nothing of the agent's folder
 - `LNK_MEMORY_SPEC`, string, from `memory`: The agent's [tool.memory] opinions as JSON, in the environment of every memory command; unset, the engine's own
+- `LNK_TEST_NOTES_PARENT`, string, from `notepad-tool`: A folder the notes test, on a Mac, saves beneath where Notepad's sandbox can't read it; the test runs only when it's set
 - `LNK_RUN_CONTEXT`, string, from `link-run-tool-contract`: The run server's protected context, its named routes and the agent's binding lookup, read outside every task's sandbox and never passed to a task
 - `LNK_CRONTAB`, string, from `scheduler-tool`: A program to stand in for crontab in tests: the scheduler's cron driver writes its line through it, on a Mac too
 - `LNK_TEST_SCHEDULER_WAKE`, string, from `scheduler-tool`: Set by the runner's test of a wake beside another runner's firing, to run that test alone in a child of its own
 - `BRAVE_API_KEY`, string, from `web-tool`: Your Brave Search API key, in web's environment, never the harness's
 - `LNK_WEB_SEARCH`, string, from `web-tool`: The search API web uses when both keys are set: brave or tavily
-- `LNK_WEB_SEARCH_URL`, string, from `web-tool`: Where search requests go instead of the provider's API, for tests: read only by a debug build, https or http to loopback
+- `LNK_WEB_SEARCH_URL`, string, from `web-tool`: The address of a search service of your own, which answers as the provider's API does and is sent its key: https, or http to loopback
 - `TAVILY_API_KEY`, string, from `web-tool`: Your Tavily API key, in web's environment, never the harness's
+- `LNK_ACCOUNT_CONNECTING`, string, from `cloud-contract`: Set by `lnk cloud connect` on the adapter it runs to sign in: without it an adapter's `connect` is refused, since the account it prints holds its keys.
 - `LNK_RESOURCE_JOURNAL`, string, from `cloud-contract`: Private JSONL file for durable machine launch intents and sibling disposable-job identity records; unset disables journaling.
 - `AWS_DEFAULT_REGION`, string, from `box`: Read once by `lnk cloud connect aws`: the login to reuse and its region.
 - `AWS_PROFILE`, string, from `box`: Read once by `lnk cloud connect aws`: the login to reuse and its region.
@@ -143,7 +168,9 @@ Each variable with its type, its default, and the crate defining it.
 - `LNK_SSH`, string, from `box`: What `lnk box` runs (tests).
 - `LNK_SSH_KEYGEN`, string, from `box`: What `lnk box` runs (tests).
 - `LNK_TEST_BOX_END`, string, from `box`: Debug builds only: read the disposable-box ending policy from this file instead of `/etc/lnk/end.json`.
+- `LNK_TEST_BOX_LISTED`, string, from `box`: Debug builds only: how many milliseconds a cloud may take to list a machine it made, instead of a minute.
 - `LNK_*`, a namespace, from `box`: SSH program overrides: append the uppercase program name with dashes changed to underscores, such as `LNK_SSH` or `LNK_SSH_KEYGEN`.
+- `LNK_ENV_INPUTS`, string, from `env`: In a stage's or service's environment: the folder holding the environment's file and the inputs it names.
 - `LNK_JOB_OUT`, string, from `env`: In a job's environment: the folder whose files go to its bucket with `--out`.
 - `LNK_SUDO`, string, from `env`: What runs a root stage, service or job on a box, for tests. A debug build reads it; a release build doesn't.
 - `LNK_TEST_BOX_ROOT`, string, from `env`: A folder standing for `/` where `lnk box user` keeps a box's users and their programs, owned by the user rather than root, for tests of a stand-in box. A debug build reads it; a release build doesn't.
@@ -155,11 +182,16 @@ Each variable with its type, its default, and the crate defining it.
 - `LNK_CHECK_SECRET`, string, from `sandbox`: The bait secret `lnk sandbox check` gives a helper it starts outside the sandbox, in its environment, for the probe that tries to read another program's environment: never a real secret.
 - `LNK_PROBE_*`, string, from `sandbox`: What `lnk sandbox check` hands each probe it runs inside the sandbox: its bait and what it tries (`LNK_PROBE_ARG`), the folders it reads or writes, the ports and machines it reaches. Its `*`: What the probe is handed, as `ARG` or `CANARY`.
 - `LNK_SANDBOX_CALLER`, string, from `sandbox`: The sandbox a tool's server serves, which the bridge sets as it starts the server for that sandbox's session, and the agent's action bridge as it calls a namespace for that sandbox's route: a namespace asks and pauses as its caller, and serves no sandbox without it.
+- `LNK_SANDBOX_CALLER_ID`, string, from `sandbox`: Whose a sandbox's calls are, by the ID they're proved as, which the bridge sets as it starts a tool's server for that sandbox's session: a namespace checks what its caller may reach again once you've answered its question.
+- `LNK_SANDBOX_CALLER_START`, string, from `sandbox`: Which of an agent's starts proved a sandbox's calls, by a digest of that start's key, which the agent's action bridge sets as it calls a namespace: the namespace holds each call to the turns that start is answering, and refuses it once the agent stopped or started again.
 - `LNK_SANDBOX_LEARN_FD`, string, from `sandbox`: Into the sandbox, for its first program, which removes it: the descriptor it writes each program started to. A program inside that sets it only records what it runs itself.
+- `LNK_SANDBOX_TOOL`, string, from `sandbox`: The tool a server is started as, by the name you gave it, which whatever starts the server sets: a server at a URL answers a sandbox by this name when a call fails, never by its URL.
 - `LNK_TEST_CA`, string, from `sandbox`: A certificate authority's PEM file the sandbox's proxy trusts beside this machine's, for a test's own host over TLS. A debug build reads it; a release build doesn't.
 - `LNK_TEST_ON_CLOUD`, string, from `sandbox`: `1`: the sandbox takes this machine for a cloud's, refusing `[lan]` what it refuses there (tests). Nothing makes a cloud's machine not one.
 - `LNK_TEST_RESOLVE`, string, from `sandbox`: `name=address`, comma separated: the sandbox's proxy gives each name those addresses without asking this machine's resolver (tests, on a machine without DNS). A debug build reads it; a release build doesn't.
 - `SSH_ORIGINAL_COMMAND`, string, from `sandbox`: The command an SSH client asked for, which `lnk sandbox enter`, a key's forced command, runs in the sandbox.
+- `GIT_CONFIG_GLOBAL`, string, from `link-sandbox-confine`: The file git reads as your own settings: a sandbox keeps what it names read only.
+- `GIT_CONFIG_SYSTEM`, string, from `link-sandbox-confine`: The file git reads as the machine's settings: a sandbox keeps what it names read only.
 - `LD_AUDIT`, string, from `link-sandbox-confine`: Libraries the system's dynamic loader hands every symbol a program binds: never inherited by a confined program.
 - `LD_LIBRARY_PATH`, string, from `link-sandbox-confine`: Folders the system's dynamic loader searches for a program's libraries before its own: never inherited by a confined program.
 - `LD_PRELOAD`, string, from `link-sandbox-confine`: Libraries the system's dynamic loader loads into every program first, which a confined program never inherits, and `lnk sandbox check` sets to prove a loaded library stays inside the sandbox too.
@@ -172,8 +204,10 @@ Each variable with its type, its default, and the crate defining it.
 - `LNK_TEST_TPM_RUN`, string, from `link-secret-contract`: Debug builds only: private operation folder used by isolated TPM tests.
 - `LNK_DRIVE_DIR`, string, from `storage`: Link Drive's folder, an absolute path.
 - `LNK_RCLONE`, string, from `storage`: Run this rclone instead, unchecked (tests).
+- `RCLONE_STATE`, string, from `storage`: Which step of a storage type's setup rclone goes on with, handed to that run alone, since a command line would show it to every user of the machine.
 - `AWS_*`, a namespace, from `storage`: AWS's sign-in variables, removed from a run that signs in as a cloud's own account
 - `RCLONE_*`, a namespace, from `storage`: rclone's own settings, each removed from its run so only Link's settings file sets it up
+- `AWS_LC_SYS_NO_JITTER_ENTROPY`, string, from `bundle`: Whether the cryptography library takes its random seeds from the operating system alone, without timing the processor
 - `LNK_ARTIFACT_BUDGET`, string, from `link-artifact`: Positive byte budget for the shared immutable-download cache; defaults to 2147483648 bytes.
 - `LNK_ARTIFACT_CACHE`, string, from `link-artifact`: Shared folder for verified immutable downloads; defaults to this machine's cache/artifacts folder.
 - `CARGO`, string, from `link-component`: The Cargo that builds a component's programs for its tests [default: cargo].
@@ -188,11 +222,16 @@ Each variable with its type, its default, and the crate defining it.
 - `LNK_OUTPUT_LINKS`, string, from `link-format`: Output link setting: always, never or auto; aliases on/off and boolean spellings are accepted.
 - `LNK_OUTPUT_SYMBOLS`, string, from `link-format`: Output symbols: emoji, plain or none; defaults to emoji.
 - `LNK_OUTPUT_WIDTH`, string, from `link-format`: How wide a terminal's output grows: a number of columns, at least 20, or off for the terminal's own width; defaults to 80.
+- `LNK_PANICS_HELD_MS`, string, from `link-format`: Debug builds only: how many milliseconds a panic on a command's own thread is held before it's said, for tests; release builds always hold it two seconds.
 - `RUST_LOG`, string, from `link-format`: What a service Link runs logs, as a Rust tracing filter such as `debug` [default: info]. The HTTP crates it calls through stay at warnings, as they log credentials below that.
-- `LNK_INTERACTIONS`, string, from `link-interactions`: The machine's interaction store, an absolute folder, for a harness whose HOME is its own: lnk-agent names it where the harness reaches Link's settings, and the harness's tool calls then carry their work's binding.
+- `LNK_INTERACTIONS`, string, from `link-interactions`: The machine's approvals folder, an absolute path, for a harness whose HOME is its own: lnk-agent names it where the harness reaches Link's settings, and the harness reads there what its owner stopped.
+- `LNK_WORK_URL`, string, from `link-interactions`: The approvals route on a sandboxed agent's proxy, behind its URL secret: lnk-agent names it where a harness or scheduler can't reach the machine's approvals folder. It answers as the agent its proxy proved, and gives no answer to a question and lifts no stop.
 - `LNK_SECURITY`, string, from `link-keychain`: Debug builds only: a Keychain tool stand-in for tests, which enables Keychain access on the test host; release builds always run `/usr/bin/security`.
 - `LNK_SECRETS_FD`, string, from `link-secretive`: Private Link child-process protocol: descriptor for the sealed-off secret handoff pipe; never a credential value.
 - `LNK_SECRET_DUMPABLE`, string, from `link-secretive`: Debug builds only: a nonempty value leaves process dumping enabled for a debugger or memory-isolation test.
+- `LNK_NETWORK_AROUND`, string, from `link-service`: How the owner's machine reaches the internet, as `LNK_OWNER_NETWORK` says it, given to a harness with no sandbox: its proxy variables name its run's proxy, so a command it gives that stops that run goes on with this.
 - `LNK_SERVICES`, string, from `link-service`: Set to off to disable background service management.
 - `LNK_TEST_SERVICE_SETTINGS`, string, from `link-service`: Debug builds only: select another service settings path while preserving root ownership, ancestor, mode and no-link trust checks.
+- `LNK_TEST_USER_RUNTIME`, string, from `link-service`: Debug builds only: the runtime folder a test gives its user in place of `/run/user/<uid>`, so that the systemd this machine runs for them is never found.
+- `XPC_SERVICE_NAME`, string, from `link-service`: macOS: the label of the launchd job a program is in, which launchd sets: a command that stops its own run finds the job's file by it.
 - `LNK_HISTORY_PROTOCOL`, string, from `link-spec`: The history protocol version a program asking `lnk` for the release's history states: `lnk upgrade` asking the downloaded core, or a module its own core (`link_spec::history::PROTOCOL_VARIABLE`). The core answers in it, and refuses one below the oldest it accepts, naming the upgrade.

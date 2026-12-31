@@ -47,6 +47,8 @@ fn a_root_run_is_refused_on_a_computer_before_anything_runs() {
         let (seal_to, _rest) = link_core::announced(child.stdout.take().unwrap()).unwrap();
         let request = Request {
             workdir: None,
+            run: None,
+            owner: Default::default(),
             name: "app".into(),
             file: file.map(PathBuf::from),
             action,
@@ -179,4 +181,58 @@ fn a_root_services_reset_runs_only_on_a_box_made_for_it() {
     );
     assert!(!world.dir.join("boxes.d/web-1/reset-ran").exists());
     assert!(!world.read("lnk.log").contains("box copy web-1"));
+}
+
+/// A stage in its sandbox reads the inputs it names through
+/// `LNK_ENV_INPUTS`, under the real sandbox, and none of the environment's
+/// other files; what it was given is gone after it.
+#[test]
+fn a_sandboxed_stage_reads_the_inputs_it_names_alone() {
+    let world = World::new("inputs");
+    let sandbox = released().join("lnk-sandbox");
+    // A home a sandbox may open: none opens a folder in `/tmp`.
+    let home = TempDir::under(Path::new(env!("CARGO_TARGET_TMPDIR")), "env-inputs");
+    if !link_test_kit::gate::out_of_tmp(&home) || !link_test_kit::gate::sandbox(&sandbox, &home) {
+        return;
+    }
+    program(
+        &world.bin.join("lnk"),
+        &format!(
+            r#"case "$1" in
+  env) shift; exec '{}' "$@" ;;
+  sandbox) shift; exec '{}' "$@" ;;
+  *) echo "lnk: no $*" >&2; exit 1 ;;
+esac"#,
+            env_bin(),
+            sandbox.display()
+        ),
+    );
+    std::fs::write(
+        &world.env,
+        "schema = 1\nname = \"app\"\nversion = 1\n\n[[stage]]\nname = \"deps\"\n\
+         run = \"cat $LNK_ENV_INPUTS/requirements.txt; echo at $LNK_ENV_INPUTS; ls -R $LNK_ENV_INPUTS\"\n\
+         sandbox = \"deps.toml\"\ninputs = [\"requirements.txt\"]\n",
+    )
+    .unwrap();
+    std::fs::write(
+        world.dir.join("project/deps.toml"),
+        "schema = 1\n[commands]\nallow = [\"*\"]\n",
+    )
+    .unwrap();
+    let out = link_test_kit::env::command(env_bin(), &home)
+        .args(["setup", "--spec", &world.env_arg(), "--here", "--yes"])
+        .env("LNK_EXE", world.bin.join("lnk"))
+        .env("LNK_SERVICES", "off")
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let said = text(&out.stdout) + &text(&out.stderr);
+    assert!(out.status.success(), "{said}");
+    assert!(said.contains("flask"), "{said}");
+    assert!(
+        !said.contains("env.toml\n") && !said.contains("deps.toml"),
+        "{said}"
+    );
+    let at = said.lines().find_map(|l| l.strip_prefix("at ")).unwrap();
+    assert!(!Path::new(at).exists(), "{at}");
 }

@@ -131,6 +131,19 @@ fn a_description_is_answered_in_the_askers_version() {
             .protocol,
         PROTOCOL.current
     );
+    // One that asked before access was sent wouldn't know it.
+    let sends = Resolved {
+        access: serde_json::from_str(r#"{"module": "example"}"#).unwrap(),
+        ..resolved.clone()
+    };
+    let oldest = PROTOCOL.accept("the asker", PROTOCOL.oldest).ok();
+    assert!(sends.clone().stating(oldest).access.is_none());
+    assert!(sends.clone().stating(None).access.is_some());
+    let other = Resolved {
+        access: serde_json::from_str(r#"{"module": "other"}"#).unwrap(),
+        ..sends
+    };
+    assert!(other.validate().is_err());
     let registry = BTreeMap::from([("example".to_string(), resolved)]);
     let answered = registry_stating(
         &registry,

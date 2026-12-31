@@ -1,7 +1,27 @@
 //! One targeting and answer grammar shared by terminal and chat adapters.
 use crate::{constants::*, *};
 use anyhow::{Context, ensure};
-use std::collections::BTreeMap;
+use serde::Deserialize;
+use std::{collections::BTreeMap, sync::LazyLock};
+
+/// How a typed answer is read, from `reply.toml`.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Words {
+    courtesies: Vec<String>,
+}
+
+static WORDS: LazyLock<Words> = LazyLock::new(|| {
+    toml::from_str(include_str!("reply.toml")).expect("reply.toml is how an answer is read")
+});
+
+/// Whether `rest`, after a yes, only adds a courtesy to it.
+fn courtesy(rest: &str) -> bool {
+    let rest = rest.trim();
+    let rest = rest.strip_suffix(['.', '!']).unwrap_or(rest);
+    let mut courtesies = WORDS.courtesies.iter();
+    courtesies.any(|words| rest.eq_ignore_ascii_case(words))
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CodeReply<'a> {
@@ -83,15 +103,20 @@ pub fn parse(
             AnswerShape::Text { .. } => {
                 return Ok(single(item, ItemAnswer::Text { text: body.into() }));
             }
-            AnswerShape::Confirmation
-                if matches!(body.trim().to_ascii_lowercase().as_str(), "yes" | "no") =>
-            {
-                return Ok(single(
-                    item,
-                    ItemAnswer::Confirmation {
-                        yes: body.trim().eq_ignore_ascii_case("yes"),
-                    },
-                ));
+            // `yes` or `no`, and what the person adds after it, such as
+            // "yes, but only the drafts": their qualification, kept whole.
+            // A courtesy after a yes is none.
+            AnswerShape::Confirmation => {
+                if let Some((yes, rest)) = confirmation(body) {
+                    let rest = if yes && courtesy(rest) { "" } else { rest };
+                    return Ok(ResponseValue::Submit(SetSubmission {
+                        answers: BTreeMap::from([(
+                            item.id.clone(),
+                            ItemAnswer::Confirmation { yes },
+                        )]),
+                        comment: comment(rest),
+                    }));
+                }
             }
             AnswerShape::Choice { .. } if body.trim().starts_with(|c: char| c.is_ascii_digit()) => {
                 return Ok(single(item, choices(item, body.trim())?));
@@ -120,6 +145,22 @@ pub fn parse(
         }));
     }
     structured(q, body)
+}
+
+/// A confirmation typed as its first word, `yes` or `no` (a comma, a full
+/// stop or an exclamation mark after it allowed), and the rest of the text
+/// after it.
+fn confirmation(body: &str) -> Option<(bool, &str)> {
+    let (word, rest) = split_word(body.trim());
+    let word = word.strip_suffix([',', '.', '!']).unwrap_or(word);
+    let yes = if word.eq_ignore_ascii_case("yes") {
+        true
+    } else if word.eq_ignore_ascii_case("no") {
+        false
+    } else {
+        return None;
+    };
+    Some((yes, rest))
 }
 
 fn single(item: &QuestionItem, answer: ItemAnswer) -> ResponseValue {

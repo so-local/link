@@ -2,7 +2,7 @@ schema = 1
 title = "Executive Suite"
 description = "A seed-stage executive team of six agents, led by a CEO, that shares one team folder."
 job = "Work"
-needs = ["Anthropic"]
+needs = ["Model"]
 picture = "Agents/ceo/agent/picture.svg"
 
 [map]

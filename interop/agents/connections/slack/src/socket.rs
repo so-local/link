@@ -24,7 +24,12 @@ pub(crate) async fn open(token: &str) -> anyhow::Result<Socket> {
         .map_err(|_| anyhow::anyhow!("couldn't connect to Slack's Socket Mode"))
 }
 
-pub(crate) async fn event(socket: &mut Socket) -> anyhow::Result<Option<Event>> {
+/// The next event, each message given to `take` before Slack is told it
+/// was taken: Slack sends one again that it wasn't told of.
+pub(crate) async fn event(
+    socket: &mut Socket,
+    mut take: impl FnMut(&Value),
+) -> anyhow::Result<Option<Event>> {
     while let Some(frame) = socket.next().await {
         let text = match frame.context("reading Slack's Socket Mode")? {
             Message::Text(text) => text,
@@ -38,6 +43,10 @@ pub(crate) async fn event(socket: &mut Socket) -> anyhow::Result<Option<Event>> 
         let Ok(envelope) = serde_json::from_str::<Value>(&text) else {
             continue;
         };
+        let message = envelope["type"] == "events_api";
+        if message {
+            take(&envelope["payload"]);
+        }
         if let Some(id) = envelope["envelope_id"].as_str() {
             socket
                 .send(Message::text(json!({"envelope_id":id}).to_string()))

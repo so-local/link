@@ -1,6 +1,6 @@
 # Archive Package
 
-`link-archive` reads and writes archives for every kind, knowing keys, owners and tables, never what an agent is. The archive module's [`lnk archive`](../../../../../modules/tooling/archive/docs/tooling/archive/README.md) is its one user, and the agent module writes a deleted agent's archive through it.
+**The archive package, `link-archive`, reads and writes archives for every kind.** The package knows keys, owners and tables, and never what an agent is. The archive module's [`lnk archive`](../../../../../modules/tooling/archive/docs/tooling/archive/README.md) is its one user, and the agent module writes a deleted agent's archive through it.
 
 ## What It Builds On
 
@@ -91,7 +91,9 @@ export, naming it.
 `export` checks every thing with its owner and refuses one running
 before it writes anything. It writes beside the archive under a
 temporary name and links it into place, so it never overwrites a file
-and never leaves an archive written in part. `pack` writes an archive
+and never leaves an archive written in part. The archive and its name
+are on the disk before `export` returns, so a deletion that then removes
+the originals loses nothing to a power cut. `pack` writes an archive
 kept as a folder, as Link keeps its own agents, by the same writer,
 refusing a file in no thing's folder.
 
@@ -124,7 +126,7 @@ archive-reader boundary.
 - a link, hard link, device, named pipe or any entry but a plain file or folder;
 - an entry twice;
 - an entry outside the folders `archive.toml` names, but `README.md`, `LICENSE-MIT` and `LICENSE-APACHE` at its root, the files `limits.toml` admits there;
-- more entries or bytes than `limits.toml` allows, or than the space free here;
+- more entries, each folder its paths make counted as one, or bytes than `limits.toml` or the caller allows, or than the space free here, each byte counted as it's written;
 - a thing whose folders aren't all in the archive.
 
 Staged files are only the user's (600, folders 700), whatever modes the

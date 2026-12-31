@@ -2,6 +2,7 @@
 //! their folders and links, what each bridge reads, and keeping it running.
 
 use super::*;
+use crate::idle::Door;
 use link_format::WithinExt;
 
 /// The connections Link carries for a harness speaking `speaks` itself, of
@@ -70,14 +71,12 @@ pub fn links(
 /// state` says; none without the module, or when it can't say.
 pub fn module_state(connection: &str) -> Option<link_harness_contract::harness::State> {
     let program = link_core::find_module(connection)?;
-    let output = link_secretive::process::ours(program)
-        .arg("state")
-        .stdin(Stdio::null())
-        .stderr(Stdio::null())
-        .output()
-        .ok()
-        .filter(|o| o.status.success())?;
-    serde_json::from_slice(&output.stdout).ok()
+    crate::answered::json_of(
+        link_secretive::process::ours(program)
+            .arg("state")
+            .stdin(Stdio::null()),
+        &format!("lnk-{connection} state"),
+    )
 }
 
 /// Makes `request`'s folder, readable only by the user.
@@ -93,9 +92,13 @@ pub(super) fn make_state(request: &link_connection_contract::Bridge) -> anyhow::
 }
 
 /// Forgets what linked connection `connection` for agent `agent`, when it's
-/// disconnected.
-pub fn forget(agent: &str, connection: &str) {
-    let _ = std::fs::remove_dir_all(state(agent, connection));
+/// disconnected: whether something was there and went.
+pub fn forget(agent: &str, connection: &str) -> bool {
+    let state = state(agent, connection);
+    let gone = std::fs::remove_dir_all(&state);
+    let went = gone.is_ok();
+    link_format::aside_unless_missing(state.as_path(), gone);
+    went
 }
 
 /// Links connection `connection`, which Link carries for agent `agent`'s
@@ -136,7 +139,15 @@ pub fn request(
     plan: &Plan,
     connection: &str,
 ) -> Option<link_connection_contract::Bridge> {
-    let spec = agent.spec().ok();
+    // Without it the connection has its own defaults, and is shared with
+    // no chat.
+    let spec = match agent.spec() {
+        Ok(spec) => Some(spec),
+        Err(err) => {
+            link_format::daemon::warn!("{connection} goes without its spec: {err:#}");
+            None
+        }
+    };
     Some(link_connection_contract::Bridge {
         agent: agent.name.clone(),
         identity: agent.identity(),
@@ -144,6 +155,9 @@ pub fn request(
         key: plan.key.duplicate(),
         proof: plan.proof,
         parts: plan.parts,
+        files: agent.safe_files(),
+        recover: plan.recover,
+        approvals: None,
         settings: section(agent, connection)?,
         state: state(&agent.name, connection),
         spec: spec.as_ref().map(|s| s.connection(connection)),
@@ -153,7 +167,13 @@ pub fn request(
             .iter()
             .filter(|_| plan.from)
             .filter_map(|spec| spec.spec.access.as_ref())
-            .filter_map(|access| link_agent_spec::message_access(access).ok())
+            .filter_map(|access| match link_agent_spec::message_access(access) {
+                Ok(access) => Some(access),
+                Err(err) => {
+                    link_format::daemon::warn!("{connection} is shared with no chat: {err}");
+                    None
+                }
+            })
             .flat_map(|access| {
                 access
                     .chats(connection)
@@ -161,20 +181,62 @@ pub fn request(
                     .collect::<Vec<_>>()
             })
             .collect(),
+        // Its way in counts them on this machine.
+        chains: link_connection_contract::Chains::Machine,
+        // Its log is on this machine, the owner's: a failure points there.
+        unanswered: link_connection_contract::Unanswered::Log,
+        account_url: agent.account_url(),
+        keyed: agent.keyed(),
     })
 }
 
 /// Keeps a bridge running for each of `plan`'s connections, each started
-/// again after it stops (sooner the longer it ran); returns only if
-/// there's none to run. A bridge stops when this process does: its stdin
-/// closes.
+/// again after it stops (sooner the longer it ran); returns if there's
+/// none to run, or once this process is asked to end and they stopped
+/// ([`Carrying::stop`]). For an agent that sleeps, it's its front door too
+/// ([`own`]), kept while it's paused and nothing is carried; it wakes only
+/// as `may_wake` says.
 pub fn run(
     agent: &Settings,
     plan: &Plan,
     runner: Option<link_scheduler_tool_contract::cli::Runner>,
+    may_wake: crate::idle::MayWake,
 ) -> anyhow::Result<()> {
-    carry(agent, plan, runner, true).join();
+    let ending = crate::ending::catch();
+    let (carrying, door) = own(agent, plan, runner, may_wake)?;
+    if carrying.until(ending, || door.as_ref().is_none_or(Door::closed)) {
+        carrying.stop();
+        return Ok(());
+    }
+    carrying.wait();
     Ok(())
+}
+
+/// Carries agent `agent` as `plan` says ([`carry`]), with its front door
+/// ([`Door`]) where its plan has it stopped when idle: then what nobody
+/// took is asked for as it wakes, only as `may_wake` says, and before it
+/// stops, never by a connection held to it.
+pub fn own(
+    agent: &Settings,
+    plan: &Plan,
+    runner: Option<link_scheduler_tool_contract::cli::Runner>,
+    may_wake: crate::idle::MayWake,
+) -> anyhow::Result<(Arc<Carrying>, Option<Door>)> {
+    let carrying = Arc::new(carry(agent, plan, runner, plan.sleep.is_none()));
+    let door = match plan.sleep.clone() {
+        Some(sleep) => {
+            crate::idle::make_ready().within("making the folder agents asleep are marked in")?;
+            Some(Door::open(
+                (&agent.key(), &agent.name),
+                sleep,
+                may_wake,
+                carrying.clone(),
+                crate::background::sweeper(agent),
+            ))
+        }
+        None => None,
+    };
+    Ok((carrying, door))
 }
 
 /// Runs `program bridge` with `request`, again each time it stops, until
@@ -226,9 +288,9 @@ fn once(
         // Stopped as it started: it ends at once.
         if stop.load(Ordering::Relaxed) {
             drop(stdin);
-            let _ = child.kill();
+            link_format::Reported::reported(child.kill(), "stop a child program");
         } else {
-            *slot = Some(Running { stdin });
+            *slot = Some(Running { stdin: Some(stdin) });
         }
     }
     let status = child.wait()?;

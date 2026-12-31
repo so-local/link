@@ -4,19 +4,21 @@
 use super::*;
 
 /// What one call's model answers counted, for the measure module
-/// ([`link_measure_contract::client::tokens`]), and what it asked, for
-/// its record ([`crate::bridge::context`]).
+/// ([`link_measure_contract::client::tokens`]), what it asked, for its
+/// record ([`crate::bridge::context`]), and what Link left out of it.
 #[derive(Debug, Default)]
 pub struct Counter {
-    counts: [AtomicU64; 6],
+    counts: [AtomicU64; 9],
     asked: std::sync::Mutex<Option<crate::bridge::context::Asked>>,
+    left_out: std::sync::Mutex<Vec<String>>,
 }
 
 impl Counter {
     pub const fn new() -> Self {
         Self {
-            counts: [const { AtomicU64::new(0) }; 6],
+            counts: [const { AtomicU64::new(0) }; 9],
             asked: std::sync::Mutex::new(None),
+            left_out: std::sync::Mutex::new(Vec::new()),
         }
     }
 
@@ -30,31 +32,27 @@ impl Counter {
         self.asked.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 
+    /// The fields, `names`, that Link left out of the call to `provider`.
+    pub fn left_out(&self, provider: &str, names: &[&str]) {
+        let mut left_out = self.left_out.lock().unwrap_or_else(|e| e.into_inner());
+        left_out.extend(names.iter().map(|name| format!("{provider} {name}")));
+    }
+
+    /// What Link left out of the call, once, each with its provider.
+    pub fn take_left_out(&self) -> Vec<String> {
+        std::mem::take(&mut *self.left_out.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     pub fn add(&self, t: Tokens) {
-        let counts = [
-            t.requests,
-            t.unmetered,
-            t.input,
-            t.output,
-            t.cached,
-            t.written,
-        ];
-        for (slot, n) in self.counts.iter().zip(counts) {
+        for (slot, n) in self.counts.iter().zip(t.counts()) {
             slot.fetch_add(n, Ordering::Relaxed);
         }
     }
 
     pub fn now(&self) -> Tokens {
-        let [requests, unmetered, input, output, cached, written] =
-            std::array::from_fn(|i| self.counts[i].load(Ordering::Relaxed));
-        Tokens {
-            requests,
-            unmetered,
-            input,
-            output,
-            cached,
-            written,
-        }
+        Tokens::of(std::array::from_fn(|i| {
+            self.counts[i].load(Ordering::Relaxed)
+        }))
     }
 }
 
@@ -74,6 +72,21 @@ impl<'a, S> Tapped<'a, S> {
             inner,
             meter: format.map(Meter::new),
             counter,
+        }
+    }
+
+    /// The request is on its way to its provider: counted from here on,
+    /// unless it's refused.
+    pub fn sent(&mut self) {
+        if let Some(meter) = &mut self.meter {
+            meter.sent = true;
+        }
+    }
+
+    /// Its provider never answered: what's written next isn't its answer.
+    pub fn unanswered(&mut self) {
+        if let Some(meter) = &mut self.meter {
+            meter.state = State::Done;
         }
     }
 }

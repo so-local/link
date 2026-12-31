@@ -55,11 +55,13 @@ What Link's own harness runs, holds and reaches.
   window's head, is the model's own words for what left the window. What
   a message from others or a tool's answer said can carry into it, no
   longer quoted or marked as theirs. While the model saves to its notes
-  before it summarizes, it may call `memory__remember` only; any other
+  before it summarizes, it may call `notepad__remember` only; any other
   call is refused.
-- Turn limits come from `[turns] rounds` and `calls`; Link's defaults
-  are eight rounds and sixteen calls per round. Tool answer size follows
-  the tool opinions. Calls past the configured round limit are refused.
+- Turn limits come from `[turns] rounds`, `others_rounds` and `calls`.
+  Link's defaults are 100 rounds, eight in a turn someone else began, and
+  16 calls of one round at once, the rest of them after. The size of a tool's
+  answer, an error's text too, follows the tool opinions. Calls past the configured round limit are refused, and so are
+  those of an answer cut short before its end.
 - Memory and the stateless `task` and `file` namespace sessions can be
   retained across turns, keyed by agent and server. Other tool sessions
   close with the turn. Retained sessions expire under their configured
@@ -72,19 +74,19 @@ What Link's own harness runs, holds and reaches.
 - A tool still starting after 30 s is left out of that turn. Its start
   goes on for at most 3 minutes, and the turns after have its tools. One that lists more than 16
   pages, or a page twice, is offered what it listed by then.
-- What the tools offer goes into every prompt, so it has a size: at
-  most 128 calls from each tool, 2 KiB of each call's description (the
-  rest cut), a schema of at most 16 KiB, and 128 KiB for every call
-  together. A call past a limit is left out, and said so in the agent's
-  log (`lnk agent log show`).
+- What the tools offer goes into every prompt: at most 128 calls, or
+  512 on Anthropic's models alone, 2 KiB of description, 64 KiB of
+  schema, and 256 KiB in all, less on a small window (a quarter, never
+  under 128 KiB). The model and `lnk agent log show` name what's left out.
 - No tool can take another's call's name. A tool added with `__` in
   its name, or starting or ending with `_`, isn't offered. A call whose name is
   longer than a provider takes is left out rather than cut, and of two
   calls whose names come out the same, only the first is offered.
-- It holds no keys by default: behind its proxy it gets a placeholder,
-  and the proxy adds the model's key outside the sandbox. Without the
-  sandbox, or with `--network.mode host`, its `config.json` holds the
-  key, mode 600, and its fallback's key too when it has one.
+- It holds no keys by default: it gets a placeholder, and its proxy,
+  behind it or beside it (without the sandbox, or with `--network.mode
+  host`), adds the model's key outside the harness. With the key left
+  to the harness (`lnk agent secret wire`), its `config.json`
+  holds the key, mode 600, and its fallback's key too when it has one.
 - With a fallback (`--model.fallback_model`), a turn's whole conversation goes to
   that hosted provider when the model on this computer is off, sends
   nothing back for 60 seconds, or can't hold the prompt. Link Harness
@@ -141,8 +143,9 @@ What Link's own harness runs, holds and reaches.
 - A chat a store driver keeps (`sqlite`) is in the driver's file,
   `chats/events.sqlite` (600), which it makes never through a
   link; the driver is a program of Link's or one you installed (`lnk
-  module add`), run inside Link Harness's sandbox, and stopped past 30
-  seconds.
+  module add`), stopped past 30 seconds. The one the agent's
+  specification names runs outside Link Harness's sandbox, behind the
+  agent's store bridge; another that kept an older chat runs inside it.
 - Its readable copy, `conversation.md`, which memory searches, puts a
   `\` before any line of a message that would start a heading or HTML,
   so an answer can't write a turn there as yours. A message from others
@@ -158,15 +161,19 @@ What Link's own harness runs, holds and reaches.
   only inside the agent's files: a path with `..` is refused, and one
   through a link, or that's a folder or a pipe, is left out, so the
   agent's turns go on without it.
-- Its standing instructions are headed in its prompt with who wrote
-  them: you, who alone write `instructions/` by default, or, where its
-  sandbox file lets the agent write it, you or the agent.
+- Its standing instructions reach its prompt as written, by you or by
+  the agent, which its sandbox file lets write `instructions/` by
+  default.
 - Its skills (`skills/<name>/SKILL.md`) are read the same way at each
   message, the head of each at most 64 KiB: a skill that's a link, or
   whose `SKILL.md` is, is left out, and so is a `skills/` that's a link.
   A skill's name and description go into the prompt as instructions, and
   the model reads the rest as it would your own, so add only skills you
   trust.
+- Link reads an agent's instructions, notes, skills and kept harness
+  records outside the sandbox the same way, whichever harness runs it:
+  each folder is opened from the one before, a link or a pipe is
+  refused, and what's checked is the file that's read.
 - A skill's scripts run only as any command does, through `run`, for a
   program the agent's sandbox file allows.
 - It reads and writes a conversation only in its own folder, made 700,
@@ -282,6 +289,25 @@ harness never runs a program it can write. This exception is temporary,
 until Link fetches and checks those runtimes itself and publishes them
 read only before the install runs.
 
+#### Libraries a harness needs
+
+A harness may need a library of the system's that its sandboxed install
+can't add, which its adapter names in
+[`libraries`](../../../../../harnesses/portability/contract/docs/agents/harnesses/more/protocol/settings.md#system-libraries-a-harness-needs).
+Link installs that package outside the sandbox, with the system's own
+package manager and `sudo` where Link isn't root. A yes in a terminal or
+`--yes` allows it, and a box Link made needs neither, since only the
+agent's work is there. The adapter chooses only the package's name.
+
+#### Earlier installs are removed
+
+A new release of an adapter installs its harness beside the one before,
+and each is a gigabyte or more. Once the new one is there and the
+agent is stopped to start again, Link removes the earlier ones, with what
+a stopped install left. An install that a running process still uses
+stays until a later start, and so does one being installed. Another agent's installs
+are its own, removed by its own starts.
+
 ### A harness from outside Link
 
 Where an outside harness's adapter comes from, and what it runs as.
@@ -304,11 +330,12 @@ Where each harness, its installer and its configuration live.
   set`, a harness's own repairs) run inside the sandbox with `HOME`
   set to the harness's own home, `~/.lnk/data/agents/<agent>/harnesses/<name>`
   (only yours, mode 700). None of them can spread across the machine.
-- `lnk agent harness delete --harness <harness>` deletes the home and what the adapter names
-  outside it. The adapter's `lnk-<name> traces` runs outside the home
+- `lnk agent harness delete --harness <harness>` deletes the home. What the adapter names
+  outside it may be your own install, so it goes only by a yes of its own,
+  never with `--yes`, and an uninstall leaves it. The adapter's `lnk-<name> traces` runs outside the home
   and the sandbox, and only prints a list.
-- What merely carries the harness's name as a whole word is deleted
-  only after asking, never with `--yes`.
+- What merely carries the harness's name as a whole word is named and
+  asked about the same way.
 
 ### A harness's own services
 

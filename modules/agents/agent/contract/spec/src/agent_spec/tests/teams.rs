@@ -107,6 +107,7 @@ fn strangers_get_the_tools_tools_names() {
 fn strangers_keep_their_standing_through_canonical_namespaces() {
     for acting in [
         "task",
+        "mcp__lnk",
         "task__run",
         "task__agent",
         "task__send",
@@ -120,6 +121,9 @@ fn strangers_keep_their_standing_through_canonical_namespaces() {
         "file__references",
         "file__diagnostics",
         "agent__send",
+        // Link MCP runs any command as you.
+        "mcp",
+        "mcp__lnk",
     ] {
         let error = parse(&format!("[tools]\nstrangers = [\"{acting}\"]\n")).unwrap_err();
         assert!(

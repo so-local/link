@@ -72,13 +72,10 @@ impl<S: Store> Objects<S> {
 
     pub(super) fn jobs(&self, place: Place) -> anyhow::Result<Vec<Job>> {
         let mut jobs = Vec::new();
-        for object in self.store.list(&self.jobs_in(place))? {
-            let Some((bytes, version)) = self.store.get(&object.path)? else {
-                continue;
-            };
+        for (name, (bytes, version)) in self.all_in(&self.jobs_in(place))? {
             match held_job(&bytes)? {
                 JobHeld::Job(job) => jobs.push(job),
-                JobHeld::Moving(_) => self.settle_stopped(&object.path, &bytes, &version)?,
+                JobHeld::Moving(_) => self.settle_stopped(&name, &bytes, &version)?,
             }
         }
         Ok(jobs)

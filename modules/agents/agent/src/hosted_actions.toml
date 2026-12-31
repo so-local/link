@@ -1,0 +1,8 @@
+# The actions `lnk agent` calls on a cloud account that hosts agents, by
+# their own names (src/hosted.rs), through its adapter's `agent-call`.
+# The agents the account hosts for you.
+list = "agent.agent.list"
+# An agent's chats, each with its ID and title.
+chat_list = "agent.chat.list"
+# A new chat of an agent's, titled or not.
+chat_create = "agent.chat.create"

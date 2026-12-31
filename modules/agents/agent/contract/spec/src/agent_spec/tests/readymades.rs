@@ -3,8 +3,8 @@
 
 use super::*;
 
-/// Each readymade agent's spec fits how it runs: it names the model it
-/// thinks with (`[model] default`), which its first start takes unasked;
+/// Each readymade agent's spec fits how it runs: it recommends a model
+/// level and lets its owner select a service;
 /// a run tool it turns on has the shell its calls run in, in its sandbox
 /// file; a run or code tool's own timeout is within the `[tools]` timeout
 /// every call waits for, its own or Link's, which the agent refuses to
@@ -32,14 +32,33 @@ fn every_readymade_agents_spec_fits_how_it_runs() {
             behavior.insert("schema".into(), 1.into());
             let spec = parse(&toml::to_string(&behavior).unwrap())
                 .unwrap_or_else(|err| panic!("{}: {err:#}", path.display()));
+            let model = spec.model.as_ref().expect("a recommended level");
+            assert!(model.level.is_some(), "{}: no model level", path.display());
             assert!(
-                spec.model
-                    .as_ref()
-                    .and_then(|m| m.default.as_ref())
-                    .is_some(),
-                "{}: it names no [behavior.model] default, so its first start asks which model",
+                model.default.is_none() && model.service.is_none() && model.maker.is_none(),
+                "{}: the readymade chooses its owner's service or model",
                 path.display()
             );
+            for provider in [
+                &model.anthropic,
+                &model.openai,
+                &model.openrouter,
+                &model.ollama,
+                &model.local,
+            ] {
+                assert!(
+                    provider.as_ref().is_none_or(|p| p.default.is_none()),
+                    "{}: a pinned model",
+                    path.display()
+                );
+                assert!(
+                    provider
+                        .as_ref()
+                        .is_none_or(|p| p.thinking.is_none() && p.thinking_budget.is_none()),
+                    "{}: a vendor's own thinking setting, where the shared one serves",
+                    path.display()
+                );
+            }
             if spec.tool("run").enabled == Some(true) {
                 let sandbox: toml::Table = toml::from_str(
                     &std::fs::read_to_string(path.with_file_name("sandbox.toml")).unwrap(),
@@ -217,4 +236,28 @@ fn link_up_gives_each_helper_the_file_tool_to_read_its_skill() {
         "{}: it never tells Link Up to add the file tool, so a helper can't read its skill",
         skill.display()
     );
+}
+
+/// Link Up shares an agent by leaving private files out of the archive,
+/// which changes nothing here. It was taught to edit them out of the
+/// owner's original, and did: two private lines of an owner's notes were
+/// gone (share game, Dec 24 2026).
+#[test]
+fn link_up_shares_an_agent_without_changing_it() {
+    let skill = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../../../../agents/readymade/link-up/Agents/link-up/agent/skills/share-an-agent/SKILL.md",
+    );
+    let text = std::fs::read_to_string(&skill).unwrap();
+    assert!(
+        text.contains("--without <path>"),
+        "{}: it never tells Link Up to leave private files out of the export",
+        skill.display()
+    );
+    for changes in ["agent file edit", "agent file write"] {
+        assert!(
+            !text.contains(changes),
+            "{}: `{changes}` changes the owner's original",
+            skill.display()
+        );
+    }
 }

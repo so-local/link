@@ -21,6 +21,19 @@ pub trait Observer: Send + Sync {
     }
 }
 
+/// Why an [`Observer`] keeps a call from leaving when its work was paused,
+/// stopped or changed since the model asked for it: all the model is told.
+#[derive(Debug)]
+pub struct Halted;
+
+impl std::fmt::Display for Halted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Work paused or stopped before this call was dispatched.")
+    }
+}
+
+impl std::error::Error for Halted {}
+
 pub(super) struct Unobserved;
 
 impl Observer for Unobserved {

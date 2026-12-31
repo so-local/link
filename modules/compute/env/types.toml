@@ -161,9 +161,10 @@ file (`lnk env approval add`), by its real path, its `name` and the
 secret's ID, so a copy or a move asks again, and field flags over
 it, another specification than the one you said yes to, ask for that run
 alone. A missing yes is refused before the file runs, naming the
-secret; `lnk env check` reads the file without one. Stages and jobs
-get the values, services variables alone, and an image build none,
-since an image keeps what its stages write."""
+secret; `lnk env check` reads the file without one. Stages get
+the values, services variables alone, a job none, since it runs with
+no one there, and an image build none, since an image keeps what its
+stages write."""
 additionalProperties = false
 
 [secrets.properties.names]
@@ -173,7 +174,7 @@ examples = [["GITHUB_TOKEN"]]
 description = """
 Secrets given to runs as plain variables, by name.
 
-Each is created without `--host`; services and image builds get
+Each is created without `--internet-host`; services and image builds get
 none of them."""
 
 [secrets.properties.sealed]
@@ -184,7 +185,7 @@ description = """
 Secrets the sandbox's proxy adds to requests for the host set
 with each value, by name. What runs never has them.
 
-Each is created with `--host`; stages get a placeholder, and the
+Each is created with `--internet-host`; stages get a placeholder, and the
 proxy puts the real value in only for that host."""
 
 [step]
@@ -206,8 +207,8 @@ Who it runs as; none, the machine's user.
 `root` runs outside any sandbox, only while an image is built on a
 box made for it, with no `sandbox` and never at every start. A user
 added by `lnk box user add` runs in their own sandbox and home, with
-the variables and no `sandbox`, and must exist on the box. Naming
-the machine's own user is leaving it out."""
+the variables and no `sandbox`, and must exist on the box. Leave it
+out for the machine's own user, whose name is refused here."""
 
 [stage.properties.timeout]
 shape = "core.duration"

@@ -28,9 +28,16 @@ share their bounds, and a test checks it agrees. Key names are in
 
 Before the cookie is sent, the tool asks the kernel who is at the
 other end of the socket (`SO_PEERCRED` on Linux). It sends the cookie
-only to a server run by your user, never root, and, for the server it just
-started, only to that server or a process it started, found through
-`/proc`'s parent links. Each server it starts gets a new cookie first,
+to a server already at the display only when your user runs it, never
+root. For the server it just started, it sends the cookie only to that
+server's process or one that process started, found through `/proc`'s
+parent links, whatever user runs it: on a box, the sandbox runs `Xvfb`
+as a worker identity of its own. Without `/proc`, no started server is
+trusted.
+
+### New Cookie for Each Server
+
+Each server it starts gets a new cookie first,
 written beside the file and moved over it, so a reader finds one
 cookie whole. It prepares `/tmp/.X11-unix` before starting `Xvfb`,
 including when another process creates the directory concurrently.

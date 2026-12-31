@@ -1,6 +1,6 @@
 [spec]
 schema = 1
-deadline = "8d"
+deadline = "0s"
 
 [expect]
-invalid = "seven days"
+invalid = "from one second"

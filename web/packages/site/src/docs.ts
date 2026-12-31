@@ -18,6 +18,7 @@ import { readOutline } from "./navigation";
 import { translationLanguage } from "./languages.mjs";
 import { format, markdown, metadata, metadataFields, type PageMetadata, type PageReference } from "./format";
 import { stringify } from "yaml";
+import { serializeMarkdown } from "./serialize";
 
 
 /** The default language: its pages have no prefix. */
@@ -37,8 +38,8 @@ const siteFile = "navigation.md";
 /** Instructions for coding agents, which are no pages wherever they are, as the docs check holds. */
 const agentFiles = new Set(["AGENTS.md", "CLAUDE.md", "SKILL.md"]);
 
-/** Folders whose files are a program's or a test's, never pages, as the docs check holds, as are hidden ones. */
-const notPageFolders = new Set(["assets", "src", "fixtures"]);
+/** Folders whose files are a program's, a test's or generated, never pages, as the docs check holds, as are hidden ones. */
+const notPageFolders = new Set(["artifacts", "assets", "src", "fixtures"]);
 
 /** A file's translation, beside its English: guide.md in es is guide.es.md. */
 const translated = (file: string, lang: Language) => (lang === defaultLanguage ? file : file.replace(/\.md$/, `.${lang}.md`));
@@ -483,7 +484,7 @@ export function contentFiles(): Record<string, string> {
         if (fields.image) fields.image = pageMetadata(lang, file).image;
         frontmatter.value = stringify(fields);
       }
-      files[translated(file, lang)] = markdown.stringify(tree);
+      files[translated(file, lang)] = serializeMarkdown(tree);
     }
   }
   return files;
@@ -751,11 +752,13 @@ export function page(lang: Language, segments: string[]): Page | undefined {
     const contentsSection: Element = {
       type: "element", tagName: "nav", properties: { ariaLabel: word(site(lang), "Docs") }, children: [
         { type: "element", tagName: "h2", properties: { id: "page-contents" }, children: [{ type: "text", value: word(site(lang), "Docs") }] },
-        { type: "element", tagName: "ul", properties: {}, children: contents.map((entry): Element => ({
-          type: "element", tagName: "li", properties: {}, children: [{
-            type: "element", tagName: "a", properties: { href: entry.href }, children: [{ type: "text", value: entry.label }],
-          }, ...(entry.description ? [{ type: "text" as const, value: `: ${entry.description}` }] : [])],
-        })) },
+        {
+          type: "element", tagName: "ul", properties: {}, children: contents.map((entry): Element => ({
+            type: "element", tagName: "li", properties: {}, children: [{
+              type: "element", tagName: "a", properties: { href: entry.href }, children: [{ type: "text", value: entry.label }],
+            }, ...(entry.description ? [{ type: "text" as const, value: `: ${entry.description}` }] : [])],
+          }))
+        },
       ],
     };
 
@@ -772,10 +775,10 @@ export function page(lang: Language, segments: string[]): Page | undefined {
           grid
             ? { kind: "grid", content: { type: "root", children: nodes } }
             : button
-            ? { kind: "button", content: { type: "root", children: [button] } }
-            : pills
-              ? { kind: "pills", content: { type: "root", children: [pills] } }
-              : { kind: "card", content: { type: "root", children: sections(nodes, 2) } },
+              ? { kind: "button", content: { type: "root", children: [button] } }
+              : pills
+                ? { kind: "pills", content: { type: "root", children: [pills] } }
+                : { kind: "card", content: { type: "root", children: sections(nodes, 2) } },
         );
       }
       current = [];
@@ -960,20 +963,9 @@ export function word(s: Site, key: string): string {
   return value;
 }
 
-/** The home page's headline, its hook, when it has one: "Sovereign Superintelligence". */
-export function headline(lang: Language): string | undefined {
-  return page(lang, [])?.hook;
-}
-
-/**
- * What the home page is called, in its tab and wherever a link to the
- * site is shared: the site's name and the home page's headline, or the
- * name alone.
- */
+/** The home page is shared by the site's name alone. */
 export function shareTitle(lang: Language): string {
-  const name = site(lang).name;
-  const hook = headline(lang);
-  return hook ? `${name} — ${hook}` : name;
+  return site(lang).name;
 }
 
 /** The share card's path, as the [lang] segment's opengraph-image serves it (share.tsx). */

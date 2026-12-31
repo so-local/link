@@ -86,7 +86,9 @@ async fn hook(hooking: Hooking) -> anyhow::Result<Hooked> {
         json!({
             "url": hooking.url,
             "secret_token": hooking.secret.expose(),
-            "allowed_updates": ["message"],
+            // A bot every owner shares learns it's blocked, or added to a
+            // group, from its own membership.
+            "allowed_updates": ["message", "my_chat_member"],
             "drop_pending_updates": false,
         }),
     )
@@ -153,19 +155,18 @@ fn sift(sifting: &Sifting) -> Verdict {
     let Ok(update) = serde_json::from_str::<Value>(&sifting.body) else {
         return Verdict::drop(400);
     };
+    if pushed::pairs(&sifting.settings) {
+        return paired(sifting, &update);
+    }
     let allowed: Vec<i64> = sifting.settings["allowed_users"]
         .as_array()
         .into_iter()
         .flatten()
         .filter_map(Value::as_i64)
         .collect();
-    let me = Me {
-        id: sifting.settings["bot_id"].as_i64().unwrap_or(0),
-        username: sifting.settings["bot_username"]
-            .as_str()
-            .unwrap_or_default()
-            .to_string(),
-        reads_groups: false,
+    let me = match bot(&sifting.settings) {
+        Ok(me) => me,
+        Err(refused) => return refused,
     };
     match (
         // The agent's spec isn't here: a pushed owner's message in a group
@@ -187,6 +188,111 @@ fn sift(sifting: &Sifting) -> Verdict {
         },
         _ => Verdict::drop(200),
     }
+}
+
+/// One push to a bot every owner shares ([`pushed::PAIRS`]), its secret
+/// checked: direct messages alone. `/start <code>` asks to pair the chat,
+/// `/stop` or blocking the bot ends its pairing, and any other direct
+/// message is taken, whoever sent it, since the chat names its pairing.
+/// Added to a group, the bot leaves it in the push's response, and a
+/// group's message is dropped.
+fn paired(sifting: &Sifting, update: &Value) -> Verdict {
+    if let Some(member) = update.get("my_chat_member") {
+        let chat = &member["chat"];
+        let status = member["new_chat_member"]["status"].as_str();
+        return match (chat["type"].as_str(), chat["id"].as_i64()) {
+            (Some("private"), Some(id)) if status == Some("kicked") => Verdict::Unpair {
+                chat: bridge::at(id, None),
+            },
+            (Some("group" | "supergroup" | "channel"), Some(id))
+                if matches!(status, Some("member" | "administrator")) =>
+            {
+                Verdict::json(&json!({"method": "leaveChat", "chat_id": id}))
+            }
+            _ => Verdict::drop(200),
+        };
+    }
+    let message = &update["message"];
+    let (Some("private"), Some(from), Some(id)) = (
+        message["chat"]["type"].as_str(),
+        message["from"]["id"].as_i64(),
+        update["update_id"].as_i64(),
+    ) else {
+        return Verdict::drop(200);
+    };
+    let me = match bot(&sifting.settings) {
+        Ok(me) => me,
+        Err(refused) => return refused,
+    };
+    // A direct message alone reaches here, so how the bridge takes a
+    // group's messages is never asked.
+    let Some(carried) = bridge::carried(
+        message,
+        &[from],
+        &[],
+        &me,
+        link_connection_contract::policy::Groups::Mention,
+    ) else {
+        return Verdict::drop(200);
+    };
+    let chat = bridge::at(carried.chat, None);
+    // A forward's words are another's, never a command.
+    let said = message["text"]
+        .as_str()
+        .filter(|_| !bridge::is_forward(message));
+    match command(said.unwrap_or_default(), &me) {
+        Some(("start", code)) if !code.is_empty() => Verdict::Pair {
+            chat,
+            code: code.to_string(),
+        },
+        Some(("stop", _)) => Verdict::Unpair { chat },
+        _ => Verdict::Take {
+            thread: bridge::thread(carried.chat, None),
+            chat,
+            dedupe: id.to_string(),
+            from: None,
+        },
+    }
+}
+
+/// The bot the sifting settings name, `bot_id` and `bot_username`, as
+/// `hook` wrote them; a push is refused (500, the host's failure, which
+/// Telegram pushes again) with the missing setting said, never read as
+/// bot 0 or a bot with no name. Its privacy mode isn't in them: a pushed
+/// group's message is carried on a mention.
+fn bot(settings: &Value) -> Result<Me, Verdict> {
+    let missing = |setting: &str| {
+        link_connection_contract::warn(&format!(
+            "Telegram: the sifting settings have no {setting}, which hook writes: \
+             the push is refused"
+        ));
+        Verdict::drop(500)
+    };
+    let id = settings["bot_id"]
+        .as_i64()
+        .ok_or_else(|| missing("bot_id"))?;
+    let username = settings["bot_username"]
+        .as_str()
+        .filter(|name| !name.is_empty())
+        .ok_or_else(|| missing("bot_username"))?;
+    Ok(Me {
+        id,
+        username: username.to_string(),
+        reads_groups: false,
+    })
+}
+
+/// The bot command `text` is, `/<name>[@<bot>] [<argument>]`, as its name
+/// and argument; none for a message that's no command, or another bot's.
+fn command<'a>(text: &'a str, me: &Me) -> Option<(&'a str, &'a str)> {
+    let rest = text.strip_prefix('/')?;
+    let (name, argument) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+    let name = match name.split_once('@') {
+        Some((name, bot)) if bot.eq_ignore_ascii_case(&me.username) => name,
+        Some(_) => return None,
+        None => name,
+    };
+    Some((name, argument.trim()))
 }
 
 /// Answers one pushed update as `bridge` answers a message it polls;
@@ -243,6 +349,80 @@ mod tests {
         );
         sifting.shared.clear();
         assert_eq!(sift(&sifting), Verdict::drop(200));
+    }
+
+    /// A signed push whose sifting settings lack the bot's ID or name is
+    /// refused as the host's failure, never read as bot 0 or a bot with no
+    /// name, which would miss its mentions and commands.
+    #[test]
+    fn a_push_without_the_bots_settings_is_refused() {
+        let body = json!({"update_id": 9, "message": {"message_id": 7,
+            "from": {"id": 42, "is_bot": false}, "chat": {"id": 42, "type": "private"},
+            "text": "hello"}})
+        .to_string();
+        let sifting = |settings: Value| Sifting {
+            settings,
+            secret: "shared-secret".to_string().into(),
+            headers: [(
+                "x-telegram-bot-api-secret-token".into(),
+                "shared-secret".into(),
+            )]
+            .into(),
+            body: body.clone(),
+            ..Default::default()
+        };
+        for settings in [
+            json!({"allowed_users": [42], "bot_username": "my_bot"}),
+            json!({"allowed_users": [42], "bot_id": 123456}),
+            json!({"allowed_users": [], "pairs": true, "bot_username": "my_bot"}),
+            json!({"allowed_users": [], "pairs": true, "bot_id": 123456}),
+        ] {
+            assert_eq!(
+                sift(&sifting(settings.clone())),
+                Verdict::drop(500),
+                "{settings}"
+            );
+        }
+    }
+
+    /// A bot every owner shares takes any direct message, whoever sent it,
+    /// so its verdict names the chat it came in: the host checks that chat
+    /// against its pairings before it wakes an agent ([`pushed::PAIRS`]).
+    #[test]
+    fn a_shared_bot_names_the_chat_a_direct_message_came_in() {
+        let said = |from: i64, text: &str| Sifting {
+            settings: json!({"allowed_users": [], "pairs": true, "bot_id": 123456,
+                "bot_username": "my_bot"}),
+            secret: "shared-secret".to_string().into(),
+            headers: [(
+                "x-telegram-bot-api-secret-token".into(),
+                "shared-secret".into(),
+            )]
+            .into(),
+            body: json!({"update_id": 9, "message": {"message_id": 7,
+                "from": {"id": from, "is_bot": false}, "chat": {"id": from, "type": "private"},
+                "text": text}})
+            .to_string(),
+            ..Default::default()
+        };
+        for from in [42, 43] {
+            assert_eq!(
+                sift(&said(from, "hello")),
+                Verdict::Take {
+                    thread: format!("telegram:{from}"),
+                    chat: from.to_string(),
+                    dedupe: "9".into(),
+                    from: None,
+                }
+            );
+        }
+        assert_eq!(
+            sift(&said(43, "/start k3m4")),
+            Verdict::Pair {
+                chat: "43".into(),
+                code: "k3m4".into()
+            }
+        );
     }
 
     #[test]

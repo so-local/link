@@ -163,4 +163,27 @@ mod tests {
             "```\na | b\n--+----\n1 | &lt;2&gt;\n```"
         );
     }
+
+    /// Every character of a question reaches the owner, whatever markup it
+    /// holds and however many messages it takes.
+    #[test]
+    fn a_question_is_shown_whole() {
+        use link_connection_contract::questions;
+        for review in questions::fake::reviews() {
+            let asked = questions::fake::asked(&review);
+            let messages: Vec<_> = pieces(&questions::markdown(&asked))
+                .iter()
+                .map(|message| {
+                    assert!(!message.contains(['<', '>']), "{message}");
+                    let text = message
+                        .replace("&lt;", "<")
+                        .replace("&gt;", ">")
+                        .replace("&amp;", "&");
+                    let code = questions::fake::fenced(&text);
+                    (text, code)
+                })
+                .collect();
+            questions::fake::shown_whole(&asked, &messages);
+        }
+    }
 }

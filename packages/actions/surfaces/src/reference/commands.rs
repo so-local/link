@@ -11,15 +11,21 @@ use std::{
 use link_actions::{Action, Arg, Catalog, Module, Role, Surface};
 
 use super::{
-    folder, kind,
+    Acronyms, folder, kind,
     page::{Page, Section},
-    relative, title,
+    relative, title, titled,
 };
 use crate::{Files, config::SETTINGS};
 
 /// The module's page, by its path from `root`: every command it offers,
 /// under a heading for the resource each acts on when it has several.
-pub(super) fn generate(catalog: &Catalog, module: &Module, root: &Path) -> anyhow::Result<Files> {
+pub(super) fn generate(
+    catalog: &Catalog,
+    module: &Module,
+    root: &Path,
+    acronyms: &Acronyms,
+    site: Option<&str>,
+) -> anyhow::Result<Files> {
     let mut files = Files::new();
     let folder = folder(module, root)?;
     let path = folder.join(page(module, &folder));
@@ -33,7 +39,7 @@ pub(super) fn generate(catalog: &Catalog, module: &Module, root: &Path) -> anyho
         let resource = action.id.resource().to_string();
         let held = (
             format!("`{}`", action.id.command()),
-            command(catalog, root, &path, action)?,
+            command(catalog, root, &path, action, site)?,
         );
         match resources.last_mut() {
             Some((last, commands)) if *last == resource => commands.push(held),
@@ -54,7 +60,7 @@ pub(super) fn generate(catalog: &Catalog, module: &Module, root: &Path) -> anyho
         _ => resources
             .into_iter()
             .map(|(resource, commands)| Section {
-                heading: title(&resource),
+                heading: titled(&resource, acronyms),
                 body: commands
                     .iter()
                     .map(|(heading, body)| format!("### {heading}\n\n{}\n", body.trim_end()))
@@ -64,11 +70,10 @@ pub(super) fn generate(catalog: &Catalog, module: &Module, root: &Path) -> anyho
             .collect(),
     };
     Page {
-        title: format!("{} Commands", title(id)),
-        opening: format!(
-            "Every command the `{id}` module offers, from its declarations, in order of the \
-             resource each acts on. Each command's help says the same."
-        ),
+        title: format!("{} Commands", titled(id, acronyms)),
+        opening: "Look up what each command does and the flags it takes. `--help` after a \
+                  command says the same in your terminal."
+            .to_string(),
         sections,
         merged: None,
         preface: aliases(module),
@@ -98,8 +103,7 @@ fn aliases(module: &Module) -> Vec<(String, String)> {
     vec![(
         "Aliases".to_string(),
         format!(
-            "A group's alias is a word a person may type in place of its own, \
-             declared in the module's `[aliases]`. {}\n",
+            "Some commands have a shorter spelling. {}\n",
             said.join(" ")
         ),
     )]
@@ -204,7 +208,13 @@ pub(super) fn page(module: &Module, folder: &Path) -> PathBuf {
     commands.join(format!("{}.md", module.identity.id))
 }
 
-fn command(catalog: &Catalog, root: &Path, page: &Path, action: &Action) -> anyhow::Result<String> {
+fn command(
+    catalog: &Catalog,
+    root: &Path,
+    page: &Path,
+    action: &Action,
+    site: Option<&str>,
+) -> anyhow::Result<String> {
     // The description's first paragraph: the rest is its help's.
     let description = action.description.trim();
     let first = description.split("\n\n").next().unwrap_or(description);
@@ -219,17 +229,21 @@ fn command(catalog: &Catalog, root: &Path, page: &Path, action: &Action) -> anyh
         SETTINGS.reference.synopsis,
         usage(action)
     )?;
-    // One paragraph closes the section: its arguments when they're too few
-    // for a list, the spec it reads, and what it answers.
+    // One paragraph closes the section: the spec it reads, what a program
+    // is answered, and the page that teaches it.
     let mut closing = Vec::new();
     let arguments = arguments(action);
-    if arguments.len() >= 3 {
-        for arg in &arguments {
-            writeln!(out, "- {arg}")?;
+    // Two arguments or fewer open that paragraph, and more are a list.
+    let said = arguments
+        .iter()
+        .map(|(typed, meaning)| format!("{typed}: {meaning}"));
+    if arguments.len() < 3 {
+        closing.extend(said);
+    } else {
+        for line in said {
+            writeln!(out, "- {line}")?;
         }
         out.push('\n');
-    } else {
-        closing.extend(arguments.iter().map(|arg| format!("It takes {arg}.")));
     }
     if let Some(spec) = &action.spec {
         let declared = catalog.shape(spec);
@@ -238,14 +252,25 @@ fn command(catalog: &Catalog, root: &Path, page: &Path, action: &Action) -> anyh
             (Some(kind), Some(owner)) => {
                 let to = folder(owner, root)?.join(super::specs::page(&kind));
                 format!(
-                    "It reads the [`{kind}` specification]({}), from a file or its field flags.",
+                    "Each field of the [`{kind}` specification]({}) is a flag here too.",
                     relative(page, &to)
                 )
             }
             _ => format!("It reads the specification `{spec}`."),
         });
     }
-    closing.push(format!("It answers {}.", kind(&action.output)));
+    // A report is what every command prints, so only another answer is
+    // worth naming, for whoever writes a program that reads it.
+    let answer = kind(&action.output);
+    if answer != SETTINGS.reference.plain_answer {
+        closing.push(format!("A program reading its answer gets {answer}."));
+    }
+    if let (Some(site), Some(docs)) = (site, &action.docs) {
+        closing.push(format!("[Learn how to use it]({site}{docs})."));
+    }
+    if closing.is_empty() {
+        return Ok(out);
+    }
     writeln!(out, "{}", closing.join(" "))?;
     Ok(out)
 }
@@ -293,43 +318,51 @@ fn flag(name: &str, arg: &Arg) -> String {
     }
 }
 
-/// A line per runtime argument: how it's typed, its type and its meaning.
+/// What an argument takes, where its name and meaning don't say: a switch
+/// takes nothing, and text needs no word for it.
+fn taken(schema: &link_actions::schema::Schema) -> Option<String> {
+    use link_actions::schema::Node;
+    match &schema.node {
+        Node::Boolean => None,
+        Node::String(text) if text.kind.is_none() && !text.any_kind => None,
+        _ => Some(kind(schema)),
+    }
+}
+
+/// Each runtime argument: how it's typed, then its meaning and what it takes.
 /// One kept out of help is kept out here too.
-fn arguments(action: &Action) -> Vec<String> {
+fn arguments(action: &Action) -> Vec<(String, String)> {
     action
         .args
         .iter()
         .filter(|(_, arg)| !arg.cli.hidden)
         .map(|(name, arg)| {
-            let mut parts = vec![match (arg.cli.position, arg.cli.rest) {
-                (Some(position), _) => format!("`{name}`, position {position}"),
-                (None, true) => format!("`{name}`, after `--`"),
+            let mut typed = match (arg.cli.position, arg.cli.rest) {
+                (Some(_), _) => format!("`<{name}>`"),
+                (None, true) => format!("`-- <{name}>`"),
                 (None, false) => format!("`--{name}`"),
-            }];
+            };
             if let Some(short) = arg.cli.short {
-                parts.push(format!("`-{short}`"));
+                typed.push_str(&format!(", `-{short}`"));
             }
-            parts.push(kind(&arg.schema));
+            let mut said: Vec<String> = Vec::new();
+            said.extend(arg.schema.meta.description.as_deref().map(|d| {
+                let d = d.split_whitespace().collect::<Vec<_>>().join(" ");
+                format!("{}.", super::code(d.trim_end_matches('.')))
+            }));
+            if let Some(taken) = taken(&arg.schema) {
+                said.push(format!("Takes {taken}."));
+            }
             if arg.required {
-                parts.push("required".into());
+                said.push("Required.".into());
             }
             if let Some(default) = &arg.schema.meta.default {
-                parts.push(format!("default `{}`", super::plain(default)));
+                said.push(format!("The default is `{}`.", super::plain(default)));
             }
             if let Some(variable) = &arg.cli.env {
-                parts.push(format!("else `{variable}`"));
+                said.push(format!("`{variable}` sets it too."));
             }
-            let description = arg
-                .schema
-                .meta
-                .description
-                .as_deref()
-                .map(|d| {
-                    let d = d.split_whitespace().collect::<Vec<_>>().join(" ");
-                    format!(": {}", super::code(d.trim_end_matches('.')))
-                })
-                .unwrap_or_default();
-            format!("{}{description}", parts.join(", "))
+            (typed, said.join(" "))
         })
         .collect()
 }

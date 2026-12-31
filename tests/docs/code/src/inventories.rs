@@ -48,7 +48,33 @@ fn entry(items: &mut Items, name: String, source: &Path) {
     items.entry(name).or_default().insert(source.to_path_buf());
 }
 
+/// Where the generated reference explains `command`, declared in
+/// `source`: its heading on the module's page, or the page itself for a
+/// group, whose bare command does nothing.
+fn reference_of(
+    files: &BTreeMap<PathBuf, String>,
+    source: &Path,
+    command: &str,
+) -> Option<PathBuf> {
+    let folder = source.parent()?.join("docs/more/reference/modules");
+    let heading = format!("`{command}`");
+    let pages = || files.iter().filter(|(p, _)| p.starts_with(&folder));
+    let explains = |text: &str| {
+        text.lines()
+            .filter(|line| line.starts_with('#'))
+            .any(|line| line.trim_start_matches('#').trim() == heading)
+    };
+    match pages().find(|(_, text)| explains(text)) {
+        Some((page, _)) => {
+            let anchor = command.replace(' ', "-");
+            Some(PathBuf::from(format!("{}#{anchor}", page.display())))
+        }
+        None => pages().next().map(|(page, _)| page.clone()),
+    }
+}
+
 fn declarations(
+    files: &BTreeMap<PathBuf, String>,
     commands: &mut Items,
     declared: &BTreeMap<String, link_component::Command>,
     source: &Path,
@@ -68,7 +94,9 @@ fn declarations(
                     .iter()
                     .any(|route| path == *route || path.starts_with(&format!("{route} "))))
         {
-            entry(commands, format!("lnk {path}"), source);
+            let command = format!("lnk {path}");
+            let page = reference_of(files, source, &command);
+            entry(commands, command, page.as_deref().unwrap_or(source));
         }
     }
 }
@@ -116,6 +144,7 @@ fn catalogs(tree: &Tree) -> Result<Vec<Inventory>, String> {
     let sources = sources(tree);
     for component in link_cli::registry().values() {
         declarations(
+            &tree.files,
             &mut commands,
             &component.commands,
             sources
@@ -129,6 +158,7 @@ fn catalogs(tree: &Tree) -> Result<Vec<Inventory>, String> {
         link_component::actions::parse(tree.text(&core).expect("core command declarations"))
             .expect("valid core declarations");
     declarations(
+        &tree.files,
         &mut commands,
         &link_component::actions::commands(&actions),
         &core,
@@ -395,6 +425,7 @@ mod tests {
         ]);
         let mut commands = Items::new();
         declarations(
+            &BTreeMap::new(),
             &mut commands,
             &declared,
             Path::new("/repo/actions.toml"),

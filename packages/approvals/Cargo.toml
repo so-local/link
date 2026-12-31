@@ -1,7 +1,7 @@
 [package]
 authors.workspace = true
 name = "link-approvals"
-description = "Approvals holds the pure rules that bind an approval to one reviewed effect, decide it, and let it be claimed once"
+description = "Approvals holds the pure rules that bind an approval to one reviewed effect and decide it"
 version.workspace = true
 edition.workspace = true
 license.workspace = true

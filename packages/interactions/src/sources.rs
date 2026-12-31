@@ -1,8 +1,6 @@
 //! Trusted source constructors. Model drafts cannot supply authority or recipients.
 use crate::{approval::*, constants::*, *};
 use std::collections::BTreeMap;
-mod effects;
-pub use effects::{Application, ReviewedEffect};
 
 pub fn owner() -> Actor {
     Actor::Owner
@@ -14,7 +12,6 @@ pub fn requester(source: &str, principal: &str, label: &str) -> anyhow::Result<R
         actor: principal.parse()?,
         label: label.into(),
         routing_agent: None,
-        work: None,
         tool_call: None,
     })
 }
@@ -46,20 +43,36 @@ pub fn confirmation(
     }
 }
 
-pub fn confirmed(snapshot: &crate::Snapshot) -> Option<bool> {
-    snapshot
-        .resolution
-        .as_ref()?
-        .items
-        .values()
-        .find_map(|item| match item {
-            ItemResult::Answered {
-                answer: ItemAnswer::Confirmation { yes },
-                provenance: Provenance::User { .. },
-                ..
-            } => Some(*yes),
-            _ => None,
-        })
+/// The question `draft` is, from `requester` to `recipient`, as of `now`.
+pub fn question(
+    requester: Requester,
+    recipient: Actor,
+    domain: DomainId,
+    draft: QuestionDraft,
+    effect: Effect,
+    review: Option<PermissionReview>,
+    now: u64,
+) -> anyhow::Result<QuestionSet> {
+    let timeout = draft
+        .requested_timeout
+        .unwrap_or_else(|| timeout(std::time::Duration::from_secs(DEFAULT_WAIT_SECS)));
+    Ok(QuestionSet {
+        version: PROTOCOL.current,
+        id: RequestId::new(link_files::random_token()?).map_err(anyhow::Error::msg)?,
+        revision: 1,
+        domain,
+        requester,
+        recipient,
+        title: draft.title,
+        questions: draft.questions,
+        effect,
+        review,
+        expires_at: now
+            .checked_add(timeout.after_secs)
+            .ok_or_else(|| anyhow::anyhow!("deadline overflow"))?,
+        timeout,
+        created_at: now,
+    })
 }
 
 pub fn operation(
@@ -67,7 +80,6 @@ pub fn operation(
     payload: &[u8],
     review: &PermissionReview,
     scope: Scope,
-    work: Option<WorkRef>,
 ) -> anyhow::Result<BoundOperation> {
     Ok(BoundOperation {
         source,
@@ -76,50 +88,37 @@ pub fn operation(
         payload_digest: link_digest::sha256(payload),
         review_digest: link_approvals::review_digest(review)?,
         scope,
-        work,
     })
 }
 
-pub struct QuestionCaller<'a> {
-    pub revision: u64,
-    pub token: &'a link_secretive::Secret,
-    pub agent: &'a str,
+/// The agent that asks a question through its question tool.
+pub struct Asker<'a> {
     /// The service the agent acts as, its bare ID: the question's
     /// requester.
     pub service: &'a str,
     pub label: &'a str,
-    pub session: &'a str,
-    pub attempt: &'a str,
-    pub call: &'a str,
+    /// Its call's name, where its harness gives one.
+    pub call: Option<&'a str>,
 }
 
-/// The source authenticates the continuation before accepting any model-authored question.
-pub fn create_question(
-    store: &Store,
-    caller: QuestionCaller<'_>,
+/// Who asks `proposal`, and what they ask: for as long as `opinions` say,
+/// and without one, for `wait`.
+pub fn asks(
+    asker: &Asker<'_>,
     proposal: QuestionProposal,
     opinions: &InteractionOpinions,
     wait: std::time::Duration,
-    now: u64,
-) -> anyhow::Result<RequestId> {
-    let work = store.authenticate_work(
-        caller.token.expose(),
-        caller.agent,
-        caller.session,
-        caller.attempt,
-    )?;
+) -> anyhow::Result<(Requester, QuestionDraft)> {
+    let size = serde_json::to_vec(&proposal)?.len();
     anyhow::ensure!(
-        work.control_revision == caller.revision,
-        "work changed before this question call"
+        size <= MAX_PROPOSAL_BYTES,
+        "this question is too large: {size} bytes, of at most {MAX_PROPOSAL_BYTES}. Ask a shorter one, \
+         and put what it's about in the conversation"
     );
-    let mut requester = requester(
-        "agent",
-        &format!("service:{}", caller.service),
-        caller.label,
-    )?;
-    requester.routing_agent = Some(caller.label.into());
-    requester.tool_call = Some(caller.call.into());
-    requester.work = Some(work);
+    let service = format!("service:{}", asker.service);
+    let mut requester = requester(AGENT_SOURCE, &service, asker.label)?;
+    requester.routing_agent = Some(asker.label.into());
+    requester.tool_call = asker.call.map(str::to_owned);
     let domain = DomainId::new("question").map_err(anyhow::Error::msg)?;
     let timeout = effective_timeout(
         opinions,
@@ -128,17 +127,13 @@ pub fn create_question(
         proposal.requested_timeout.as_ref(),
         wait,
     )?;
-    store.create(
-        requester,
-        owner(),
-        QuestionDraft {
-            title: proposal.title,
-            questions: proposal.questions,
-            caller_idempotency_key: caller.call.into(),
-            requested_timeout: Some(timeout),
-        },
-        now,
-    )
+    let draft = QuestionDraft {
+        title: proposal.title,
+        questions: proposal.questions,
+        caller_idempotency_key: asker.call.unwrap_or_default().into(),
+        requested_timeout: Some(timeout),
+    };
+    Ok((requester, draft))
 }
 
 /// Follow registered parentage, then freeze the owner's effective opinion.
@@ -217,3 +212,6 @@ pub fn effective_timeout(
         link_digest::sha256(&serde_json::to_vec(&(opinions, domain, &timeout))?);
     Ok(timeout)
 }
+
+#[cfg(test)]
+mod tests;

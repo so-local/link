@@ -20,6 +20,11 @@ bypass = ["NO_PROXY", "no_proxy"]
 # The same, as npm spells them, handed on for an install step's npm.
 npm = ["npm_config_https_proxy", "npm_config_noproxy"]
 
+# Others that turn a program's way out, or whom it trusts there, which
+# Link hands on to none: npm's plain proxy, and a folder of certificate
+# authorities, which may hold more than those.
+kept = ["npm_config_proxy", "SSL_CERT_DIR"]
+
 # The variable naming the one file of certificate authorities a sandboxed
 # program may read.
 sandbox_reads = "SSL_CERT_FILE"

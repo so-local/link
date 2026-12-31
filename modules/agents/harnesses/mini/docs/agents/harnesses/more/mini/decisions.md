@@ -32,7 +32,7 @@ The ability to handle a tool request does not require any tools to be installed 
 
 ## Minimum Product Boundary
 
-Complete conversations, valid tool continuation and shared provider caching are baseline correctness. Convenience alone does not justify another feature. Mini has one optional instruction file and no skill loader, persona composition, instruction discovery, planner, automatic fallback or compaction. A fixed system instruction and arbitrary round budget do not belong in its core.
+Complete conversations, valid tool continuation and shared provider caching are baseline correctness. Convenience alone does not justify another feature. Mini has one optional instruction file and no skill loader, persona composition, instruction discovery, planner, automatic fallback or compaction. A fixed system instruction does not belong in its core. A limit on rounds does, as a number its caller gives, since a model that never stops calling tools is paid for at every request.
 
 ### Reference Fixture
 

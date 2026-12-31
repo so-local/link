@@ -4,7 +4,8 @@
 //! state, pauses the source and promotes the destination's staging folder.
 //!
 //! Fixture controls: `refuse.json` refuses entry, `managed-models` advertises
-//! managed models, and `held.json` supplies messages handed over on leaving.
+//! managed models, `held.json` supplies messages handed over on leaving, and
+//! `attachments-left.json` says how many attachments a switch left behind.
 
 use std::io::{BufRead, Write};
 
@@ -16,17 +17,25 @@ use serde_json::{Value, json};
 use crate::host::{Host, read_json, size, write_json};
 
 impl Host {
-    /// The move `request` names, one it started: which way (`in`,
+    /// The agent's move `id`, one it started: which way (`in`,
     /// `out`), and whose.
-    fn the_move(&self, request: &Request) -> anyhow::Result<(String, HostedAgent)> {
-        let id = request.r#move.as_deref().context("no move")?;
+    fn the_move(&self, id: &str) -> anyhow::Result<(String, HostedAgent)> {
         moving::check_move_id(id)?;
         let record = read_json(&self.dir.join("moves").join(format!("{id}.json")))?;
         let agent: HostedAgent = serde_json::from_value(record["agent"].clone())?;
         Ok((record["way"].as_str().unwrap_or_default().into(), agent))
     }
 
-    fn new_move(&self, way: &str, agent: &HostedAgent) -> anyhow::Result<String> {
+    /// How many attachments a switch says it left behind.
+    pub(crate) fn attachments_left(&self) -> anyhow::Result<Option<u64>> {
+        let control = self.dir.join("attachments-left.json");
+        match control.exists() {
+            true => Ok(read_json(&control)?.as_u64()),
+            false => Ok(None),
+        }
+    }
+
+    pub(crate) fn new_move(&self, way: &str, agent: &HostedAgent) -> anyhow::Result<String> {
         let id = moving::new_move_id()?;
         let recipient = (way == "in").then(link_secretive::Recipient::new);
         write_json(
@@ -37,7 +46,7 @@ impl Host {
         Ok(id)
     }
 
-    fn recipient(&self, id: &str) -> anyhow::Result<link_secretive::Recipient> {
+    pub(crate) fn recipient(&self, id: &str) -> anyhow::Result<link_secretive::Recipient> {
         moving::check_move_id(id)?;
         let record = read_json(&self.dir.join("moves").join(format!("{id}.json")))?;
         let kept = link_secretive::Secret::new(
@@ -84,40 +93,36 @@ impl Host {
         })
     }
 
-    /// Receive files into staging. Only a sealed switch promotes the agent
-    /// to hosted state; a plain file transfer updates an already hosted agent.
+    /// Receive a move's files into staging. Only a sealed switch promotes
+    /// the agent to hosted state.
     pub(crate) fn take(
         &self,
         request: &Request,
         input: &mut impl BufRead,
     ) -> anyhow::Result<Reply> {
         let phase = request.phase.context("no phase")?;
-        if phase == Phase::Files {
-            let agent = request.agent.clone().context("no agent")?;
-            let dir = self.agent_dir(&agent.id)?;
-            ensure!(dir.join("agent.json").exists(), "no such agent here");
-            // What Home holds, first; then what's new.
-            let have = moving::have_of(&dir.join("files"), "files")?;
-            let first = Reply {
-                have,
-                ..Reply::default()
-            };
-            println!("{}", serde_json::to_string(&first)?);
-            std::io::stdout().flush()?;
-            moving::unpack(input, |_, head| {
-                ensure!(head.phase == Phase::Files, "not a stream of files");
-                Ok(dir.clone())
-            })?;
-            return Ok(Reply::default());
+        if let Some((way, movement)) = self.team_move(request)? {
+            return self.take_team(&way, &movement, phase, input);
         }
-        let (way, agent) = self.the_move(request)?;
+        self.take_one(request.r#move.as_deref().context("no move")?, phase, input)
+    }
+
+    /// [`Self::take`], of the agent's move `id`.
+    pub(crate) fn take_one(
+        &self,
+        id: &str,
+        phase: Phase,
+        input: &mut impl BufRead,
+    ) -> anyhow::Result<Reply> {
+        ensure!(phase != Phase::Files, "a move's stream is copy or switch");
+        let (way, agent) = self.the_move(id)?;
         ensure!(way == "in", "that move isn't one in");
         let staging = self.staging(&agent.id)?;
         let mut manifest = Value::Null;
         let input: Box<dyn std::io::Read + '_> = if phase == Phase::Switch {
             Box::new(link_secretive::stream::Receiver::new(
                 input,
-                &self.recipient(request.r#move.as_deref().context("no move")?)?,
+                &self.recipient(id)?,
                 &moving::stream_about(),
             )?)
         } else {
@@ -125,10 +130,7 @@ impl Host {
         };
         moving::unpack(input, |value, head| {
             ensure!(head.phase == phase, "the stream isn't the move's {phase:?}");
-            ensure!(
-                Some(head.move_id.as_str()) == request.r#move.as_deref(),
-                "the stream is of another move"
-            );
+            ensure!(head.move_id == id, "the stream is of another move");
             ensure!(
                 value["agent"]["workload"] == format!("agent:{}", agent.id).as_str(),
                 "another agent's"
@@ -163,30 +165,43 @@ impl Host {
             ..agent
         };
         write_json(&dir.join("agent.json"), &serde_json::to_value(&hosted)?)?;
+        self.switched(id)?;
         Ok(Reply {
             answers: Some(true),
             machine: Some("agent-place-fixture-1".into()),
+            attachments_left: self.attachments_left()?,
             ..Reply::default()
         })
     }
 
     /// Send changed files. A switch pauses the agent and seals private state
-    /// to the destination's recipient; copy and file transfers are unsealed.
+    /// to the destination's recipient; a copy is unsealed.
     pub(crate) fn give(&self, request: &Request) -> anyhow::Result<()> {
-        let phase = request.phase.context("no phase")?;
-        let have: Have = request.have.clone();
-        moving::check_have(&have)?;
-        let (agent, move_id) = match phase {
-            Phase::Files => (
-                request.agent.clone().context("no agent")?,
-                moving::new_move_id()?,
-            ),
-            _ => {
-                let (way, agent) = self.the_move(request)?;
-                ensure!(way == "out", "that move isn't one out");
-                (agent, request.r#move.clone().unwrap_or_default())
-            }
-        };
+        if let Some((way, movement)) = self.team_move(request)? {
+            return self.give_team(&way, &movement, request);
+        }
+        self.give_one(
+            request.r#move.as_deref().context("no move")?,
+            request.phase.context("no phase")?,
+            &request.have,
+            request.seal_to.as_ref(),
+            &mut std::io::BufWriter::new(std::io::stdout().lock()),
+        )
+    }
+
+    /// [`Self::give`], of the agent's move `move_id`, written to `out`.
+    pub(crate) fn give_one(
+        &self,
+        move_id: &str,
+        phase: Phase,
+        have: &Have,
+        seal_to: Option<&link_secretive::SealTo>,
+        out: &mut dyn Write,
+    ) -> anyhow::Result<()> {
+        moving::check_have(have)?;
+        ensure!(phase != Phase::Files, "a move's stream is copy or switch");
+        let (way, agent) = self.the_move(move_id)?;
+        ensure!(way == "out", "that move isn't one out");
         let dir = self.agent_dir(&agent.id)?;
         let stored = read_json(&dir.join("manifest.json"))?;
         if phase == Phase::Switch {
@@ -223,7 +238,7 @@ impl Host {
                         &mut tar,
                         &dir.join(folder),
                         folder,
-                        &have,
+                        have,
                         None,
                         &self.spool(),
                     )?;
@@ -233,25 +248,38 @@ impl Host {
             tar.into_inner()?.flush()?;
             Ok(())
         };
-        let mut out = std::io::BufWriter::new(std::io::stdout().lock());
         if phase == Phase::Switch {
-            let to = request.seal_to.as_ref().context("no receiver")?;
+            let to = seal_to.context("no receiver")?;
             let mut sealed = link_secretive::stream::Sender::new(out, to, moving::stream_about())?;
             write(&mut sealed)?;
-            sealed.finish()?;
+            sealed.finish()?.flush()?;
         } else {
-            write(&mut out)?;
+            write(out)?;
         }
         Ok(())
     }
 
     /// Finish an outgoing move and hand over messages held during the switch.
+    /// Repeated, it answers the same and deletes nothing more.
     pub(crate) fn left(&self, request: &Request) -> anyhow::Result<Reply> {
-        let (way, agent) = self.the_move(request)?;
+        if let Some((way, movement)) = self.team_move(request)? {
+            return self.team_left(&way, &movement);
+        }
+        let id = request.r#move.as_deref().context("no move")?;
+        let (way, agent) = self.the_move(id)?;
         ensure!(way == "out", "that move isn't one out");
-        std::fs::remove_dir_all(self.agent_dir(&agent.id)?)?;
+        let record = self.record(id);
+        if let Some(reply) = read_json(&record)?.get("left") {
+            return Ok(serde_json::from_value(reply.clone())?);
+        }
         let mut held: Vec<cloud::Held> = match read_json(&self.dir.join("held.json")) {
-            Ok(held) => serde_json::from_value(held)?,
+            Ok(mut held) => {
+                // Each its own ID, as a cloud that hosts agents names it.
+                for (n, message) in held.as_array_mut().into_iter().flatten().enumerate() {
+                    message["id"] = format!("{id}-{n}").into();
+                }
+                serde_json::from_value(held)?
+            }
             Err(_) => Vec::new(),
         };
         // Each held for the generation this move makes, as a cloud that
@@ -261,19 +289,59 @@ impl Host {
                 message.generation = request.r#move.clone();
             }
         }
-        let _ = std::fs::remove_file(self.dir.join("held.json"));
-        Ok(Reply {
+        let reply = Reply {
             held,
             ..Reply::default()
-        })
+        };
+        std::fs::remove_dir_all(self.agent_dir(&agent.id)?)?;
+        self.switched(id)?;
+        let mut ended = read_json(&record)?;
+        ended["left"] = serde_json::to_value(&reply)?;
+        write_json(&record, &ended)?;
+        let _ = std::fs::remove_file(self.dir.join("held.json"));
+        Ok(reply)
     }
 
-    /// Discard incoming staging, or resume the source of an outgoing move.
-    pub(crate) fn abort(&self, request: &Request) -> anyhow::Result<Reply> {
-        let (way, agent) = self.the_move(request)?;
+    /// What's noted of move `id`.
+    pub(crate) fn record(&self, id: &str) -> std::path::PathBuf {
+        self.dir.join("moves").join(format!("{id}.json"))
+    }
+
+    /// Notes that move `id`, an agent's or a team's, switched: it answers at
+    /// the end it was going to.
+    pub(crate) fn switched(&self, id: &str) -> anyhow::Result<()> {
+        let mut record = read_json(&self.record(id))?;
+        record["switched"] = json!(true);
+        write_json(&self.record(id), &record)
+    }
+
+    /// Discard incoming staging, or resume the source of an outgoing move,
+    /// unless the move switched already. Repeated, it answers the same.
+    pub(crate) fn abort(&self, request: &Request) -> anyhow::Result<cloud::Ended> {
+        let team = self.team_move(request)?;
+        let id = request.r#move.as_deref().context("no move")?;
+        moving::check_move_id(id)?;
+        if read_json(&self.record(id))?["switched"] == true {
+            return Ok(cloud::Ended::Switched(cloud::EndedSwitched {
+                machine: "agent-place-fixture-1".into(),
+            }));
+        }
+        match team {
+            Some((_, movement)) => self.abort_team(&movement)?,
+            None => self.abort_one(id)?,
+        }
+        Ok(cloud::Ended::Undone(cloud::EndedUndone {}))
+    }
+
+    /// [`Self::abort`], of the agent's move `id`.
+    pub(crate) fn abort_one(&self, id: &str) -> anyhow::Result<()> {
+        let (way, agent) = self.the_move(id)?;
         match way.as_str() {
             "in" => {
-                let _ = std::fs::remove_dir_all(self.staging(&agent.id)?);
+                let staging = self.staging(&agent.id)?;
+                if staging.exists() {
+                    std::fs::remove_dir_all(staging)?;
+                }
             }
             _ => {
                 let dir = self.agent_dir(&agent.id)?;
@@ -286,6 +354,6 @@ impl Host {
                 }
             }
         }
-        Ok(Reply::default())
+        Ok(())
     }
 }

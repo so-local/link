@@ -33,6 +33,9 @@ pub struct Limits {
     pub stop_ms: u64,
     /// How often a stopping server is asked whether it ended.
     pub stop_poll_ms: u64,
+    /// The file beside the display's cookie that says a display was
+    /// started before.
+    pub started_marker: String,
     /// The folder every X server's socket is in.
     pub sockets: String,
     /// The display's lock, `{display}` its number.

@@ -17,8 +17,8 @@ cargo test -p link-file-tool
 `serve [--no-find] [--no-diffs] -- <command>...` is the tool, its flags
 leaving `glob` and `grep`, or each answer's diff, out of what it lists, says and
 answers (`Offer`, `src/offer.rs`). `--write`, `--whole`, `--team-write`
-and `--team-read` repeat `apply`'s grants, from which `Offer` generates
-the instructions it gives at `initialize`. Its calls are declared in
+and `--team-read` repeat `apply`'s grants, from which `Offer` fills what
+its calls' descriptions say. Its calls are declared in
 `actions.toml` with the names and arguments of Claude Code's Read,
 Write, Edit, Glob and Grep, each argument with dashes (`file-path`) and
 called and handled with underscores (`file_path`), as [Argument Names a
@@ -36,10 +36,15 @@ with each `:` a `-`. A stranger's call, or one naming no conversation
 or standing, reaches none. The check runs in `answer_with`, so it holds
 on a machine and through the files bridge alike.
 
+### Each conversation's versions
+
+The version of each file last seen is kept for each conversation by the same name (`Versions` in
+`src/lib.rs`, and `Seen` in `src/bridged.rs`).
+
 ### Its sandboxed process
 
 It touches no file: it starts `<command>` at the first call, which Link
-makes [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) with the sandbox file's flags, then
+makes [`lnk sandbox run`](../../../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox) with the sandbox file's flags, then
 `lnk-file-tool apply --files <folder> --agent-folder <folder> --write
 <folder>...`, and keeps it for the session (`Sandboxed`,
 `src/sandboxed.rs`). `--whole` stands for the whole files folder, `.`,
@@ -48,7 +53,8 @@ which [`lnk sandbox tool add`](../../../../../../../../security/sandbox/docs/too
 ### Each call
 
 Each call is a line on its stdin, `{"name", "arguments", "expect"}`,
-and its answer a line back, `{"ok": ...}` or `{"error": "..."}`. One
+with `by_file` beside them where a file was seen under another name, and
+its answer a line back, `{"ok": ...}` or `{"error": "..."}`. One
 that ends is started again at the next call; one that never starts says
 what it wrote on stderr.
 
@@ -161,8 +167,11 @@ the sandbox doesn't, to show the sandbox holds.
 `bridge --socket <path> --store <path> --as <agent id> --account <account>` is the tool where
 Home is kept in a bucket: each call goes to the files bridge
 (`link_store_contract::files`), proved with the agent's key from the
-keyring (`--keyring`, else this machine's). `tests/bridged.rs` runs it
-against a stand-in bridge over an encrypted folder.
+keyring (`--keyring`, else this machine's). It writes the folders
+`--write` names, and the whole of Home with `--whole`, as `apply` does,
+since a bare `.` in a server's command reads as a path, which `lnk
+sandbox tool add` refuses. `tests/bridged.rs` runs it against a stand-in
+bridge over an encrypted folder.
 
 ### Instructions and skills through the storage bridge
 
@@ -200,11 +209,22 @@ of it forgets it.
 
 ### `glob`, `grep` and teams
 
-`glob` and `grep` list the folder through the bridge, and `grep` and reads each file of at
-most 1 MiB, stopping at `find_time_max_ms` as it does on disk. A path under `teams/<team>/`, or `teams/<account>/<team>/`
+`glob` and `grep` list the folder through the bridge, and `grep` reads
+each file of at most 1 MiB (`searched`, in `src/bridged.rs`), up to
+`reads_max` at once within `held_max` bytes. Both stop at
+`find_time_max_ms` as on disk, and one that stops early adds `looked`
+and `of`, the files it looked at and those it was to. A path under `teams/<team>/`, or `teams/<account>/<team>/`
 (an account's ID is never a team's name), goes to that team's folder
 (`TeamRef`, with `read_in`, `write_in` and `list_in`): the bridge says
 at each call what of it the agent reaches.
+
+### Reads shared by searches
+
+The agent's searches share `reads_max` by lock files beside the bridge's
+socket (`Slots`), as each conversation's File is a program of its own. One
+with no read waits for the next place, and the others take none until it
+has it. A file that fails is read again alone, as each after it is. Failing twice,
+it ends the search with what was found (`unread`).
 
 ### A team's folder kept elsewhere
 

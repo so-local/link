@@ -1,7 +1,7 @@
 # Cloud Controller Contracts
 
-Controllers preserve launch intent before allocation and transfer connected
-account context through protected subprocess input, with versioned capabilities.
+**A controller can record each machine before creating one, so none is lost in a crash.** Account details reach
+the cloud adapter through protected subprocess input.
 The commands themselves are on [Cloud Adapters](adapters.md).
 
 ## Durable launch intent
@@ -33,7 +33,7 @@ older binary does not establish support.
 ### Disposable job identities
 
 An adapter advertising `job_identities: true` also journals a self-removing VM's
-service account and exact conditional IAM grant. Before any IAM mutation it
+service account and exact conditional provider grant. Before any permission change it
 syncs `JobEvent::Intent` to `job-identities.jsonl` beside the machine journal:
 account, project, zone, installation ID, nonce, email, binding and the preexisting
 role, account and binding, with no credential. The account's `uniqueId` is

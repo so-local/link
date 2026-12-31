@@ -2,7 +2,7 @@
 
 > Prepare a Checkout and Its Tools
 
-Prepare a checkout and its tools. [Install from Source](install.md) prepares the
+**Prepare a checkout and its tools so you can build and test Local Link.** [Install from Source](install.md) prepares the
 executable and its modules, and
 [Development Environment](agents.md) explains
 the available coding environments. Use

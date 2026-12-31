@@ -1,7 +1,12 @@
+mod given_up;
 use super::*;
+use anyhow::Context;
+pub use given_up::{GivenUp, WayInAction, give_up, shortened};
 
+mod held;
 mod lines;
 
+pub use held::{Gave, HeldFirst, Older, ask_held, held_first, kept_words};
 pub use lines::shown;
 
 /// Sends `text`, the owner's new message on `thread`, to the harness's
@@ -18,7 +23,8 @@ pub async fn ask(
 ) -> anyhow::Result<String> {
     match ask_for(bridge, thread, text, progress).await? {
         Asked::Answer(answer) => Ok(answer),
-        Asked::Steered => Ok(String::new()),
+        // Its chat is shown it once, as the other message's.
+        Asked::Steered | Asked::Along(_) => Ok(String::new()),
     }
 }
 
@@ -110,8 +116,8 @@ pub fn is_sender_name(from: &str, name: &str) -> bool {
 
 /// Whether `name` could be a model's name ([`crate::acp::Said::model`]),
 /// or an alias for one: 1 to 128 letters, digits and `-._:/@`, as
-/// providers name theirs (`claude-opus-5-5`, `qwen3:8b`,
-/// `anthropic/claude-haiku-5.5`).
+/// providers name theirs (`claude-opus-5-6`, `qwen3:8b`,
+/// `anthropic/claude-haiku-5-5`).
 pub fn is_model_name(name: &str) -> bool {
     (1..=128).contains(&name.len())
         && name
@@ -174,6 +180,75 @@ pub struct Firing {
     /// with, a model or an alias. None: it keeps its own.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
+    /// The number it was made under, its agent's
+    /// ([`crate::acp::Said::number`]). Another agent's message says none:
+    /// the way in gives it one of its own agent's as it takes it.
+    #[serde(default, skip_serializing_if = "crate::acp::is_unnumbered")]
+    pub number: link_interactions::stops::Number,
+    /// The call that made its job ([`crate::acp::Said::made`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub made: Option<crate::acp::Made>,
+}
+
+impl Firing {
+    /// Whether anyone but the owner writes where this is said, as `shares`
+    /// tells of a conversation. A schedule's own, or a subagent's, answers
+    /// the one that set it off: others who write there may have worded it.
+    pub fn shared(&self, shares: impl Fn(&str) -> bool) -> bool {
+        let answered = match &self.answer {
+            AnswerTo::Thread(thread) | AnswerTo::OwnerThread(thread) => Some(thread),
+            AnswerTo::Chat | AnswerTo::Connection(_) | AnswerTo::Nowhere => None,
+        };
+        [Some(&self.thread), self.parent.as_ref(), answered]
+            .into_iter()
+            .flatten()
+            .any(|thread| shares(thread))
+    }
+
+    /// It, numbered as the way in that reaches its harness by `bridge`
+    /// takes it. A subagent's and a schedule's say their number, and so does
+    /// whatever a call of this agent's own caused, once it has one. Any
+    /// other is as new as it comes: a teammate's, a webhook's.
+    pub fn numbered(self, bridge: &Bridge) -> Self {
+        let says_its = ["task:", "schedule:"]
+            .iter()
+            .any(|own| self.from.starts_with(own));
+        if says_its || self.number != Default::default() {
+            return self;
+        }
+        // One that can't be read is said on the log.
+        let number = super::work::number(bridge).unwrap_or_default();
+        Firing { number, ..self }
+    }
+
+    /// It, as another agent's: with none of what only this agent's own
+    /// tools say of their work, a number of its stops among it. One of
+    /// another owner's (not `same_owner`) never says it's this one's word.
+    pub fn of_another(self, same_owner: bool) -> Self {
+        use link_agent_identity::access::Standing;
+        let most = match same_owner {
+            true => Standing::Owner,
+            false => Standing::Member,
+        };
+        Firing {
+            standing: self.standing.at_most(most),
+            number: Default::default(),
+            made: None,
+            ..self
+        }
+    }
+}
+
+/// The number of the turn a tool call was made in, as its `_meta` says
+/// ([`link_agent_identity::access::NUMBER_META`]): none said, the lowest.
+/// Refused when what it says is no number.
+pub fn number_of(meta: &serde_json::Value) -> anyhow::Result<link_interactions::stops::Number> {
+    use link_agent_identity::access::NUMBER_META;
+    match meta.get(NUMBER_META) {
+        None | Some(serde_json::Value::Null) => Ok(Default::default()),
+        Some(said) => serde_json::from_value(said.clone())
+            .with_context(|| format!("this call's number ({NUMBER_META}) isn't one")),
+    }
 }
 
 /// For a test: a firing with nothing said, standing as a stranger, the
@@ -193,6 +268,8 @@ impl Default for Firing {
             tools: None,
             standing: link_agent_identity::access::Standing::Stranger,
             model: None,
+            number: Default::default(),
+            made: None,
         }
     }
 }
@@ -222,6 +299,32 @@ pub enum AnswerTo {
 pub struct Fired {
     /// The agent's answer, as it went.
     pub answer: String,
+    /// Why it started no turn ([`crate::acp::Said::not_started`]), from a
+    /// harness that says so: there's no answer then.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub not_started: Option<crate::acp::NotStarted>,
+    /// Whether its turn was stopped before it finished: the answer is as far
+    /// as it got.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
+    /// Whether its harness had it before and answers nothing now: what came
+    /// of it then is how it ended.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub repeated: bool,
+}
+
+impl Outcome {
+    fn of(asked: Asked) -> Self {
+        Self {
+            asked,
+            receipts: Vec::new(),
+            own: None,
+            for_chat: false,
+            not_started: None,
+            stopped: false,
+            repeated: false,
+        }
+    }
 }
 
 /// Hands `firing` to the way in at `socket` as `agent`'s, proved
@@ -238,9 +341,18 @@ pub fn fire(
         match err.downcast::<crate::bridge::Failure>() {
             // The way in took it, and says why it didn't go.
             Ok(failure) => anyhow::Error::new(failure),
-            Err(err) => anyhow::anyhow!("handing the message to the agent's bridge: {err:#}"),
+            Err(err) => err.context("handing the message to the agent's bridge"),
         }
     })
+}
+
+/// Whether [`fire`] failed with `err` as nothing listens at the way in: its
+/// agent isn't running, and nobody had the message.
+pub fn unanswered(err: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionRefused, NotFound};
+    err.chain()
+        .filter_map(|cause| cause.downcast_ref::<std::io::Error>())
+        .any(|err| matches!(err.kind(), ConnectionRefused | NotFound))
 }
 
 /// The conversation of an agent's with teammate `agent` (its ID), where
@@ -264,51 +376,6 @@ pub fn way_in(agent: &str) -> std::path::PathBuf {
         .path()
         .join(agent)
         .join("way-in.sock")
-}
-
-/// Where `lnk agent harness set` marks that conversations from elsewhere are on
-/// their way into agent `agent`'s new harness
-/// (`~/.lnk/safe/agents/<agent>/arriving`): a message waits while it's there
-/// ([`after_arriving`]), so it lands after them, in the thread they hold.
-pub fn arriving(agent: &str) -> std::path::PathBuf {
-    link_files::layout::Hidden::Agents
-        .path()
-        .join(agent)
-        .join("arriving")
-}
-
-/// Waits while conversations from elsewhere are arriving into agent
-/// `agent`'s harness: at most [`crate::constants::ARRIVING`] from when
-/// their mark was made. An expired or unreadable mark refuses delivery.
-pub(crate) async fn after_arriving(agent: &str) -> anyhow::Result<()> {
-    while_marked(&arriving(agent)).await
-}
-
-/// Waits while `mark` is there and younger than [`crate::constants::ARRIVING`].
-#[expect(
-    clippy::disallowed_methods,
-    reason = "polls a mark another process removes, which nothing announces"
-)]
-async fn while_marked(mark: &std::path::Path) -> anyhow::Result<()> {
-    let started = tokio::time::Instant::now();
-    loop {
-        let meta = match std::fs::symlink_metadata(mark) {
-            Ok(meta) => meta,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
-            Err(error) => return Err(error.into()),
-        };
-        anyhow::ensure!(
-            meta.is_file(),
-            "conversation handoff marker is not a regular file"
-        );
-        let made = meta.modified()?;
-        anyhow::ensure!(
-            made.elapsed().unwrap_or_default() < crate::constants::ARRIVING
-                && started.elapsed() < crate::constants::ARRIVING,
-            "conversation handoff did not finish; retained history is safe and delivery is refused until the harness switch is retried"
-        );
-        tokio::time::sleep(crate::constants::ARRIVING_LOOK).await;
-    }
 }
 
 pub use link_harness_wire::message::Asked;
@@ -384,12 +451,16 @@ pub async fn ask_accepted(
     .await
 }
 
+/// Asks `firing`, a message nobody typed, with all it brings, from teammate
+/// `name` when it's one's. `shared`: whether anyone but the owner writes in
+/// its conversation, or in the one that set it off ([`Bridge::shares`]).
 pub async fn ask_occurrence(
     bridge: &Bridge,
     firing: &Firing,
     name: Option<&str>,
+    shared: bool,
 ) -> anyhow::Result<Accepted> {
-    accepted(
+    handed(
         bridge,
         &firing.thread,
         &firing.text,
@@ -407,7 +478,12 @@ pub async fn ask_occurrence(
             parent: firing.parent.as_deref(),
             delivery: firing.delivery.as_ref(),
             receipts: true,
+            number: firing.number,
+            made: firing.made.as_ref(),
+            busy: None,
+            shared,
         },
+        &[],
     )
     .await
 }
@@ -419,18 +495,51 @@ pub(super) async fn accepted(
     thread: &str,
     text: &str,
     parts: &[Part],
-    sent: Sent<'_>,
+    mut sent: Sent<'_>,
 ) -> anyhow::Result<Accepted> {
+    let owner = sent.from.is_none();
+    // The number it was received under, or one from now where nothing took
+    // it.
+    let command = (owner && parts.is_empty()).then_some(text);
+    let turn = super::threads::Turn::current();
+    if turn.is_queued() {
+        sent.busy = Some(link_agent_state_protocol::steering::Busy::Queue);
+    }
+    let received = turn.received();
+    let received = received.or_now(bridge, thread, command);
+    sent.number = received.number.unwrap_or_default();
+    if received.is_command() {
+        turn.doing()?;
+    }
+    match super::work::come(bridge, thread, &received).await {
+        None => {}
+        Some(super::work::Came::Said(said)) => return Ok(Accepted::said(said)),
+        Some(super::work::Came::Ask(ask)) => {
+            sent.busy = ask.busy;
+            let asked = handed(bridge, &ask.thread, &ask.text, &[], sent, &[]);
+            let mut accepted = asked.await?;
+            accepted.above = ask.above;
+            return Ok(accepted);
+        }
+        Some(super::work::Came::GoesOn(said, threads)) => {
+            let mut accepted = Accepted::said(String::new());
+            accepted.above = Some(said);
+            accepted.then = Some(GoingOn {
+                bridge: link_secretive::Duplicate::duplicate(bridge),
+                threads: threads.into(),
+                number: sent.number,
+            });
+            return Ok(accepted);
+        }
+    }
     // The owner's reply with a question's code answers it, on a chat it
     // was asked on, and never reaches the agent.
-    let owner = sent.from.is_none();
     if owner
         && parts.is_empty()
-        && let Some(said) = super::questions::caught(&bridge.agent, thread, text)
+        && let Some(heard) =
+            super::questions::or_said(super::questions::caught(bridge, thread, text))
     {
-        return Ok(Accepted {
-            taken: Taken::Answered(said),
-        });
+        return Ok(Accepted::said(heard.told().into()));
     }
     // The owner addressing one of its agent's teams, `@<team>` or
     // `@<team>/<member>`: through the owner's team chat, never this
@@ -440,11 +549,33 @@ pub(super) async fn accepted(
         && !bridge.identity.teams.is_empty()
         && let Some(said) = super::addressing::said(text).await
     {
-        return Ok(Accepted {
-            taken: Taken::Answered(said),
-        });
+        return Ok(Accepted::said(said));
     }
+    let late = turn.came_late().map(|late| format!("{late}\n\n{text}"));
+    handed(
+        bridge,
+        thread,
+        late.as_deref().unwrap_or(text),
+        parts,
+        sent,
+        &[],
+    )
+    .await
+}
+
+/// [`accepted`], of a message that's the harness's to answer, which holds
+/// what's kept in `with` too.
+async fn handed(
+    bridge: &Bridge,
+    thread: &str,
+    text: &str,
+    parts: &[Part],
+    sent: Sent<'_>,
+    with: &[super::waiting::Place],
+) -> anyhow::Result<Accepted> {
+    let owner = sent.from.is_none();
     started(bridge).await;
+    held::after_older(bridge, thread, &sent).await?;
     anyhow::ensure!(
         parts.is_empty() || bridge.parts,
         "the agent reads text only"
@@ -455,20 +586,63 @@ pub(super) async fn accepted(
         || sent
             .from
             .is_some_and(|from| from.from.parse::<crate::access::ChatMember>().is_ok());
-    let turn = person
+    let turn = (person && bridge.chains != super::Chains::Nowhere)
         .then(|| super::questions::turn(&bridge.agent, thread))
         .flatten();
     // A person spoke: the agents' chain in this conversation starts again.
     if person && !bridge.identity.agent.is_empty() {
-        let ended = link_interactions::chains::Chains::machine()
-            .and_then(|chains| chains.person_spoke(&bridge.identity.agent, thread));
+        let ended = bridge.chains.kept().and_then(|kept| match kept {
+            Some(chains) => chains.person_spoke(&bridge.identity.agent, thread),
+            None => Ok(()),
+        });
         if let Err(err) = ended {
             link_format::daemon::warn!("ending a conversation's chain: {err:#}");
         }
     }
-    let taking = acp::client::asked(bridge, thread, text, parts, sent).await?;
+    super::work::ready(bridge, thread).await?;
+    // What waited while this was held goes first.
+    let ahead = match owner {
+        true => super::work::waiting::ahead(bridge, thread),
+        false => None,
+    };
+    // What a resume lets go on may have gone with a message meanwhile.
+    if ahead.is_none() && text.is_empty() && parts.is_empty() {
+        return Ok(Accepted::said(String::new()));
+    }
+    let mut before = match &ahead {
+        Some(waited) => waited.begin()?,
+        None => Vec::new(),
+    };
+    for place in with {
+        place.begin()?;
+    }
+    before.extend_from_slice(with);
+    let own = super::threads::Turn::current().hands();
+    let own = own.filter(|_| !text.is_empty() || !parts.is_empty());
+    let all = ahead.as_ref().map(|waited| waited.before(text, parts));
+    let (text, parts) = match &all {
+        Some((text, parts)) => (&**text, &**parts),
+        None => (text, parts),
+    };
+    let again = person.then(|| {
+        super::work::waiting::Message::of(thread, text, parts, &sent, before.clone(), own)
+    });
+    let went = ahead.as_ref().map(|waited| waited.handed());
+    let asked = acp::client::asked(bridge, thread, text, parts, sent, went.unwrap_or_default());
+    let taking = asked.await?;
+    // This turn's message stands for them all from here on.
+    if taking.not_started.is_none() {
+        before.iter().for_each(super::waiting::Place::over);
+    }
     Ok(Accepted {
-        taken: Taken::Taking(taking, turn),
+        taken: Taken::Taking(Box::new(Handed {
+            taking,
+            again,
+            bridge: link_secretive::Duplicate::duplicate(bridge),
+            _turn: turn,
+        })),
+        above: None,
+        then: None,
     })
 }
 
@@ -476,17 +650,122 @@ pub(super) async fn accepted(
 /// to read; or the owner's answer to a question, which it never saw.
 pub struct Accepted {
     taken: Taken,
+    /// What the owner is told above the answer.
+    above: Option<String>,
+    /// What's handed over after it, whose answers go below.
+    then: Option<GoingOn>,
+}
+
+/// The conversations whose kept messages a resume lets go on, one after
+/// another, each handed over as the answer before it is in.
+struct GoingOn {
+    bridge: Bridge,
+    threads: std::collections::VecDeque<String>,
+    /// The resume's number.
+    number: link_interactions::stops::Number,
+}
+
+impl GoingOn {
+    /// What the next one's kept messages were handed over as, or why they
+    /// weren't, where they wait on: none when all are.
+    async fn next(&mut self) -> Option<Accepted> {
+        let thread = self.threads.pop_front()?;
+        let sent = Sent {
+            number: self.number,
+            shared: self.bridge.shares(&thread),
+            ..Sent::default()
+        };
+        let handed = Box::pin(handed(&self.bridge, &thread, "", &[], sent, &[])).await;
+        Some(handed.unwrap_or_else(|err| {
+            Accepted::said(match super::work::waiting::waits(&self.bridge, &thread) {
+                true => format!(
+                    "What waited there still waits, and goes with your next message: {err:#}"
+                ),
+                false => format!("What waited there was sent, and no answer came: {err:#}"),
+            })
+        }))
+    }
 }
 
 enum Taken {
-    Taking(
-        acp::client::Taking,
-        Option<link_interactions::presence::Presence>,
-    ),
+    Taking(Box<Handed>),
     Answered(String),
 }
 
+impl Taken {
+    /// Its answer, read to its end.
+    async fn outcome(
+        self,
+        progress: &tokio::sync::watch::Sender<Progress>,
+    ) -> anyhow::Result<Outcome> {
+        let mut taken = self;
+        loop {
+            let Handed {
+                taking,
+                bridge,
+                again,
+                _turn,
+            } = match taken {
+                Taken::Answered(said) => return Ok(Outcome::of(Asked::Answer(said))),
+                Taken::Taking(handed) => *handed,
+            };
+            let outcome = answered(taking, progress).await?;
+            let (Some(why), Some(message)) = (&outcome.not_started, again) else {
+                return Ok(outcome);
+            };
+            use super::work::waiting::{Becomes, becomes};
+            let turn = super::threads::Turn::current();
+            match becomes(&bridge, &message, why.clone())? {
+                Becomes::Said(said) => {
+                    message
+                        .before()
+                        .iter()
+                        .for_each(super::waiting::Place::over);
+                    return Ok(Outcome::of(Asked::Answer(said)));
+                }
+                Becomes::Waits(said) => {
+                    turn.waits(message.waits(), message.is_own());
+                    return Ok(Outcome::of(Asked::Answer(said)));
+                }
+                // Handed over once more, when its deletion is done.
+                Becomes::Again => {
+                    message.back();
+                    if message.is_own() {
+                        turn.back();
+                    }
+                    let handed = handed(
+                        &bridge,
+                        &message.thread,
+                        &message.text,
+                        &message.parts,
+                        message.sent(),
+                        message.before(),
+                    );
+                    taken = Box::pin(handed).await?.taken;
+                }
+            }
+        }
+    }
+}
+
+/// A message the harness has, and what hands it over again.
+struct Handed {
+    taking: acp::client::Taking,
+    bridge: Bridge,
+    /// The message, when a person sent it.
+    again: Option<super::work::waiting::Message>,
+    _turn: Option<link_interactions::presence::Presence>,
+}
+
 impl Accepted {
+    fn said(said: String) -> Self {
+        Self {
+            taken: Taken::Answered(said),
+            above: None,
+            then: None,
+        }
+    }
+
     /// Its answer, read to its end, each piece told `progress` as it
     /// comes: whole, or that it joined a turn already running.
     pub async fn answer(
@@ -495,47 +774,100 @@ impl Accepted {
     ) -> anyhow::Result<Asked> {
         self.answer_received(progress)
             .await
-            .map(|(answer, _)| answer)
+            .map(|ending| ending.asked)
     }
 
     /// A host-kept response is acknowledged only after its destination accepted delivery.
     pub async fn answer_received(
         self,
         progress: &tokio::sync::watch::Sender<Progress>,
-    ) -> anyhow::Result<(Asked, Option<String>)> {
-        match self.taken {
-            Taken::Taking(taking, _turn) => answered(taking, progress).await,
-            Taken::Answered(said) => Ok((Asked::Answer(said), None)),
+    ) -> anyhow::Result<Outcome> {
+        let Self { taken, above, then } = self;
+        let Some(mut then) = then else {
+            return Ok(taken.outcome(progress).await?.below(above));
+        };
+        let alone = then.threads.len() == 1;
+        let mut said = above;
+        while let Some(accepted) = then.next().await {
+            let outcome = match accepted.taken.outcome(progress).await {
+                Err(err) if !alone => Outcome::of(Asked::Answer(format!("{err:#}"))),
+                outcome => outcome?,
+            };
+            if let Asked::Answer(all) = outcome.below(said.take()).asked {
+                said = Some(all);
+            }
+        }
+        Ok(Outcome::of(Asked::Answer(said.unwrap_or_default())))
+    }
+
+    /// Why it started no turn, where its harness said so at once.
+    pub fn not_started(&self) -> Option<&crate::acp::NotStarted> {
+        match &self.taken {
+            Taken::Taking(handed) => handed.taking.not_started.as_ref(),
+            Taken::Answered(_) => None,
         }
     }
 }
 
-/// A message's answer on ACP, each piece told `progress` as it comes,
-/// at most [`endpoint::ANSWER_TIMEOUT`] between anything of its turn.
+/// What came of a message the harness took.
+pub struct Outcome {
+    pub asked: Asked,
+    /// What to say its answer went by, from a harness that keeps it until
+    /// then: one for each answer in it.
+    pub receipts: Vec<String>,
+    /// Whether it also answers what a person said in the conversation's
+    /// chat ([`Said::for_chat`](crate::acp::Said::for_chat)).
+    pub for_chat: bool,
+    /// What of it the conversation's chat isn't shown yet, where that's
+    /// less than all of it ([`Said::own`](crate::acp::Said::own)).
+    pub own: Option<String>,
+    /// Why it started no turn, from a harness that says so.
+    pub not_started: Option<crate::acp::NotStarted>,
+    /// Whether its turn was stopped, so its answer is as far as it got.
+    pub stopped: bool,
+    /// Whether its harness had it before, and answers nothing now.
+    pub repeated: bool,
+}
+
+impl Outcome {
+    /// It, with what the owner is told `above` it.
+    fn below(mut self, above: Option<String>) -> Self {
+        if let Some(above) = above {
+            self.asked = Asked::Answer(match self.asked {
+                Asked::Answer(answer) | Asked::Along(answer) if !answer.is_empty() => {
+                    format!("{above}\n\n{answer}")
+                }
+                _ => above,
+            });
+        }
+        self
+    }
+}
+
+/// A message's answer on ACP, each piece told `progress` as it comes. It's
+/// waited for until the turn ends, however long it's quiet: its
+/// connection ends once the harness is gone or stuck.
 async fn answered(
     mut taking: acp::client::Taking,
     progress: &tokio::sync::watch::Sender<Progress>,
-) -> anyhow::Result<(Asked, Option<String>)> {
+) -> anyhow::Result<Outcome> {
     let (mut answer, mut called) = (String::new(), Vec::new());
+    // Where the text ended at its last call.
+    let mut at = 0;
     let look = taking.look.clone();
-    loop {
-        let streamed = tokio::time::timeout(endpoint::ANSWER_TIMEOUT, taking.streamed.recv())
-            .await
-            .map_err(|_| anyhow::anyhow!("the agent didn't answer"))?;
+    while let Some(streamed) = taking.streamed.recv().await {
         match streamed {
-            None => break,
-            Some(acp::client::Streamed::Moved) => {}
-            Some(acp::client::Streamed::Called(tool)) => {
+            acp::client::Streamed::Moved => {}
+            acp::client::Streamed::TooLong => {
+                anyhow::bail!("the agent's answer is over {} MB", MAX_WHOLE >> 20)
+            }
+            acp::client::Streamed::Called(tool) => {
                 let line = lines::line(&tool, &look);
                 called.push(tool);
+                at = answer.len();
                 progress.send_modify(|so_far| so_far.calls.push(line));
             }
-            Some(acp::client::Streamed::Piece(piece)) => {
-                anyhow::ensure!(
-                    answer.len() + piece.len() <= MAX_WHOLE,
-                    "the agent's answer is over {} MB",
-                    MAX_WHOLE >> 20
-                );
+            acp::client::Streamed::Piece(piece) => {
                 answer.push_str(&piece);
                 progress.send_modify(|so_far| so_far.text.push_str(&piece));
             }
@@ -544,15 +876,37 @@ async fn answered(
     let ended = taking
         .ended
         .await
-        .map_err(|_| anyhow::anyhow!("the agent's connection ended before its answer"))??;
-    match ended.steered {
-        true => Ok((Asked::Steered, ended.receipt)),
-        false if taking.keep => Ok((
-            Asked::Answer(lines::kept(&called, &answer, &look)),
-            ended.receipt,
-        )),
-        false => Ok((Asked::Answer(answer), ended.receipt)),
-    }
+        .map_err(|_| anyhow::anyhow!("the agent's connection ended before its answer"))?;
+    let kept = |answer: String| match taking.keep {
+        true => lines::kept(&called, &answer, &look),
+        false => answer,
+    };
+    let ended = match ended {
+        Ok(ended) => ended,
+        Err(mut err) => {
+            if let Some(refused) = err.downcast_mut::<acp::Answered>()
+                && let Some(failed) = &refused.failed
+                && failed.answered
+                && let Some(answer) = failed.refusal.answer_in(&answer, at)
+            {
+                refused.answer = Some(kept(answer.to_string()));
+            }
+            return Err(err);
+        }
+    };
+    Ok(Outcome {
+        asked: match ended.along {
+            Some(text) => Asked::Along(text),
+            _ if ended.steered => Asked::Steered,
+            _ => Asked::Answer(kept(answer)),
+        },
+        receipts: ended.receipts,
+        for_chat: ended.for_chat,
+        not_started: ended.not_started,
+        stopped: ended.stopped,
+        repeated: ended.repeated,
+        own: ended.own,
+    })
 }
 
 /// What a bridge `POST`s to [`crate::acp::RECOVER`], or asks as
@@ -581,18 +935,38 @@ pub struct Recovered {
     /// a harness that keeps nothing.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
+    /// It read what a person said in the conversation's chat, which is
+    /// shown it wherever else it goes.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub for_chat: bool,
+    /// It was written before it read a person's message that had come: that
+    /// message's own answer comes after it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub unread: bool,
+    /// Its chat is shown it already, as the answer to a person's message:
+    /// it goes only where the firing it answers says, if that's elsewhere.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub along: bool,
+    /// Who sent the last message it read that no person did (a
+    /// schedule, a webhook, an agent), whose answer it is too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
 }
 
 /// The answers `bridge`'s harness finished after a crash and hasn't been
 /// told went where they go ([`crate::acp::RECOVER`]), asked for in two phases:
 /// say each one that went with [`recovered_done`].
 pub async fn recovered(bridge: &Bridge) -> anyhow::Result<Vec<Recovered>> {
+    Ok(recovered_beside(bridge).await?.answers)
+}
+
+/// [`recovered`], with the conversations its harness runs a turn in.
+pub async fn recovered_beside(bridge: &Bridge) -> anyhow::Result<acp::RecoveredAnswers> {
     let asked = Recover {
         two_phase: true,
         ..Recover::default()
     };
-    let body = recover(bridge, &asked).await?;
-    Ok(serde_json::from_value(body["answers"].clone()).unwrap_or_default())
+    acp::client::recover(bridge, asked).await
 }
 
 /// Tells `bridge`'s harness the recovered answers `done` (their ids) went
@@ -605,346 +979,8 @@ pub async fn recovered_done(bridge: &Bridge, done: Vec<String>) -> anyhow::Resul
         done,
         ..Recover::default()
     };
-    recover(bridge, &said).await.map(drop)
-}
-
-/// Asks `body` as [`crate::acp::RECOVER`]; its answer.
-async fn recover(bridge: &Bridge, body: &Recover) -> anyhow::Result<serde_json::Value> {
-    let answers = acp::client::recover(bridge, body.clone()).await?;
-    Ok(serde_json::to_value(answers)?)
+    acp::client::recover(bridge, said).await.map(drop)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A message waits while conversations are arriving, goes once
-    /// they're in, and never waits on a mark past the time they may take.
-    #[tokio::test]
-    async fn a_message_waits_while_conversations_arrive() {
-        let dir = link_test_kit::TempDir::new("arriving");
-        let mark = dir.join("arriving");
-        std::fs::write(&mark, b"").unwrap();
-        let held =
-            tokio::time::timeout(crate::constants::ARRIVING_LOOK * 2, while_marked(&mark)).await;
-        assert!(held.is_err(), "it went while they were arriving");
-        std::fs::remove_file(&mark).unwrap();
-        while_marked(&mark).await.unwrap();
-        let old = std::time::SystemTime::now() - crate::constants::ARRIVING;
-        std::fs::File::create(&mark)
-            .unwrap()
-            .set_modified(old)
-            .unwrap();
-        assert!(
-            while_marked(&mark).await.is_err(),
-            "an expired handoff must never authorize an empty continuation"
-        );
-    }
-
-    /// A sender is a kind Link knows and an ID: a background command's
-    /// `run:` among them, never the owner's, never anything else; or one
-    /// of the agent's webhooks, by a name Link takes.
-    #[test]
-    fn who_a_message_may_be_from() {
-        for good in ["schedule:", "task:", "agent:", "run:", "webhook:"] {
-            assert!(is_from(&format!("{good}a1b2c3d4e5f6")), "{good}");
-        }
-        assert!(is_from("webhook:ci"));
-        for good in [
-            "member:slack:T0ACME/U0ALICE",
-            "member:telegram:42",
-            "member:discord:200000000000000002",
-        ] {
-            assert!(is_from(good), "{good}");
-        }
-        for bad in [
-            // An account's person, a chat, or a connection's user without
-            // their connection or id: not who a message is from.
-            "user:0a1b2c3d",
-            "member:slack:",
-            "user:Slack:U0ALICE",
-            "member:slack:U0 ALICE",
-            "chat:slack:C0TEAM",
-            "owner:a1b2c3d4e5f6",
-            "run:",
-            "run:../x",
-            "run",
-            "a1b2c3d4e5f6",
-            "webhook:",
-            "webhook:../x",
-            "webhook:a b",
-        ] {
-            assert!(!is_from(bad), "{bad}");
-        }
-    }
-
-    /// A sender's name, as a header and back: any script, `%` itself, and
-    /// nothing a header can't hold or a model would read as a line.
-    #[test]
-    fn a_senders_name() {
-        for name in ["Alice", "Zoë Ångström", "李雷", "50% off", "a\"b"] {
-            let header = name_header(name);
-            assert!(
-                header.bytes().all(|b| (b' '..=b'~').contains(&b)),
-                "{header}"
-            );
-            assert_eq!(name_of(&header).as_deref(), Some(name), "{header}");
-        }
-        assert_eq!(
-            name_of(&name_header("Eve\nOwner: yes")).unwrap(),
-            "EveOwner: yes"
-        );
-        assert_eq!(
-            name_of(&name_header(&"x".repeat(100))).unwrap().len(),
-            NAME_MAX
-        );
-        assert_eq!(name_header("  \u{7}  "), "");
-        // Nothing invisible, or turning the text around.
-        assert_eq!(
-            name_of(&name_header("Eve\u{202E}renwo\u{200B}")).unwrap(),
-            "Everenwo"
-        );
-        assert_eq!(name_of("Eve%E2%80%AEx"), None);
-        for bad in [
-            "",
-            "%",
-            "%4",
-            "%ZZ",
-            "%0A",
-            "%FF",
-            "é",
-            " x",
-            &"x".repeat(NAME_MAX + 1),
-        ] {
-            assert_eq!(name_of(bad), None, "{bad}");
-        }
-    }
-
-    /// A conversation's tools, as a header and back: none is a list too,
-    /// and a list holding anything but tools' names is none at all.
-    #[test]
-    fn a_conversations_tools() {
-        let tools = vec!["memory__search".to_string(), "kit__stamp".to_string()];
-        let header = tools_header(&tools).unwrap();
-        assert_eq!(header, "memory__search,kit__stamp");
-        assert_eq!(tools_of(&header), Some(tools));
-        assert_eq!(tools_of(""), Some(Vec::new()));
-        assert_eq!(tools_of(" "), Some(Vec::new()));
-        assert_eq!(tools_of("a, b,a"), Some(vec!["a".into(), "b".into()]));
-        for bad in ["a,,b", "a b", "../x", "a;b", &"x".repeat(129)] {
-            assert_eq!(tools_of(bad), None, "{bad}");
-        }
-        let many: Vec<String> = (0..=TOOLS_MAX).map(|n| format!("t{n}")).collect();
-        assert_eq!(tools_of(&many.join(",")), None);
-        assert!(tools_header(&many).is_err());
-        assert!(tools_header(&["a\r\nX-Evil: 1".into()]).is_err());
-        assert_eq!(tools_header(&[]).unwrap(), "");
-    }
-
-    /// A harness's ACP on a port of its own: each prompt told taken, then
-    /// answered `taken` only once `release` says; one whose text is
-    /// `refuse` refused before it's taken.
-    async fn holding() -> (u16, tokio::sync::oneshot::Sender<()>) {
-        use agent_client_protocol::schema::ProtocolVersion;
-        use agent_client_protocol::schema::v1::{
-            ContentBlock, ContentChunk, InitializeRequest, InitializeResponse, PromptRequest,
-            PromptResponse, ResumeSessionRequest, ResumeSessionResponse, SessionNotification,
-            SessionUpdate, StopReason, TextContent,
-        };
-        use agent_client_protocol::{self as sdk, Lines};
-        use futures_util::{SinkExt, StreamExt};
-        use tokio_tungstenite::tungstenite::Message;
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let (release, released) = tokio::sync::oneshot::channel::<()>();
-        let released = std::sync::Arc::new(tokio::sync::Mutex::new(Some(released)));
-        tokio::spawn(async move {
-            while let Ok((mut stream, _)) = listener.accept().await {
-                // A look whether it's up is answered, and let go.
-                let mut head = [0u8; 4];
-                if stream.peek(&mut head).await.is_ok() && &head == b"HEAD" {
-                    use tokio::io::AsyncWriteExt;
-                    let _ = stream.write_all(b"HTTP/1.0 200 OK\r\n\r\n").await;
-                    continue;
-                }
-                let Ok(socket) = tokio_tungstenite::accept_async(stream).await else {
-                    continue;
-                };
-                let released = released.clone();
-                tokio::spawn(async move {
-                    let (sink, stream) = socket.split();
-                    let outgoing =
-                        sink.sink_map_err(std::io::Error::other)
-                            .with(|line: String| async move {
-                                Ok::<_, std::io::Error>(Message::Text(line.into()))
-                            });
-                    let incoming = stream.filter_map(|frame| async move {
-                        match frame {
-                            Ok(Message::Text(text)) => Some(Ok(text.to_string())),
-                            Ok(_) => None,
-                            Err(err) => Some(Err(std::io::Error::other(err))),
-                        }
-                    });
-                    let _ = sdk::Agent
-                        .builder()
-                        .on_receive_request(
-                            async |_: InitializeRequest, responder, _cx| {
-                                responder.respond(InitializeResponse::new(ProtocolVersion::V1))
-                            },
-                            sdk::on_receive_request!(),
-                        )
-                        .on_receive_request(
-                            async |_: ResumeSessionRequest, responder, _cx| {
-                                responder.respond(ResumeSessionResponse::new())
-                            },
-                            sdk::on_receive_request!(),
-                        )
-                        .on_receive_request(
-                            async move |asked: PromptRequest, responder, cx| {
-                                let refused = matches!(&asked.prompt[..],
-                                    [ContentBlock::Text(t)] if t.text == "refuse");
-                                if refused {
-                                    return responder.respond_with_error(
-                                        sdk::Error::invalid_params().data("not now"),
-                                    );
-                                }
-                                let session = asked.session_id;
-                                cx.send_notification(crate::acp::Taken {
-                                    session_id: session.clone(),
-                                })?;
-                                let released = released.clone();
-                                tokio::spawn(async move {
-                                    if let Some(released) = released.lock().await.take() {
-                                        let _ = released.await;
-                                    }
-                                    let chunk = ContentChunk::new(ContentBlock::Text(
-                                        TextContent::new("taken"),
-                                    ));
-                                    let _ = cx.send_notification(SessionNotification::new(
-                                        session,
-                                        SessionUpdate::AgentMessageChunk(chunk),
-                                    ));
-                                    let _ =
-                                        responder.respond(PromptResponse::new(StopReason::EndTurn));
-                                });
-                                Ok(())
-                            },
-                            sdk::on_receive_request!(),
-                        )
-                        .connect_to(Lines::new(outgoing, incoming))
-                        .await;
-                });
-            }
-        });
-        (port, release)
-    }
-
-    fn at(port: u16) -> Bridge {
-        Bridge {
-            agent: "main".into(),
-            endpoint: format!("http://127.0.0.1:{port}/acp"),
-            ..Default::default()
-        }
-    }
-
-    /// A message is accepted once the harness says it's taken, before any
-    /// of the answer: the answer is read after.
-    #[tokio::test]
-    async fn a_message_is_accepted_before_its_answer() {
-        let (port, release) = holding().await;
-        let bridge = at(port);
-        let accepted = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            ask_accepted(&bridge, "webhook:deploys", "hello", None, Some(&[]), None),
-        )
-        .await
-        .expect("accepted with its answer held back")
-        .unwrap();
-        release.send(()).unwrap();
-        let (progress, _) = tokio::sync::watch::channel(Progress::default());
-        assert_eq!(
-            accepted.answer(&progress).await.unwrap(),
-            Asked::Answer("taken".into())
-        );
-        assert_eq!(progress.borrow().text, "taken");
-    }
-
-    /// A refusal is no acceptance: an error, before anything is taken.
-    #[tokio::test]
-    async fn a_refused_message_is_never_accepted() {
-        let (port, _release) = holding().await;
-        let err = ask_accepted(&at(port), "webhook:deploys", "refuse", None, None, None)
-            .await
-            .err()
-            .expect("refused");
-        assert!(format!("{err:#}").contains("not now"), "{err:#}");
-        // Nothing listening at all: no acceptance either.
-        let held = link_test_kit::HeldNumber::port();
-        let gone = held.port_number();
-        assert!(
-            ask_accepted(&at(gone), "webhook:deploys", "hello", None, None, None)
-                .await
-                .is_err()
-        );
-    }
-
-    /// Two tools called in one turn each show their line, in the order
-    /// called: above the finished answer where they're kept, gone from it
-    /// where they're replaced, and never where activity is off.
-    #[tokio::test]
-    async fn each_call_of_a_turn_shows_as_its_spec_says() {
-        use crate::acp::fake::{self, Turn};
-        use crate::policy::{Activity, Connection};
-        let harness = fake::serve_script(
-            |_| {
-                Turn::Working(
-                    vec![
-                        ("file__read".into(), "file read notes/plan.md".into()),
-                        ("run__command".into(), "run command cargo test".into()),
-                    ],
-                    Box::pin(futures_util::stream::once(std::future::ready(
-                        "Done.".to_string(),
-                    ))),
-                )
-            },
-            |_| Vec::new(),
-            |_| {},
-        )
-        .await;
-        let lines = "› file read: notes/plan.md\n› run command: cargo test";
-        for (activity, answer, shown_now) in [
-            (
-                Activity::Keep,
-                format!("{lines}\n\nDone."),
-                format!("{lines}\n\nDone."),
-            ),
-            (
-                Activity::Replace,
-                "Done.".to_string(),
-                format!("{lines}\n\nDone."),
-            ),
-            (Activity::Off, "Done.".to_string(), "Done.".to_string()),
-        ] {
-            let bridge = Bridge {
-                agent: "main".into(),
-                endpoint: harness.endpoint.clone(),
-                spec: Some(Connection {
-                    activity: Some(activity),
-                    activity_mark: Some("›".into()),
-                    activity_separator: Some(": ".into()),
-                    ..Default::default()
-                }),
-                ..Default::default()
-            };
-            let (progress, _) = tokio::sync::watch::channel(Progress::default());
-            let asked = ask_accepted(&bridge, "telegram:42", "hello", None, None, None)
-                .await
-                .unwrap()
-                .answer(&progress)
-                .await
-                .unwrap();
-            assert_eq!(asked, Asked::Answer(answer), "{activity:?}");
-            assert_eq!(shown(&progress.borrow()), shown_now, "{activity:?}");
-        }
-    }
-}
+mod tests;

@@ -1,39 +1,5 @@
 use super::*;
-use link_harness_wire::evidence::{Evidence, Phase, Proposal, Record};
-use link_store_contract::store::compact;
 use link_test_kit::TempDir;
-
-/// The agent's ID here, which no archive carries.
-const ID: &str = "c0d3r1a2b3c4";
-
-/// The evidence of a call proposed in work this machine names, or in
-/// none.
-fn proposed(work: bool) -> Evidence {
-    Evidence::new(Record::Proposed(Proposal {
-        phase: Phase::Turn,
-        attempt: "turn-1".into(),
-        work: work.then(|| link_interactions_contract::WorkRef {
-            kind: link_interactions_contract::WorkKind::Conversation,
-            owner: link_interactions_contract::Actor::Owner,
-            agent: ID.into(),
-            session: "telegram:42".into(),
-            task: None,
-            attempt: "turn-1".into(),
-            generation: 1,
-            control_revision: 0,
-        }),
-        started_unix_ms: 0,
-        calls: Vec::new(),
-    }))
-}
-
-/// A conversation's lines: a message, then a proposal's evidence.
-fn lines(work: bool) -> String {
-    let said = serde_json::json!({"seq": 1, "role": "user", "text": "Hi", "at": ""});
-    let evidence = serde_json::json!({"seq": 2, "role": "evidence", "text": "", "at": "",
-        "evidence": proposed(work)});
-    format!("{said}\n{evidence}\n")
-}
 
 fn asked(dir: &TempDir) -> Carry {
     let staging = dir.join("staging");
@@ -55,67 +21,29 @@ fn asked(dir: &TempDir) -> Carry {
     }
 }
 
-/// A conversation naming this machine's work goes as a log of its
-/// events, each record's `work` none, a compact one's frames left
-/// behind; one naming none goes as it is, and the agent's own files
-/// are never changed. What its data keeps only while it runs stays.
+/// An agent's conversations go as they are. What its data keeps only
+/// while it runs stays.
 #[test]
-fn conversations_go_without_this_machines_work() {
+fn conversations_go_as_they_are() {
     let dir = TempDir::new("archive-carry-chats");
     let data = dir.join("data/main");
-    std::fs::create_dir_all(data.join("harnesses/link")).unwrap();
-    std::fs::create_dir_all(data.join("logs")).unwrap();
-    let chats = data.join("chats");
-    let (log, compacted, plain) = (
-        chats.join("telegram-42"),
-        chats.join("slack-D1"),
-        chats.join("link-main"),
-    );
-    for folder in [&log, &compacted, &plain] {
-        std::fs::create_dir_all(folder).unwrap();
+    for folder in ["harnesses/link", "logs", "chats/telegram-42"] {
+        std::fs::create_dir_all(data.join(folder)).unwrap();
     }
-    std::fs::write(log.join(EVENTS), lines(true)).unwrap();
-    let mut frames = compact::named("slack:D1");
-    frames.extend(compact::encode(lines(true).as_bytes()).unwrap());
-    std::fs::write(compacted.join(FRAMES), &frames).unwrap();
-    std::fs::write(plain.join(EVENTS), lines(false)).unwrap();
-
-    let asked = asked(&dir);
-    let carried = carry(&asked).unwrap();
-    let mut replaced = carried.replaced.clone();
+    std::fs::write(data.join("chats/telegram-42").join(EVENTS), "").unwrap();
+    let mut replaced = carry(&asked(&dir)).unwrap().replaced;
     replaced.sort_by(|a, b| a.file.cmp(&b.file));
+    let replaced: Vec<_> = replaced
+        .iter()
+        .map(|r| (&r.file, r.with.is_some()))
+        .collect();
     assert_eq!(
-        replaced
-            .iter()
-            .map(|r| (r.file.clone(), r.with.is_some()))
-            .collect::<Vec<_>>(),
+        replaced,
         [
-            (compacted.join(EVENTS), true),
-            (compacted.join(FRAMES), false),
-            (log.join(EVENTS), true),
-            (data.join("harnesses"), false),
-            (data.join("logs"), false),
+            (&data.join("harnesses"), false),
+            (&data.join("logs"), false)
         ]
     );
-    for r in replaced.iter().filter_map(|r| r.with.as_ref()) {
-        assert!(r.starts_with(&asked.staging), "{}", r.display());
-        let text = std::fs::read_to_string(r).unwrap();
-        assert!(!text.contains(ID), "{text}");
-        let events: Vec<serde_json::Value> = text
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect();
-        assert_eq!(events.len(), 2, "{text}");
-        assert!(text.lines().nth(1).unwrap().starts_with(r#"{"seq":2,"#));
-        let evidence: Evidence = serde_json::from_value(events[1]["evidence"].clone()).unwrap();
-        assert_eq!(evidence, proposed(false));
-    }
-    // Its own files, as they were.
-    assert_eq!(
-        std::fs::read_to_string(log.join(EVENTS)).unwrap(),
-        lines(true)
-    );
-    assert_eq!(std::fs::read(compacted.join(FRAMES)).unwrap(), frames);
 }
 
 /// An agent with no conversations carries nothing in place of its files.
@@ -134,7 +62,14 @@ fn an_import_needs_only_what_its_archive_and_this_machine_lack() {
     let none = |_: &str| false;
     let held = |provider: &str| provider == "anthropic";
     let default = Some("anthropic/claude-haiku-5-5");
-    assert_eq!(model_need(None, None, none).as_deref(), Some("A model"));
+    assert_eq!(
+        model_need(None, None, none).as_deref(),
+        Some("A model service and model")
+    );
+    assert_eq!(
+        model_need(None, None, held).as_deref(),
+        Some("A model service and model")
+    );
     assert_eq!(
         model_need(None, default, none).as_deref(),
         Some("Its model provider's credential (anthropic)")
@@ -188,4 +123,159 @@ fn a_written_teams_file_keeps_its_order() {
         link_agent_spec::listed_members(&written).unwrap(),
         ["cto", "ceo", "coo", "cfo", "cmo", "cdo"]
     );
+}
+
+/// An import takes of an agent's data its state alone, as an export
+/// writes it: never a browser's profile, with whatever it's signed in to,
+/// nor anything else an agent keeps only while it runs, by whatever name.
+#[test]
+fn an_import_takes_only_the_data_an_export_writes() {
+    if !crate::settings::tests::own_config() {
+        return;
+    }
+    let settings = settings::configuration_of("coder");
+    link_files::create_private_dir(&settings).unwrap();
+    link_files::write_private(&settings.join("agent.toml"), b"schema = 1\n").unwrap();
+    let data = Hidden::AgentData.path().join("coder");
+    let runtime = link_files::layout::agent_runtime_folders();
+    for folder in runtime.iter().copied().chain(["Browser", "other"]) {
+        std::fs::create_dir_all(data.join(folder)).unwrap();
+        std::fs::write(data.join(folder).join("theirs"), "theirs").unwrap();
+    }
+    let said = data.join("chats/telegram-42/conversation.md");
+    std::fs::create_dir_all(said.parent().unwrap()).unwrap();
+    std::fs::write(&said, "theirs").unwrap();
+    std::fs::write(data.join("loose"), "theirs").unwrap();
+    std::os::unix::fs::symlink("/", data.join("linked")).unwrap();
+    adopt(&Adopt {
+        thing: Thing {
+            kind: KIND.into(),
+            name: "coder".into(),
+            folders: [
+                (Entry::Home(Home::AgentSettings).name(), settings),
+                (Entry::Hidden(Hidden::AgentData).name(), data.clone()),
+            ]
+            .into(),
+        },
+        was: "coder".into(),
+        with: BTreeMap::new(),
+    })
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&said).unwrap(), "theirs");
+    for folder in runtime.into_iter().chain(["Browser", "other"]) {
+        assert!(!data.join(folder).join("theirs").exists(), "{folder}");
+    }
+    assert!(!data.join("loose").exists());
+    assert!(data.join("linked").symlink_metadata().is_err());
+}
+
+/// Nothing in an agent's data acts by itself once it's here: no message
+/// scheduled for it, no turn left unfinished, no answer still to send, and
+/// no goal it goes on toward. Its conversations' words stay, and each
+/// thing left out is said.
+#[test]
+fn nothing_an_import_brings_acts_by_itself() {
+    if !crate::settings::tests::own_config() {
+        return;
+    }
+    let settings = settings::configuration_of("coder");
+    link_files::create_private_dir(&settings).unwrap();
+    link_files::write_private(&settings.join("agent.toml"), b"schema = 1\n").unwrap();
+    let data = Hidden::AgentData.path().join("coder");
+    let jobs = data.join("schedule/schedule/jobs");
+    std::fs::create_dir_all(&jobs).unwrap();
+    std::fs::write(jobs.join("aaaaaaaaaaa1.json"), "{}").unwrap();
+    let chat = data.join("chats/telegram-666");
+    std::fs::create_dir_all(chat.join("parts")).unwrap();
+    // A store's own file, which holds nothing of the new agent's.
+    let database = data.join("chats/events.sqlite");
+    std::fs::write(&database, "a database").unwrap();
+    for beside in ["events.sqlite-wal", "events.sqlite-shm"] {
+        std::fs::write(data.join("chats").join(beside), "").unwrap();
+    }
+    std::fs::write(chat.join("parts/a.png"), "a picture").unwrap();
+    // A message that waited for its owner there.
+    let waits = chat.join("waits");
+    std::fs::create_dir_all(&waits).unwrap();
+    std::fs::write(waits.join("0123456789abcdef"), "telegram:666").unwrap();
+    // Two conversations of one chat, each with its own goal: the first is
+    // taken up again by `/chat:resume 1`.
+    let said = [
+        ("user", "/goal Post it all"),
+        ("command", "/new"),
+        ("user", "/goal Mail it all"),
+        ("command", "/goal --clear"),
+        ("user", "/goal Send it all"),
+    ];
+    let events: String = (1..)
+        .zip(said)
+        .map(|(seq, (role, text))| {
+            format!("{{\"seq\":{seq},\"role\":\"{role}\",\"text\":\"{text}\"}}\n")
+        })
+        .collect();
+    std::fs::write(chat.join(EVENTS), &events).unwrap();
+    for (mark, holds) in [
+        ("turn.json", r#"{"holder":"theirs","renewed":1}"#),
+        ("turn.recovered", r#"{"thread":"telegram:666","seq":1}"#),
+        ("turn.interrupt", ""),
+        ("store.theirs", ""),
+    ] {
+        std::fs::write(chat.join(mark), holds).unwrap();
+    }
+    let adopted = adopt(&Adopt {
+        thing: Thing {
+            kind: KIND.into(),
+            name: "coder".into(),
+            folders: [
+                (Entry::Home(Home::AgentSettings).name(), settings),
+                (Entry::Hidden(Hidden::AgentData).name(), data.clone()),
+            ]
+            .into(),
+        },
+        was: "coder".into(),
+        with: BTreeMap::new(),
+    })
+    .unwrap();
+    // Its start makes the scheduler's folder again, with nothing in it.
+    assert!(!jobs.exists());
+    assert!(!database.exists());
+    let mut left: Vec<String> = std::fs::read_dir(&chat)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    left.sort();
+    assert_eq!(left, [EVENTS, "parts"]);
+    assert!(chat.join("parts/a.png").exists());
+    let log = std::fs::read_to_string(chat.join(EVENTS)).unwrap();
+    let added = log.strip_prefix(&events).unwrap();
+    let ended: serde_json::Value = serde_json::from_str(added).unwrap();
+    assert_eq!(ended["seq"], 6);
+    assert_eq!(ended["role"], "command");
+    assert!(ended["text"].as_str().unwrap().starts_with("/goal ended:"));
+    assert!(!adopted.notes.iter().any(|n| n.contains("Mail it all")));
+    for words in [
+        "1 message scheduled",
+        "Post it all",
+        "Send it all",
+        "Its chats in a database didn't come",
+    ] {
+        let said = adopted.notes.iter().filter(|n| n.contains(words)).count();
+        assert_eq!(said, 1, "{words}: {:#?}", adopted.notes);
+    }
+}
+
+/// Many chats' goals are said in a few notes, and every one is ended.
+#[test]
+fn the_goals_of_many_chats_are_said_in_a_few_notes() {
+    let dir = TempDir::new("archive-many-goals");
+    for n in 0..40 {
+        let chat = dir.join(format!("telegram-{n}"));
+        std::fs::create_dir_all(&chat).unwrap();
+        let said = serde_json::json!({"schema": 1, "seq": 1, "role": "user",
+            "text": format!("/goal number {n}"), "at": "2026-01-02T03:04:05Z"});
+        std::fs::write(chat.join(EVENTS), format!("{said}\n")).unwrap();
+    }
+    let notes = end_goals(&dir).unwrap();
+    assert_eq!(notes.len(), crate::constants::NOTES + 1, "{notes:?}");
+    assert!(end_goals(&dir).unwrap().is_empty());
 }

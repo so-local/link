@@ -54,6 +54,8 @@ impl World {
             .env("PATH", format!("{}:/usr/bin:/bin", self.bin.display()))
             .env("LNK_EXE", &self.core)
             .env("ANTHROPIC_API_KEY", "sk-ant-test-key")
+            .env("HTTPS_PROXY", crate::common::UNREACHED)
+            .env("NO_PROXY", "")
             .stdin(Stdio::null())
             .output()
             .unwrap()
@@ -96,6 +98,8 @@ fn a_skill_is_added_to_the_agents_files() {
         "main",
         "--harness",
         "fake",
+        "--model.service",
+        "anthropic",
         "--foreground",
         "--no-sandbox",
         "--run.files",
@@ -109,7 +113,13 @@ fn a_skill_is_added_to_the_agents_files() {
     )
     .unwrap();
     let source = download.display().to_string();
+    // As the bridge last looked: the owner's own command needs no telling.
+    let told = world.home.join(".lnk/safe/agents/main/own-files.json");
+    let empty = r#"{"schema": 1, "sources": {"skills": {}}}"#;
+    std::fs::write(&told, empty).unwrap();
     let said = ok(&world.lnk(&["skill", "add", &source]));
+    let told = std::fs::read_to_string(&told).unwrap();
+    assert!(told.contains("skills/tides/SKILL.md"), "{told}");
     assert!(
         said.contains("Added skill tides in ~/Link/Agents/main/agent/skills/tides: Read a tide"),
         "{said}"
@@ -134,6 +144,20 @@ fn a_skill_is_added_to_the_agents_files() {
     let removed = ok(&world.lnk(&["skill", "remove", "tides"]));
     assert!(removed.contains("Removed skill tides"), "{removed}");
     assert!(!world.own().join("skills/tides").exists());
+    // Its folder has another name: that's the one that's settled.
+    let reef = world.own().join("skills/old-reef");
+    std::fs::create_dir_all(&reef).unwrap();
+    std::fs::write(
+        reef.join("SKILL.md"),
+        "---\nname: reef\ndescription: Reefs.\n---\n",
+    )
+    .unwrap();
+    let record = world.home.join(".lnk/safe/agents/main/own-files.json");
+    let told = r#"{"schema": 1, "sources": {"skills": {"skills/old-reef/SKILL.md": "1:a"}}}"#;
+    std::fs::write(&record, told).unwrap();
+    ok(&world.lnk(&["skill", "remove", "reef"]));
+    let told = std::fs::read_to_string(&record).unwrap();
+    assert!(!told.contains("old-reef"), "{told}");
     assert!(ok(&world.lnk(&["skill", "list"])).contains("There are no skills yet"));
     assert!(failed(&world.lnk(&["skill", "remove", "tides"])).contains("no skill tides"));
     assert!(failed(&world.lnk(&["skill", "remove", "../Home"])).contains("isn't a skill's name"));

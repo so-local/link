@@ -87,7 +87,10 @@ pub(super) fn query(id: u16, name: &str, qtype: u16) -> Vec<u8> {
 pub(super) fn random_id() -> u16 {
     let mut bytes = [0u8; 2];
     if let Ok(mut random) = std::fs::File::open("/dev/urandom") {
-        let _ = std::io::Read::read_exact(&mut random, &mut bytes);
+        link_format::Reported::reported(
+            std::io::Read::read_exact(&mut random, &mut bytes),
+            "read random bytes for a DNS request",
+        );
     }
     u16::from_ne_bytes(bytes)
 }

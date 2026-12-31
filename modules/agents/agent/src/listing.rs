@@ -11,6 +11,7 @@ use link_format::{
 
 use crate::permissions::{beyond_defaults, granted_spec};
 use crate::services::measured;
+use crate::waiting;
 
 /// One agent, as `lnk agent list --json` and `show --json` print it;
 /// `machine`, this one's.
@@ -74,6 +75,17 @@ pub(crate) fn agent_json(
         "times": link_agent::times::path_of(&agent.name),
         "teams": teams_json(agent),
     });
+    // One that can't be told is no whole copy to whoever asks.
+    let unfinished = |id| -> anyhow::Result<bool> {
+        use crate::moving::journal::{arriving, restoring};
+        Ok(restoring(id)?.is_some() || arriving(id)?)
+    };
+    let unfinished = agent
+        .agent_id()
+        .is_some_and(|id| unfinished(id).unwrap_or(true));
+    if unfinished || moved::leaving(&agent.name, agent.agent_id()).unwrap_or(true) {
+        json["partial"] = true.into();
+    }
     // What it may do here on its harness, both layers, and of that,
     // what's beyond Link's defaults.
     let harness = agent.harness();
@@ -191,15 +203,16 @@ pub(crate) fn gather(here_only: bool, ask_clouds: bool) -> anyhow::Result<Gather
         .map(|(name, _)| name.clone())
         .collect();
     let mut processes = service::processes_each(&up).into_iter();
-    let mut agents = Vec::new();
-    for (name, running) in names.iter().zip(running) {
-        let running = running.then(|| processes.next().unwrap_or_default());
-        agents.push(agent_json(
-            &Settings::load_without_keys(name)?,
-            machine.clone(),
-            running,
-        ));
-    }
+    let running = running
+        .into_iter()
+        .map(|running| running.then(|| processes.next().unwrap_or_default()));
+    let Here { mut agents, unread } = here_each(
+        &names,
+        running,
+        Settings::load_without_keys,
+        |settings, running| agent_json(settings, machine.clone(), running),
+        |name, running| unread_json(name, machine.clone(), running),
+    );
     let mut unreached = Vec::new();
     let mut answered = Vec::new();
     if here_only {
@@ -209,6 +222,7 @@ pub(crate) fn gather(here_only: bool, ask_clouds: bool) -> anyhow::Result<Gather
             answered,
             unreadable: Vec::new(),
             forgotten: Vec::new(),
+            unread,
         });
     }
     let boxes = boxes(ask_clouds);
@@ -293,13 +307,7 @@ pub(crate) fn gather(here_only: bool, ask_clouds: bool) -> anyhow::Result<Gather
     }
     // The agents each of your cloud accounts that hosts agents runs, by
     // what its adapter says, checked.
-    let owner = link_core::owner::account_owner();
-    for (account, hosted) in link_agent::hosted::listed(owner.as_deref()) {
-        // An answer without its agents says nothing of them: unreached,
-        // as one that failed is.
-        let hosted = hosted.and_then(|hosted| {
-            hosted.ok_or_else(|| anyhow::anyhow!("it answered without its agents"))
-        });
+    for (account, hosted) in link_agent::hosted::listed() {
         let hosted = match hosted {
             Ok(hosted) => hosted,
             Err(err) => {
@@ -336,9 +344,9 @@ pub(crate) fn gather(here_only: bool, ask_clouds: bool) -> anyhow::Result<Gather
     }
     let moved::Read {
         notes,
-        unreadable: unread,
+        unreadable: notes_unread,
     } = moved::listed()?;
-    let unreadable = unread.iter().map(|err| format!("{err:#}")).collect();
+    let unreadable = notes_unread.iter().map(|err| format!("{err:#}")).collect();
     let mut forgotten = Vec::new();
     for mut note in notes {
         let listed = agents.iter().find(|a| match &note.id {
@@ -350,7 +358,7 @@ pub(crate) fn gather(here_only: bool, ask_clouds: bool) -> anyhow::Result<Gather
             (Some(agent), None) => {
                 if let Some(id) = workload_of(agent) {
                     note.to.id = machine_of(agent);
-                    let _ = note.learn_id(&id);
+                    link_format::Reported::reported(note.learn_id(&id), "remember the agent's ID");
                 }
             }
             (Some(_), Some(_)) => {}
@@ -374,6 +382,66 @@ pub(crate) fn gather(here_only: bool, ask_clouds: bool) -> anyhow::Result<Gather
         answered,
         unreadable,
         forgotten,
+        unread,
+    })
+}
+
+/// This machine's agents, `names`, each as list prints it ([`here_each`]).
+struct Here {
+    agents: Vec<serde_json::Value>,
+    unread: Vec<Unread>,
+}
+
+/// An agent here whose settings couldn't be read: its name, and why.
+pub(crate) struct Unread {
+    pub name: String,
+    pub why: String,
+}
+
+/// Each agent of `names`, running or not as `running` says in turn, its
+/// settings read by `load` and shown by `shown`. One whose settings
+/// can't be read is still listed, by `unread` (its name alone), and why
+/// is kept: one agent's broken settings never keep the rest from being
+/// listed.
+fn here_each<T>(
+    names: &[String],
+    running: impl IntoIterator<Item = Option<serde_json::Value>>,
+    load: impl Fn(&str) -> anyhow::Result<T>,
+    shown: impl Fn(&T, Option<serde_json::Value>) -> serde_json::Value,
+    unread: impl Fn(&str, Option<serde_json::Value>) -> serde_json::Value,
+) -> Here {
+    let mut here = Here {
+        agents: Vec::new(),
+        unread: Vec::new(),
+    };
+    for (name, running) in names.iter().zip(running) {
+        match load(name) {
+            Ok(settings) => here.agents.push(shown(&settings, running)),
+            Err(err) => {
+                here.agents.push(unread(name, running));
+                here.unread.push(Unread {
+                    name: name.clone(),
+                    why: format!("{err:#}"),
+                });
+            }
+        }
+    }
+    here
+}
+
+/// An agent here whose settings couldn't be read, as list prints it: its
+/// name, this machine, its own folder and whether it runs, nothing its
+/// settings would say.
+fn unread_json(
+    name: &str,
+    machine: Option<link_machine::installation::Installation>,
+    running: Option<serde_json::Value>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "name": name,
+        "machine": machine.as_ref().map(machine_json),
+        "running": running.is_some(),
+        "folder": link_agent_contract::agents_dir().join(name),
     })
 }
 
@@ -390,6 +458,9 @@ pub(crate) struct Gathered {
     /// Each agent this computer's note put on a box that answered without
     /// it, by its name and the box's: its note forgotten.
     pub forgotten: Vec<(String, String)>,
+    /// Each agent here whose settings couldn't be read, listed by its
+    /// name alone in `agents`.
+    pub unread: Vec<Unread>,
 }
 
 /// Each agent this machine moved to a cloud account that runs agents,
@@ -419,6 +490,10 @@ pub(crate) fn hosted_here() -> anyhow::Result<Vec<serde_json::Value>> {
 /// `ask_clouds` those your clouds know too; none when it fails (no box
 /// module), or on a box, which knows no other.
 pub(crate) fn boxes(ask_clouds: bool) -> Vec<link_box_contract::Listed> {
+    // Asked of no `lnk box`, whose refusal would ride on a later error.
+    if !link_core::module_present("box") {
+        return Vec::new();
+    }
     crate::moving::machines::boxes(!ask_clouds).unwrap_or_default()
 }
 
@@ -444,11 +519,14 @@ pub(crate) fn list_agents(
         answered,
         unreadable,
         forgotten,
+        unread,
     } = gather(here, refresh)?;
     if json {
         let mut listed =
             serde_json::json!({"agents": agents, "unreached": unreached, "answered": answered});
         if here {
+            let installation = link_machine::installation::installation()?;
+            listed["installation"] = installation.resource().into();
             listed["in_clouds"] = hosted_here()?.into();
         }
         link_actions::answer::reply::<link_agent_spec::declared::LifeAgents>(out, &listed)?;
@@ -470,6 +548,16 @@ pub(crate) fn list_agents(
         out.block(
             Report::warning(sentence!(
                 "Couldn't read where an agent that moved away went."
+            ))
+            .why(Sentence::adopt(&link_format::clean(why))),
+        );
+    }
+    // The agents here whose settings couldn't be read: listed by name.
+    for Unread { name, why } in &unread {
+        out.block(
+            Report::warning(sentence!(
+                "Couldn't read the settings of {}, listed by its name alone.",
+                Name::new("agent", link_format::clean(name))
             ))
             .why(Sentence::adopt(&link_format::clean(why))),
         );
@@ -508,7 +596,7 @@ pub(crate) fn list_agents(
             .unwrap_or_default();
         let memory = match memory.filter(|_| agent["running"] == true) {
             Some(bytes) => Value::Size(Size(bytes as u64)),
-            None => Value::from("-"),
+            None => Value::blank(),
         };
         // Micro-dollars.
         let spend = match spend {
@@ -516,7 +604,7 @@ pub(crate) fn list_agents(
                 cents: (s / 1e4).round() as u64,
                 per: None,
             }),
-            None => Value::from("-"),
+            None => Value::blank(),
         };
         let hosted = agent["machine"]["cloud"] == true;
         let state: Value = match (&agent["running"], agent["location"].as_str()) {
@@ -541,9 +629,15 @@ pub(crate) fn list_agents(
                 Value::from(link_format::clean(title.unwrap_or(c)))
             })
             .collect();
+        // Its own folder's go without saying, as `lnk agent show` has them.
+        let own = std::path::Path::new("Link/Agents")
+            .join(text(&agent["name"]))
+            .join("home");
         let files = match agent["files"].as_str() {
-            Some(files) => Value::Path(Path::new(files)),
-            None => Value::from("-"),
+            Some(files) if !std::path::Path::new(files).ends_with(&own) => {
+                Value::Path(Path::new(files))
+            }
+            _ => Value::blank(),
         };
         table.row([
             Name::new("agent", text(&agent["name"])).into(),
@@ -557,11 +651,57 @@ pub(crate) fn list_agents(
         ]);
     }
     let empty = agents.is_empty() && unreached.is_empty();
-    out.block(table);
+    out.block(table.without_blanks());
+    // For a person, each here that waits for an answer; one whose settings
+    // can't be read was named above.
+    let read = |name: &String| !json && !unread.iter().any(|unread| unread.name == *name);
+    for name in settings::names()?.into_iter().filter(read) {
+        if let Some(waits) = waiting::named(&name).and_then(|agent| waiting::said(&agent)) {
+            out.block(waits);
+        }
+    }
     Ok(match empty {
         true => Done::shown().next(cmd!("lnk agent start"), "make the first, main"),
         false => Done::shown()
             .next(cmd!("lnk agent create <name>"), "make another")
             .next(cmd!("lnk agent show <name>"), "look at one"),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One agent whose settings can't be read (a move cut short left it
+    /// with no service) is listed by its name, with why, and the agents
+    /// after it are listed all the same.
+    #[test]
+    fn one_unreadable_agent_never_keeps_the_rest_from_the_list() {
+        let names = ["first", "broken", "last"].map(String::from);
+        let running = [None, Some(serde_json::json!({"pids": [7]})), None];
+        let listed = here_each(
+            &names,
+            running,
+            |name| match name {
+                "broken" => Err(anyhow::anyhow!(
+                    "agent broken acts as no service yet: its first save makes one"
+                )),
+                name => Ok(name.to_string()),
+            },
+            |name, running| serde_json::json!({"name": name, "running": running.is_some()}),
+            |name, running| serde_json::json!({"name": name, "running": running.is_some()}),
+        );
+        let shown: Vec<_> = listed.agents.iter().map(|a| a["name"].clone()).collect();
+        assert_eq!(shown, ["first", "broken", "last"]);
+        assert_eq!(listed.agents[1]["running"], true);
+        let [unread] = listed.unread.as_slice() else {
+            panic!("one agent unread")
+        };
+        assert_eq!(unread.name, "broken");
+        assert!(
+            unread.why.contains("acts as no service yet"),
+            "{}",
+            unread.why
+        );
+    }
 }

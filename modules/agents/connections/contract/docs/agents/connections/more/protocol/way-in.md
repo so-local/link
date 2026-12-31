@@ -16,9 +16,21 @@ inbox, delivered to an active or next opened CLI chat. The
 bridge answers with one line, `link_connection_contract::Fired`
 (`{"answer", "error"?}`), once the answer went.
 
+## A schedule given up on
+
+An agent's own runner that gives up on a schedule's firing says so with
+`{"given_up": <link_connection_contract::GivenUp>}`: `thread`, `from`,
+`text`, `answer` and `why`. No turn runs. The bridge tells the owner where
+the answer would have gone, once until that schedule works, and answers as
+it does a firing. Another agent's is refused.
+
 ## Delivery Correlation
 
-Source turns opt into durable result receipts through Agent Client Protocol (ACP) metadata. A completed result returns `resultReceipt`, which remains recoverable until acknowledged through the recovery protocol. The caller supplies a stable `delivery` identity on retries; the host retains the original source input once and refuses changed content. Schedule `occurrence` identifies one exact definition revision and firing time. Neither identity grants execution authority.
+Source turns opt into durable result receipts through Agent Client Protocol (ACP) metadata. A completed result returns `resultReceipts`, one for each answer in it, and each stays recoverable until acknowledged through the recovery protocol. The caller supplies a stable `delivery` identity on retries; the host retains the original source input once and refuses changed content. Schedule `occurrence` identifies one exact definition revision and firing time. Neither identity grants execution authority.
+
+### An answer to two messages
+
+An answer that read two messages of one chat is shown there once. The other prompt ends with `along`, the answer its chat is shown already, or, where its reply holds answers of its own too, with `own`, the text of those alone. A bridge sends the rest only where that message's answer goes elsewhere. An agent whose schedule answers in the chat you write in gives your answer to you alone. An answer to a schedule or webhook that also read what a person said carries `forChat`, and the bridge sends it to the chat too.
 
 ## Whose firings are taken
 

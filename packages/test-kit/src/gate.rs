@@ -9,6 +9,9 @@
 
 use std::path::{Path, PathBuf};
 
+/// The variable that requires root, where the tests of what only root
+/// may do (another user's process, a machine's users) run as root.
+pub const ROOT: &str = "LNK_REQUIRE_ROOT";
 /// The variable that requires the sandbox's capabilities: bubblewrap,
 /// sshd, and test folders out of the temp folders (a checkout outside
 /// them, and a short `LNK_TEST_STATE_DIR` for the fixtures it reads).
@@ -33,6 +36,103 @@ pub const SANDBOX_NEW: &str = "LNK_REQUIRE_SANDBOX_NEW";
 /// `systemd-run --user --scope -p Delegate=yes` makes.
 pub const CGROUP: &str = "LNK_REQUIRE_CGROUP";
 
+/// Every variable the kit's own gates read, which no workspace's
+/// [`Declared`] gate may name again.
+pub const OWN: &[&str] = &[
+    ROOT,
+    SANDBOX,
+    NATIVE,
+    PROGRAMS,
+    GENERATED,
+    SANDBOX_NEW,
+    CGROUP,
+];
+
+/// The gates a workspace declares for itself, in a TOML of its own:
+/// what only its tests reach, such as an outside account or a deployed
+/// environment, which none of the kit's gates names. Each is a name, its
+/// `LNK_REQUIRE_*` variable and what that requires; a suite asks for the
+/// variable by the name ([`Declared::variable`]) and skips through
+/// [`lacks`] with it, as the kit's own gates do.
+///
+/// ```toml
+/// schema = 1
+///
+/// [gates.example]
+/// variable = "LNK_REQUIRE_EXAMPLE"
+/// requires = "an example account, answering through this machine's network"
+/// ```
+#[derive(Debug)]
+pub struct Declared(std::collections::BTreeMap<String, DeclaredGate>);
+
+/// A workspace's gates file, as [`Declared::parse`] reads it.
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GatesFile {
+    schema: u32,
+    gates: std::collections::BTreeMap<String, DeclaredGate>,
+}
+
+/// One gate a workspace declares: its variable, and what it requires.
+#[derive(serde::Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct DeclaredGate {
+    pub variable: String,
+    pub requires: String,
+}
+
+impl Declared {
+    /// A workspace's gates, from its TOML `text`: each variable an
+    /// `LNK_REQUIRE_` one in capitals, digits and underscores, declared
+    /// once, none of the kit's own ([`OWN`]), and each saying what it
+    /// requires.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let file: GatesFile = toml::from_str(text).map_err(|e| format!("a gates file: {e}"))?;
+        if file.schema != 1 {
+            return Err(format!("a gates file of schema {}, not 1", file.schema));
+        }
+        let mut seen = std::collections::BTreeSet::new();
+        for (name, gate) in &file.gates {
+            let variable = &gate.variable;
+            let plain = variable.strip_prefix("LNK_REQUIRE_").is_some_and(|rest| {
+                !rest.is_empty()
+                    && rest
+                        .chars()
+                        .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+            });
+            if !plain {
+                return Err(format!(
+                    "gate {name}'s {variable} isn't an LNK_REQUIRE_* variable"
+                ));
+            }
+            if OWN.contains(&variable.as_str()) {
+                return Err(format!("gate {name}'s {variable} is the testing kit's own"));
+            }
+            if !seen.insert(variable) {
+                return Err(format!("gate {name}'s {variable} is declared twice"));
+            }
+            if gate.requires.trim().is_empty() {
+                return Err(format!("gate {name} says nothing of what it requires"));
+            }
+        }
+        Ok(Self(file.gates))
+    }
+
+    /// The variable of the gate declared as `name`: a test asking for one
+    /// its workspace never declared fails, naming it.
+    pub fn variable(&self, name: &str) -> &str {
+        match self.0.get(name) {
+            Some(gate) => &gate.variable,
+            None => panic!("no gate {name} is declared"),
+        }
+    }
+
+    /// Each gate declared, by its name.
+    pub fn gates(&self) -> impl Iterator<Item = (&str, &DeclaredGate)> {
+        self.0.iter().map(|(name, gate)| (name.as_str(), gate))
+    }
+}
+
 /// Whether a fixture's file and ancestors meet production ownership
 /// checks. Container roots or writable temp ancestors cannot stand in
 /// for private settings, even when their final file has mode 0600.
@@ -42,6 +142,7 @@ pub fn trusted_file(path: &Path, owners: &[u32]) -> bool {
         link_files::fs::Trust {
             owners,
             deny_mode: 0o022,
+            group: None,
             ancestors: true,
             no_link: true,
         },
@@ -62,6 +163,10 @@ pub fn settings(path: &Path) -> bool {
     }
 }
 
+/// What a skip's line says between the test and what it lacked, which a
+/// system program's runner knows it by.
+pub(crate) const SKIPPING: &str = ": skipping, as it lacks ";
+
 /// What every gate does when the capability is missing: fails the test
 /// when `required_by` is set, else says the test skips and returns false.
 /// For a suite's own gate, such as a capability only its code can probe.
@@ -74,9 +179,10 @@ pub fn lacks(lacked: &str, why: impl std::fmt::Display, required_by: Option<&str
         panic!("{test}: {variable} is set, but it lacks {lacked}: {why}");
     }
     // Stays a print macro: the libtest harness captures it per test and
-    // `--show-output` lists it, which is how the skip is reported. Written
-    // past that capture (link-format's aside), a skip would lose its test.
-    eprintln!("{test}: skipping, as it lacks {lacked}: {why}");
+    // `--show-output` lists it, and a system program's runner says it
+    // whatever the flags. Written past that capture (link-format's
+    // aside), a skip would lose its test.
+    eprintln!("{test}{SKIPPING}{lacked}: {why}");
     false
 }
 
@@ -142,6 +248,25 @@ pub fn sandbox_with_landlock() -> bool {
     bubblewrap() && landlock()
 }
 
+/// Whether folders `a` and `b` are on two file systems, which no rename
+/// goes between, as one from [`crate::TempDir::in_memory`] and one from
+/// [`crate::TempDir::new`] are on most Linux machines. No machine is
+/// required to have two.
+pub fn two_disks(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    let device = |dir: &Path| {
+        dir.metadata()
+            .unwrap_or_else(|err| panic!("reading {}: {err}", dir.display()))
+            .dev()
+    };
+    device(a) != device(b)
+        || lacks(
+            "two file systems",
+            format!("{} and {} are on one", a.display(), b.display()),
+            None,
+        )
+}
+
 /// The sshd program, where one is installed. Required by [`SANDBOX`].
 pub fn sshd() -> Option<PathBuf> {
     let found = ["/usr/sbin/sshd", "/usr/bin/sshd"]
@@ -191,10 +316,10 @@ pub fn sandbox(lnk_sandbox: &Path, home: &Path) -> bool {
 }
 
 /// Whether the test runs as root, for a test of what only root may do.
-/// Nothing requires it: CI runs as an ordinary user, and root-only code is
-/// run as root before it merges.
+/// Required by [`ROOT`]: CI runs as an ordinary user, and root-only code
+/// is run as root, with it set, before it merges.
 pub fn root() -> bool {
-    crate::users::root() || lacks("root", "it runs as an ordinary user", None)
+    crate::users::root() || lacks("root", "it runs as an ordinary user", Some(ROOT))
 }
 
 /// Whether the test runs as an ordinary user, for a test of what a
@@ -292,6 +417,43 @@ pub fn out_of_tmp(dir: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A workspace's gate is read by its name; one not plain, the kit's
+    /// own, declared twice or saying nothing is refused, and one never
+    /// declared fails the test asking for it.
+    #[test]
+    fn a_workspace_declares_its_own_gates() {
+        let gate = |name: &str, variable: &str, requires: &str| {
+            format!("[gates.{name}]\nvariable = \"{variable}\"\nrequires = \"{requires}\"\n")
+        };
+        let file = |gates: &[String]| format!("schema = 1\n{}", gates.concat());
+        let declared = Declared::parse(&file(&[
+            gate("account", "LNK_REQUIRE_ACCOUNT", "an outside account"),
+            gate("place", "LNK_REQUIRE_PLACE", "a place to reach"),
+        ]))
+        .unwrap();
+        assert_eq!(declared.variable("account"), "LNK_REQUIRE_ACCOUNT");
+        assert_eq!(declared.gates().count(), 2);
+        for refused in [
+            file(&[gate("a", "LNK_TEST_A", "x")]),
+            file(&[gate("a", "LNK_REQUIRE_", "x")]),
+            file(&[gate("a", "LNK_REQUIRE_lower", "x")]),
+            file(&[gate("a", SANDBOX, "x")]),
+            file(&[
+                gate("a", "LNK_REQUIRE_A", "x"),
+                gate("b", "LNK_REQUIRE_A", "y"),
+            ]),
+            file(&[gate("a", "LNK_REQUIRE_A", " ")]),
+            gate("a", "LNK_REQUIRE_A", "x"),
+            format!("schema = 2\n{}", gate("a", "LNK_REQUIRE_A", "x")),
+            format!("{}other = 1\n", file(&[gate("a", "LNK_REQUIRE_A", "x")])),
+        ] {
+            assert!(Declared::parse(&refused).is_err(), "{refused}");
+        }
+        let undeclared = std::panic::catch_unwind(|| declared.variable("missing").to_string());
+        let said = *undeclared.unwrap_err().downcast::<String>().unwrap();
+        assert!(said.contains("no gate missing"), "{said}");
+    }
 
     #[test]
     fn a_lacking_test_skips_unless_required() {

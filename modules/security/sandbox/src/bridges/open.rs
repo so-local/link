@@ -24,6 +24,7 @@
 //! on the sandbox's wire as `callback`.
 
 mod callback;
+mod launch;
 mod request;
 
 use std::net::IpAddr;
@@ -35,27 +36,34 @@ use link_format::WithinExt;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use link_sandbox_client::grants::Authority;
+use link_sandbox_route::Hangup;
 use link_sandbox_route::Inbound;
 use link_sandbox_route::Verdict;
 use link_sandbox_route::Verdicts;
 use link_sandbox_route::http::RequestHead;
 
+use super::reach::Reach;
 pub use callback::CALLBACK_FOR;
 use callback::{callback, listen};
 pub use request::{is_page, request};
 
 use link_sandbox_client::routes::OPEN as PREFIX;
 
-/// The longest URL opened: each character of it is shown when it asks.
-pub const MAX_URL: usize = 2048;
+/// The longest URL opened: each character of it is shown when it asks, in a
+/// question that holds twice as much. Most web servers take no longer one.
+pub const MAX_URL: usize = 8 << 10;
+/// Why a page whose login's port is another program's isn't opened.
+const PORT_TAKEN: &str = "another program listens on the port its login answers on";
 /// How long a request's body may take to arrive.
 const BODY_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// What opens pages for one sandbox: who asks, and how.
 #[derive(Clone, Debug)]
 pub struct Opener {
-    /// The sandbox's name, as a question names it.
+    /// The sandbox's name on its wire, which its pauses are by.
     pub sandbox: String,
+    /// The name its questions are asked by.
+    pub asks_as: String,
     /// Link's `sandbox/` folder, where a question waits ([`crate::asks`]).
     pub dir: PathBuf,
     /// The command that opens a page, given it last; None: nothing opens
@@ -67,6 +75,9 @@ pub struct Opener {
     pub inbound: Option<Inbound>,
     /// The only hosts a page may be on; `["*"]`, any.
     pub hosts: Vec<String>,
+    /// This machine's ports the sandbox is granted: a page on one of them
+    /// opens, asked for first like any.
+    pub ports: std::collections::BTreeSet<u16>,
     /// Your desktop session's variables, which opening a page needs.
     pub desktop: Vec<(String, String)>,
     /// Whom its questions are asked for, and how long each waits.
@@ -74,11 +85,12 @@ pub struct Opener {
 }
 
 impl Opener {
-    /// This machine's way of opening a page for `sandbox`, by the open
-    /// route's `given`: `open` on macOS, `xdg-open` on a Linux desktop,
-    /// none without one.
+    /// This machine's way of opening a page for `sandbox`, its name on its
+    /// wire, called by `caller`, the ID its calls prove, by the open route's
+    /// `given`: `open` on macOS, `xdg-open` on a Linux desktop, none
+    /// without one.
     pub fn here(
-        sandbox: &str,
+        (sandbox, caller): (&str, &str),
         dir: PathBuf,
         inbound: Option<Inbound>,
         given: link_sandbox_client::routes::Open,
@@ -94,10 +106,12 @@ impl Opener {
         };
         Self {
             sandbox: sandbox.into(),
+            asks_as: link_sandbox_route::asks_as(caller, sandbox).into(),
             dir,
             launcher,
             inbound,
             hosts: given.hosts,
+            ports: given.ports,
             desktop,
             asking: given.asking,
         }
@@ -110,6 +124,49 @@ impl Opener {
 pub struct Page {
     pub host: String,
     pub callback: Option<u16>,
+}
+
+/// What's said where nothing here can open a page.
+pub(crate) const NO_DESKTOP: &str = "there's no desktop here to open a page on";
+
+/// `url` as a page on this machine's own port, `http://` or `https://`,
+/// when its address is this machine's by one of the three names a person
+/// writes; none for any other URL, [`check_url`]'s to judge. An error
+/// where the port isn't granted.
+fn local_page(
+    url: &str,
+    granted: &std::collections::BTreeSet<u16>,
+) -> Option<Result<Page, String>> {
+    let (after, default) = match url.strip_prefix("http://") {
+        Some(after) => (after, 80),
+        None => (url.strip_prefix("https://")?, 443),
+    };
+    let authority = &after[..after.find(['/', '?', '#']).unwrap_or(after.len())];
+    // A browser reads `\` as `/`, and `@` puts a name before the address.
+    let plain = url.len() <= MAX_URL
+        && url.bytes().all(|b| b.is_ascii_graphic())
+        && !authority.contains(['@', '\\']);
+    let (host, port) = link_sandbox_route::http::host_port(authority, Some(default))?;
+    let host = host.to_ascii_lowercase();
+    if !plain
+        || !matches!(
+            host.trim_matches(['[', ']']),
+            "localhost" | "127.0.0.1" | "::1"
+        )
+    {
+        return None;
+    }
+    Some(match granted.contains(&port) {
+        true => Ok(Page {
+            host,
+            callback: None,
+        }),
+        false => Err(format!(
+            "{host}:{port} is this machine: a page on it opens once its port is granted, \
+             with --localhost.ports {port} (for an agent, lnk agent permission add \
+             --localhost.ports {port})"
+        )),
+    })
 }
 
 /// `url` as a page to open, or why it isn't one: `https://`, at most
@@ -172,11 +229,16 @@ pub fn check_url(url: &str) -> Result<Page, String> {
 
 /// Why `host`, a page's name, is refused: it resolves (within a few
 /// seconds) to an address of this machine, its network or a metadata
-/// service. None for an address, which [`check_url`] judged, and for a
-/// name that doesn't resolve.
+/// service. None for an address, which [`check_url`] judged, but one this
+/// network may translate to IPv4, judged again once resolving it learned
+/// how; and none for a name that doesn't resolve.
 async fn resolves_here(host: &str) -> Option<String> {
     let name = host.trim_start_matches('[').trim_end_matches(']');
-    if name.parse::<IpAddr>().is_ok() || link_sandbox_route::http::ends_in_number(name) {
+    // Judged already, but for an IPv6 one this network may translate.
+    let judged = name
+        .parse::<IpAddr>()
+        .is_ok_and(|ip| !link_sandbox_contract::nat64::may_be(ip));
+    if judged || link_sandbox_route::http::ends_in_number(name) {
         return None;
     }
     let found = tokio::time::timeout(
@@ -257,10 +319,19 @@ pub fn question(
     proposal
 }
 
+/// Whether a caller of `authority` may open a page on `host`: `here`, one
+/// on a granted port of this machine, needs only that it opens pages.
+fn reaches(authority: &Authority, opener: &Opener, host: &str, here: bool) -> bool {
+    authority
+        .page_hosts(&opener.hosts)
+        .is_some_and(|lists| here || link_sandbox_client::grants::page_allowed(host, &lists))
+}
+
 /// One call on the route (the head already read, and `rest` of what
 /// came after it): one page, asked about, opened, answered, closed. Its
 /// verdict says the page's host; a login's callback is logged on `wire`,
-/// the sandbox's.
+/// the sandbox's. The caller has `authority` as it comes; `reach` says it
+/// again after the question.
 pub async fn serve<S>(
     mut client: S,
     head: &[u8],
@@ -268,9 +339,10 @@ pub async fn serve<S>(
     opener: &Opener,
     wire: Option<link_sandbox_proxy::wire::Wire>,
     authority: &Authority,
+    reach: &Reach,
 ) -> anyhow::Result<()>
 where
-    S: AsyncRead + AsyncWrite + Verdicts + Unpin,
+    S: AsyncRead + AsyncWrite + Verdicts + Hangup + Unpin,
 {
     let mut call = Verdict::default();
     let call = &mut call;
@@ -292,15 +364,15 @@ where
         }
     };
     let url = String::from_utf8_lossy(&body).trim().to_string();
-    let page = match check_url(&url) {
+    let local = local_page(&url, &opener.ports);
+    let here = local.is_some();
+    let page = match local.unwrap_or_else(|| check_url(&url)) {
         Ok(page) => page,
         Err(why) => return refuse(&mut client, call, "403 Forbidden", &why).await,
     };
     call.to = page.host.clone();
-    let allowed = authority
-        .page_hosts(&opener.hosts)
-        .is_some_and(|lists| link_sandbox_client::grants::page_allowed(&page.host, &lists));
-    if !allowed {
+    // A granted port of this machine is its own grant, never a host's.
+    if !reaches(authority, opener, &page.host, here) {
         let why = format!(
             "{} isn't one of the hosts this sandbox may reach",
             page.host
@@ -310,60 +382,69 @@ where
     // A name that resolves here to this machine or its network
     // (`127.0.0.1.nip.io`) is refused as its address is. What the browser
     // resolves it to later is its own lookup.
-    if let Some(why) = resolves_here(&page.host).await {
+    if !here && let Some(why) = resolves_here(&page.host).await {
         return refuse(&mut client, call, "403 Forbidden", &why).await;
     }
     let Some(launcher) = opener.launcher.clone() else {
-        return refuse(
-            &mut client,
-            call,
-            "403 Forbidden",
-            "there's no desktop here to open a page on",
-        )
-        .await;
+        return refuse(&mut client, call, "403 Forbidden", NO_DESKTOP).await;
     };
     let served = page.callback.is_some() && opener.inbound.is_some();
     let asking = opener.asking.as_ref();
-    let question =
-        question(&opener.sandbox, &url, &page, served).for_agent(asking.map(|a| a.agent.as_str()));
+    let question = question(&opener.asks_as, &url, &page, served).for_agent(asking);
     let wait = crate::bridges::asks::wait_of(asking);
-    let (dir, desktop) = (opener.dir.clone(), opener.desktop.clone());
-    let answer = tokio::task::spawn_blocking(move || {
-        crate::bridges::asks::ask(
-            &dir,
-            &question,
-            &desktop,
-            crate::bridges::asks::Waits::Always,
-            wait,
-        )
-    })
+    let left = std::sync::atomic::AtomicBool::new(false);
+    let gone = async {
+        link_sandbox_route::io::left(&mut client).await;
+        left.store(true, std::sync::atomic::Ordering::Relaxed);
+    };
+    let answer = crate::bridges::asks::ask(
+        &opener.dir,
+        question,
+        opener.desktop.clone(),
+        crate::bridges::asks::Waits::Always,
+        wait,
+        gone,
+    )
     .await;
+    ensure!(
+        !left.load(std::sync::atomic::Ordering::Relaxed),
+        "the client left while its page asked you"
+    );
     let mut reviewed = None;
     let why = match answer {
-        Ok(Ok(got)) if got.answer == crate::bridges::asks::Answer::Allowed => {
+        Ok(got) if got.answer == crate::bridges::asks::Answer::Allowed => {
             reviewed = Some(got);
             None
         }
-        Ok(Ok(got)) if got.answer == crate::bridges::asks::Answer::Refused => Some(got.refusal()),
-        Ok(Ok(_)) => Some(format!(
+        Ok(got) if got.answer == crate::bridges::asks::Answer::Refused => Some(got.refusal()),
+        Ok(_) => Some(format!(
             "opening a page asks you first, and no one answered in {} seconds (lnk sandbox \
-             asks shows what's waiting)",
-            wait.as_secs()
+             question list shows what's waiting; {} says how long it waits)",
+            wait.as_secs(),
+            crate::bridges::asks::wait_setting(opener.asking.is_some())
         )),
-        Ok(Err(err)) => Some(format!(
+        Err(err) => Some(format!(
             "opening a page asks you first, and asking failed: {err:#}"
         )),
-        Err(_) => Some("asking you failed".into()),
     };
     if let Some(why) = why {
         return refuse(&mut client, call, "403 Forbidden", &why).await;
     }
+    // Asked again after the wait: a host taken back meanwhile is gone.
+    let granted = reach
+        .still(&page.host, |authority| {
+            reaches(authority, opener, &page.host, here)
+        })
+        .await;
     // Its login's port, listened for before the browser can answer on it.
     // Taken here by another program, the answer would go there: refused.
     let listeners = match (page.callback, &opener.inbound) {
         (Some(port), Some(_)) => match listen(port).await {
             Ok(listeners) => listeners,
             Err(err) => {
+                if let Some(reviewed) = reviewed.take() {
+                    reviewed.never_made(PORT_TAKEN);
+                }
                 let why = format!(
                     "its login answers on localhost:{port}, which another program here \
                      listens on: {err:#}"
@@ -373,21 +454,42 @@ where
         },
         _ => Vec::new(),
     };
+    // Its yes unspent, as nobody wants the page any more.
+    ensure!(
+        !link_sandbox_route::io::has_left(&mut client).await,
+        "the client left before its page was opened"
+    );
     let live = !link_sandbox_proxy::wire::is_stopped(&opener.dir)
         && !link_sandbox_proxy::wire::paused(&opener.dir)
             .iter()
             .any(|(name, _)| name == &opener.sandbox);
-    let application = reviewed
+    let claimed = reviewed
         .expect("allowed review")
-        .claim(url.as_bytes(), live)?;
-    if let Err(err) = launch(&launcher, &opener.desktop, &url).await {
+        .claim(url.as_bytes(), live && granted.is_ok());
+    if let Err(why) = granted {
+        return refuse(&mut client, call, "403 Forbidden", &why).await;
+    }
+    let mut application = claimed?;
+    // A stop waits only until its launcher runs: the page is out then,
+    // however long the browser takes.
+    let out = application.going_out();
+    let launched = launch::spawn(&launcher, &opener.desktop, &url);
+    drop(out);
+    let launched = match launched {
+        Ok(launched) => launched.opened().await,
+        Err(err) => Err(err),
+    };
+    if let Err(err) = launched {
         application.report(link_interactions::approval::EffectOutcome::Failed {
             reason: format!("{err:#}"),
         })?;
         call.outcome = link_sandbox_route::Outcome::Failed;
         client.say(call).await?;
         let text = format!("Link's sandbox: couldn't open it here: {err:#}\n");
-        let _ = respond(&mut client, "502 Bad Gateway", &text).await;
+        link_format::Reported::reported(
+            respond(&mut client, "502 Bad Gateway", &text).await,
+            "tell the caller the page couldn't be reached",
+        );
         return Err(err).within("opening the page");
     }
     application.report(link_interactions::approval::EffectOutcome::Applied {
@@ -445,38 +547,6 @@ async fn read_body<S: AsyncRead + Unpin>(
     Ok(body)
 }
 
-/// Opens `url` with `launcher`, found on the system's `PATH`, with your
-/// desktop session's variables and none of the program's (its proxy, a
-/// harness's HOME). A launcher still
-/// running after a few seconds is taken to have opened it (a browser
-/// started in its place) and left to run.
-async fn launch(
-    launcher: &[String],
-    desktop: &[(String, String)],
-    url: &str,
-) -> anyhow::Result<()> {
-    let (program, args) = launcher.split_first().within("nothing opens pages here")?;
-    let mut child = tokio::process::Command::new(program)
-        .args(args)
-        .arg(url)
-        .env_clear()
-        .env("PATH", link_sandbox_route::desktop::SYSTEM_PATH)
-        .envs(desktop.iter().cloned())
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .within(format!("running {program}"))?;
-    match tokio::time::timeout(Duration::from_secs(10), child.wait()).await {
-        Ok(status) => {
-            let status = status?;
-            ensure!(status.success(), "{program} failed ({status})");
-            Ok(())
-        }
-        Err(_) => Ok(()),
-    }
-}
-
 async fn respond<S: AsyncWrite + Unpin>(
     client: &mut S,
     status: &str,
@@ -505,327 +575,12 @@ async fn refuse<S: AsyncWrite + Verdicts + Unpin>(
 ) -> anyhow::Result<()> {
     call.outcome = link_sandbox_route::Outcome::Refused;
     client.say(call).await?;
-    let _ = respond(client, status, &format!("Link's sandbox: {why}\n")).await;
+    link_format::Reported::reported(
+        respond(client, status, &format!("Link's sandbox: {why}\n")).await,
+        "tell the caller why it was refused",
+    );
     bail!("refused: {why}")
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_plain_https_pages_elsewhere_open() {
-        let page = check_url("https://github.com/login/device").unwrap();
-        assert_eq!(page.host, "github.com");
-        assert_eq!(page.callback, None);
-        for bad in [
-            "http://example.com/",
-            "file:///etc/passwd",
-            "javascript:alert(1)",
-            "https://example.com/a b",
-            "https://example.com/\x1b[2J",
-            "https://exämple.com/",
-            "https://bank.com@evil.com/",
-            "https://localhost/",
-            "https://app.localhost:3000/",
-            "https://127.0.0.1/",
-            "https://192.168.1.1/",
-            "https://[::1]/",
-            "https://169.254.169.254/latest/meta-data/",
-            "https://",
-            "https:///path",
-            // This machine and its network as a browser reads them.
-            "https://127.1/",
-            "https://2130706433/",
-            "https://0x7f000001/",
-            "https://0177.0.0.1/",
-            "https://127.0.0.1./",
-            "https://0/",
-            "https://0x/",
-            "https://3232235777/admin",
-            "https://192.168.257/",
-            "https://0xa9.0xfe.0xa9.0xfe/",
-            "https://localhost./",
-            "https://LOCALHOST../",
-            "https://app.localhost.:3000/",
-            // What a browser refuses as an address.
-            "https://1.2.3.4.5/",
-            "https://256.1.1.1/",
-            "https://example.09/",
-            "https://[localhost]/",
-        ] {
-            assert!(check_url(bad).is_err(), "{bad:?}");
-        }
-        for good in [
-            "https://8.8.8.8/",
-            "https://134744072/",
-            "https://example.com./",
-        ] {
-            assert!(check_url(good).is_ok(), "{good:?}");
-        }
-        let long = format!("https://example.com/{}", "a".repeat(MAX_URL));
-        assert!(check_url(&long).is_err());
-    }
-
-    #[test]
-    fn a_logins_loopback_callback_is_found() {
-        let port = |url: &str| check_url(url).unwrap().callback;
-        assert_eq!(
-            port(
-                "https://accounts.example.com/o/oauth2/auth?client_id=x&redirect_uri=\
-                 http%3A%2F%2Flocalhost%3A8085%2Fcallback&state=y"
-            ),
-            Some(8085)
-        );
-        assert_eq!(
-            port("https://id.example.com/authorize?redirect_uri=http://127.0.0.1:53682/"),
-            Some(53682)
-        );
-        assert_eq!(
-            port("https://id.example.com/a?redirect_uri=http%3A%2F%2F%5B%3A%3A1%5D%3A4000"),
-            Some(4000)
-        );
-        for none in [
-            // Not this machine's loopback, below 1024, a look-alike, broken.
-            "https://id.example.com/a?redirect_uri=https%3A%2F%2Fapp.example.com%2Fcb",
-            "https://id.example.com/a?redirect_uri=http%3A%2F%2Flocalhost%3A80%2F",
-            "https://id.example.com/a?redirect_uri=http%3A%2F%2Flocalhost.evil.com%3A8080%2F",
-            "https://id.example.com/a?redirect_uri=http%3A%2F%2Flocalhost%3A8080x",
-            "https://id.example.com/a?redirect_uri=%zz",
-            "https://id.example.com/a?next=http%3A%2F%2Flocalhost%3A8080%2F",
-            "https://id.example.com/a#redirect_uri=http%3A%2F%2Flocalhost%3A8080%2F",
-        ] {
-            assert_eq!(port(none), None, "{none}");
-        }
-    }
-
-    #[tokio::test]
-    async fn a_name_resolving_to_this_machine_is_refused() {
-        // Resolved here, as `127.0.0.1.nip.io` would be.
-        assert!(resolves_here("localhost").await.is_some());
-        // An address is check_url's to judge; a name that resolves
-        // nowhere opens nothing here.
-        assert!(resolves_here("1.1.1.1").await.is_none());
-        assert!(resolves_here("[::1]").await.is_none());
-        assert!(resolves_here("no-such-name.invalid").await.is_none());
-    }
-
-    fn scratch(name: &str) -> (link_test_kit::TempDir, std::path::PathBuf) {
-        let root = link_test_kit::TempDir::new(&format!("open-{name}"));
-        let dir = link_files::layout::Hidden::Sandboxes.in_home(&root);
-        link_files::create_private_dir(&dir).unwrap();
-        (root, dir)
-    }
-
-    /// Answers the next question waiting in `dir`, `yes`, from a thread.
-    #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-    fn answering(dir: &std::path::Path, yes: bool) -> std::thread::JoinHandle<bool> {
-        let dir = dir.to_path_buf();
-        // Within 30 s: other tests' questions take turns before it.
-        std::thread::spawn(move || {
-            for _ in 0..1500 {
-                if let Some(ask) = crate::bridges::asks::waiting(&dir).unwrap().first() {
-                    assert!(ask.question.title.contains("open a page on id.example.com"));
-                    return crate::bridges::asks::answer(&dir, &ask.response_code, yes).unwrap();
-                }
-                std::thread::sleep(Duration::from_millis(20));
-            }
-            false
-        })
-    }
-
-    /// `url` asked for with `opener`, as its route's call: its answer.
-    async fn opened(opener: &Opener, url: &str) -> String {
-        opened_as(opener, url, Authority::Run).await
-    }
-
-    /// `url` asked for with `opener` by a caller of `authority`.
-    async fn opened_as(opener: &Opener, url: &str, authority: Authority) -> String {
-        let (mut client, server) = tokio::io::duplex(64 * 1024);
-        let request = format!(
-            "POST {PREFIX} HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: {}\r\n\r\n",
-            url.len()
-        );
-        let opener = opener.clone();
-        let serving = tokio::spawn(async move {
-            let server = link_sandbox_route::Unsaid(server);
-            serve(
-                server,
-                request.as_bytes(),
-                Vec::new(),
-                &opener,
-                None,
-                &authority,
-            )
-            .await
-        });
-        client.write_all(url.as_bytes()).await.unwrap();
-        let mut answer = String::new();
-        client.read_to_string(&mut answer).await.unwrap();
-        let _ = serving.await;
-        answer
-    }
-
-    #[tokio::test]
-    #[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-    async fn a_page_opens_once_you_allow_it_and_its_login_answers_inside() {
-        let (_root, dir) = scratch("flow");
-        // The sandbox's side of the sockets: what arrives for its port.
-        let inbound = dir.join("in.sock");
-        let sandbox = tokio::net::UnixListener::bind(&inbound).unwrap();
-        tokio::spawn(async move {
-            while let Ok((mut link, _)) = sandbox.accept().await {
-                let port = link.read_u16().await.unwrap();
-                let mut request = [0u8; 1024];
-                let n = link.read(&mut request).await.unwrap();
-                let line = String::from_utf8_lossy(&request[..n])
-                    .lines()
-                    .next()
-                    .unwrap()
-                    .to_string();
-                let body = format!("port {port}: {line}");
-                let reply = format!(
-                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
-                    body.len()
-                );
-                link.write_all(reply.as_bytes()).await.unwrap();
-            }
-        });
-        // Nothing listens on it: held, so no other test takes it either.
-        let held = link_test_kit::HeldNumber::port();
-        let port = held.port_number();
-        let record = dir.join("opened");
-        let opener = Opener {
-            sandbox: "main-otter".into(),
-            dir: dir.to_path_buf(),
-            launcher: Some(vec![
-                "sh".into(),
-                "-c".into(),
-                format!("printf %s \"$0\" > {}", record.display()),
-            ]),
-            inbound: Some(Inbound {
-                path: inbound,
-                // SAFETY: geteuid has no preconditions.
-                agent: unsafe { libc::geteuid() },
-            }),
-            hosts: vec!["*".into()],
-            desktop: Vec::new(),
-            asking: None,
-        };
-        let url = format!(
-            "https://id.example.com/auth?client_id=x&redirect_uri=http%3A%2F%2F127.0.0.1%3A{port}%2Fcb"
-        );
-
-        // Refused: nothing opens, nothing listens.
-        let answerer = answering(&dir, false);
-        let answer = opened(&opener, &url).await;
-        assert!(answerer.join().unwrap());
-        assert!(answer.starts_with("HTTP/1.1 403"), "{answer}");
-        assert!(answer.contains("not authorized"), "{answer}");
-        assert!(!record.exists());
-        assert!(std::net::TcpStream::connect(("127.0.0.1", port)).is_err());
-
-        // Allowed: opened with the whole URL, and the port served in.
-        let answerer = answering(&dir, true);
-        let answer = opened(&opener, &url).await;
-        assert!(answerer.join().unwrap());
-        assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
-        assert_eq!(std::fs::read_to_string(&record).unwrap(), url);
-        let mut browser = tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .unwrap();
-        browser
-            .write_all(b"GET /cb?code=secret HTTP/1.1\r\nHost: localhost\r\n\r\n")
-            .await
-            .unwrap();
-        let mut reply = String::new();
-        browser.read_to_string(&mut reply).await.unwrap();
-        assert!(
-            reply.ends_with(&format!("port {port}: GET /cb?code=secret HTTP/1.1")),
-            "{reply}"
-        );
-        // Its request arrived: the port is closed again.
-        let mut closed = false;
-        for _ in 0..50 {
-            if std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
-                closed = true;
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-        assert!(closed, "the callback port closes once its request came");
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[tokio::test]
-    async fn off_its_hosts_or_with_no_desktop_nothing_asks() {
-        let url = "https://id.example.com/auth";
-        let (_root, dir) = scratch("hosts");
-        let opener = Opener {
-            sandbox: "t".into(),
-            dir: dir.to_path_buf(),
-            launcher: Some(vec!["false".into()]),
-            inbound: None,
-            hosts: vec!["api.anthropic.com".into()],
-            desktop: Vec::new(),
-            asking: None,
-        };
-        let answer = opened(&opener, url).await;
-        assert!(answer.contains("isn't one of the hosts"), "{answer}");
-        let under = Opener {
-            hosts: vec!["*.example.com".into()],
-            launcher: None,
-            ..opener.clone()
-        };
-        let answer = opened(&under, url).await;
-        assert!(!answer.contains("isn't one of the hosts"), "{answer}");
-        // No desktop: refused before asking.
-        assert!(answer.contains("no desktop"), "{answer}");
-        let answer = opened(&under, "http://id.example.com/").await;
-        assert!(answer.contains("only https://"), "{answer}");
-        assert!(crate::bridges::asks::waiting(&dir).unwrap().is_empty());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// An agent's page is on its route's hosts and the hosts it's
-    /// granted at the call: a browser grant taken back since its proxy
-    /// started opens nothing.
-    #[tokio::test]
-    async fn an_agents_page_is_on_what_its_granted_now() {
-        let url = "https://id.example.com/auth";
-        let (_root, dir) = scratch("granted");
-        let opener = Opener {
-            sandbox: "t".into(),
-            dir: dir.to_path_buf(),
-            launcher: None,
-            inbound: None,
-            hosts: vec!["*".into()],
-            desktop: Vec::new(),
-            asking: None,
-        };
-        let granted = |browser: Option<&[&str]>| {
-            Authority::Agent(link_sandbox_client::grants::Current {
-                tools: Vec::new(),
-                browser: browser.map(|b| b.iter().map(|h| h.to_string()).collect()),
-            })
-        };
-        let answer = opened_as(&opener, url, granted(None)).await;
-        assert!(answer.contains("isn't one of the hosts"), "{answer}");
-        let answer = opened_as(&opener, url, granted(Some(&["github.com"]))).await;
-        assert!(answer.contains("isn't one of the hosts"), "{answer}");
-        // Granted now: past the hosts, then refused for no desktop.
-        let answer = opened_as(&opener, url, granted(Some(&["*.example.com"]))).await;
-        assert!(answer.contains("no desktop"), "{answer}");
-        assert!(crate::bridges::asks::waiting(&dir).unwrap().is_empty());
-        std::fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn it_asks_with_the_whole_url() {
-        let url = format!("https://id.example.com/a?pad={}", "x".repeat(1500));
-        let page = check_url(&url).unwrap();
-        let text = question("main-otter", &url, &page, false).text();
-        assert!(text.contains(&url), "the whole URL, never cut short");
-        assert!(text.starts_with("main-otter wants to open a page on id.example.com"));
-    }
-}
+mod tests;

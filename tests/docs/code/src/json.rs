@@ -214,8 +214,6 @@ fn validate(id: &str, text: &str) -> Result<(), String> {
         link_api::types::Account,
         link_api::types::Installations,
         link_api::types::GrantInstallation,
-        link_api::types::TokenRequest,
-        link_api::types::AccessToken,
         link_api::types::SigningKeys,
         link_api::types::User,
         link_api::types::Report,
@@ -223,8 +221,12 @@ fn validate(id: &str, text: &str) -> Result<(), String> {
         link_core::uninstall::Kept,
         link_archive_contract::Thing,
         link_format::log::Line,
+        link_connection_contract::Refusal,
+        link_connection_contract::Firing,
+        link_scheduler_tool::Job,
         link_agent_state_protocol::methods::Imported,
         link_actions::tools::Offered,
+        link_connection_contract::Refusal,
     )
 }
 

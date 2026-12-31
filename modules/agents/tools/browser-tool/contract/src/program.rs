@@ -8,6 +8,8 @@ use std::path::Path;
 
 use anyhow::{Context, ensure};
 
+use crate::written::Written;
+
 /// Checks `program`, named by `setting` (`[tool.browser] program`): an
 /// absolute path to an executable file that isn't a script. Each refusal
 /// names the setting and says what to name instead.
@@ -42,6 +44,20 @@ pub fn check(program: &Path, setting: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Checks that `program`, named by `setting`, is in no folder of
+/// `written`, the agent's: what it starts runs outside the agent's
+/// sandbox, and the agent could change it.
+pub fn unwritten(program: &Path, setting: &str, written: &Written) -> anyhow::Result<()> {
+    ensure!(
+        !written.holds(program),
+        "{setting} {} is in a folder the agent writes, or a link in one leads to it, so the \
+         agent could change what starts outside its sandbox: name a browser's program in a \
+         folder it doesn't write, or stop granting it that folder",
+        program.display()
+    );
+    Ok(())
+}
+
 /// Whether `program` is a script: it starts with `#!`, so a kernel runs
 /// its interpreter in its place.
 pub fn script(program: &Path) -> std::io::Result<bool> {
@@ -52,7 +68,8 @@ pub fn script(program: &Path) -> std::io::Result<bool> {
 
 #[cfg(test)]
 mod tests {
-    use super::check;
+    use super::{check, unwritten};
+    use crate::written::Written;
     use std::path::Path;
 
     const SETTING: &str = "[tool.browser] program";
@@ -89,6 +106,11 @@ mod tests {
             &file(&dir, "plain", b"\x7fELF\x02\x01\x01", 0o644),
             "isn't executable",
         );
+        // In a folder the agent writes, whatever else it is.
+        let written = Written::new(&[dir.to_path_buf()]).unwrap();
+        let err = format!("{:#}", unwritten(&program, SETTING, &written).unwrap_err());
+        assert!(err.contains("a folder the agent writes"), "{err}");
+        unwritten(&program, SETTING, &Written::default()).unwrap();
         // Shorter than the mark: a program still, if an odd one.
         check(&file(&dir, "short", b"#", 0o755), SETTING).unwrap();
     }

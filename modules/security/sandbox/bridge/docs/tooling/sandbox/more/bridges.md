@@ -81,12 +81,19 @@ body) as it comes, without waiting. The bridge answers one line, its
 verdict (its own, or the error envelope), then its answer as it comes,
 writing nothing before the verdict. Either side ends it by closing.
 
+### While it's open
+
+The bridge looks the caller's key up again every 5 seconds
+(`link_sandbox_bridge::LOOK_EVERY`), and ends the call once the caller is
+unbound or bound with another key, whoever else it serves. A look that
+can't read the key is logged and made again, and the third in a row
+(`LOOK_TRIES`) ends the call, saying the key couldn't be read.
+
 ## What it reaches of another's
 
 A proved call reaches only its own agent's things, unless a role lets
 it reach another's: a teammate's way in, or a team's folder. Whether
-it may is `link_policy::allows`'s to say, never the bridge's
-(IAM).
+it may is `link_policy::allows`'s to say, never the bridge's.
 The bridge gives `link_sandbox_bridge::grants` the proved identity and the
 roles it reads at that very call, such as each team's role, and asks
 for the action on the resource: `agent.message` on `agent:<id>`, or
@@ -99,11 +106,13 @@ for one whose answers are async).
 
 ### Before the proof
 
-Connections not yet proved hold places of their own, 4 of each peer's,
-the user at the other end (`link_sandbox_bridge::PEER_PROVING`), a peer's next
-closing its own oldest, answered `busy`, with room for 16 peers
-(`link_sandbox_bridge::PEERS`, 64 in all, `PROVING`), past which a new peer's is
-answered `busy`.
+Connections not yet proved hold places of their own, 64 in all
+(`link_sandbox_bridge::PROVING`). With all of them held, the next closes
+the oldest of the process holding most, of the user holding most,
+answered `busy`. So agents that run as one user prove who they are at
+once, and a process that floods closes its own. Each user always has 4
+(`PEER_PROVING`), with room for 16 users (`PEERS`), past which a new
+user's is answered `busy`.
 
 ### A proved call
 
@@ -112,6 +121,13 @@ one of its owner's, and is answered `busy` past any. Its action arrives
 within the bridge's wait, and its answer is taken within another
 (`link_sandbox_bridge::Limits`, each bridge's own). `take_async` reads a call's
 action within 30 seconds (`link_sandbox_bridge::CALL_WAIT`).
+
+### A caller answered `busy`
+
+`busy` means nothing was done, so its call is made again, for about 5
+seconds in all (`link_sandbox_bridge::BUSY_TRIES`). A sandbox's proxy
+does so for a call to a route, as long as it still holds all it sent, at
+most 64 KiB.
 
 ### A caller's side
 

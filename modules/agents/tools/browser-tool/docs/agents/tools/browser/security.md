@@ -24,6 +24,13 @@ The agent therefore does only what a web page does. A link, a redirect,
 or a page's script is held to the same rules as `open`, because each
 request goes through the same proxy.
 
+### Browser Program Is Never the Agent's
+
+The browser runs outside the agent's sandbox, so the agent never chooses
+what runs there. No browser, and no script that starts one, is
+[taken from a folder the agent writes](README.md#folders-the-agent-writes),
+whatever links lead to it.
+
 ## Two Walls
 
 Each computer keeps the browser's pages in with one wall. Linux uses
@@ -32,7 +39,7 @@ the operating system's, never a setting.
 
 ### Link's Sandbox on Linux
 
-On Linux Chromium runs in [`lnk sandbox run`](../../../../../../../security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide).
+On Linux Chromium runs in [`lnk sandbox run`](../../../../../../../security/sandbox/docs/tooling/sandbox/README.md#sandbox).
 The sandbox lets Chromium read its own program and write only its
 profile. Its network is the sandbox's proxy alone, and of this
 computer's ports only the ones the agent names. Chromium's own sandbox

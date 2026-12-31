@@ -1,6 +1,6 @@
 # Environment Files
 
-An environment file says what every machine made from it has before work starts. This page explains how its parts fit together; each field is in the [Env Specification](../../../../docs/config/specs/env.md) reference.
+**An environment file names the OS, the stages that set a machine up, and the services the machine runs.** This page explains how its parts fit together; each field is in the [Env Specification](../../../../docs/config/specs/env.md) reference.
 
 ## Order and Reading
 
@@ -30,9 +30,9 @@ so a copy or a move asks again:
 
 A missing grant is refused before running the file, naming the secret.
 [`lnk env check`](../../../../docs/services/environments/README.md#check-an-environment-file) reads files naming secrets without requiring grants.
-Stages and jobs receive granted values; services receive variables
-alone. Image builds receive no secrets because images keep what their
-stages write.
+Stages receive granted values; services receive variables alone. A job
+receives no secret because it runs with no one there to say yes. Image
+builds receive none because images keep what their stages write.
 
 ## Machines, users and runs
 
@@ -156,14 +156,14 @@ specifications and inputs travel together.
 
 `lnk env image create aws --spec env.toml` builds on a dedicated box.
 `lnk env image create here --spec env.toml` builds only on a box, for the
-computer that made it to save. [`lnk box create aws --env env.toml --spec box.toml`](../../../../../box/docs/services/boxes/guide.md#create-a-box)
+computer that made it to save. [`lnk box create aws --env env.toml --spec box.toml`](../../../../../box/docs/services/boxes/README.md#create-a-box)
 makes a box from the image, building first when necessary.
 
 ### Set up and reset
 
-[`lnk env setup --spec env.toml --on app-1`](../../../../docs/services/environments/guide.md#set-a-machine-up-without-an-image) runs image stages without
+[`lnk env setup --spec env.toml --on app-1`](../../../../docs/services/environments/README.md#set-a-machine-up-without-an-image) runs image stages without
 saving an image, refusing root on a computer before anything runs.
-[`lnk env reset redis --on app-1`](../../../../docs/services/environments/guide.md#reset-a-service) restores a service, and
+[`lnk env reset redis --on app-1`](../../../../docs/services/environments/README.md#reset-a-service) restores a service, and
 service port forwarding opens its port as a
 tunnel.
 

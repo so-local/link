@@ -21,12 +21,43 @@ pub(super) async fn run(out: &mut Out, team: &str, on: bool) -> Result<Done, Rep
             true => sentence!("Team {}'s memory is on already.", &shown),
             false => sentence!("Team {}'s memory is off already.", &shown),
         }));
+        // A stop cut short before each it was handed to restarted.
+        restart_behind(out, &before).await?;
         return Ok(Done::shown());
     }
+    // Only a member granted all of the folder is handed its memory; and
+    // one whose grants can't be read may have been.
+    let mut without = before.clone();
+    without.settings.memory.enabled = false;
+    let ids = by_id()?;
+    let takes = |agent: &str, id: &str| match on {
+        true => sandbox_file::of(agent)
+            .spec
+            .teams
+            .get(team)
+            .is_some_and(TeamFolders::whole),
+        false => losing::loses(agent, id, &before, Some(&without)),
+    };
+    let handed: Vec<String> = before
+        .members
+        .values()
+        .filter_map(|member| ids.get_key_value(&member.id))
+        .filter(|(id, agent)| takes(agent, id))
+        .map(|(_, agent)| agent.clone())
+        .collect();
     let was = std::fs::read_to_string(settings::team_path(team)).within("reading the team")?;
     let mut table = read_team(team)?;
-    set_enabled(&mut table, on)?;
-    write_team(team, &table)?;
+    link_agent_spec::team_edits::set_memory(&mut table, on)?;
+    let lost = match on {
+        true => {
+            write_team(team, &table)?;
+            Lost::default()
+        }
+        false => {
+            losses::losing(&handed, || write_team(team, &table))?;
+            lose(&handed)
+        }
+    };
     let now = team_now(team)?;
     match on {
         // An engine that won't serve: the file put back, as it was.
@@ -39,19 +70,7 @@ pub(super) async fn run(out: &mut Out, team: &str, on: bool) -> Result<Done, Rep
         }
         false => crate::memory::forget_team(&now),
     }
-    // Only a member granted all of the folder is handed its memory.
-    let ids = by_id();
-    let handed: Vec<String> = names_of(&now, &ids)
-        .into_iter()
-        .filter(|agent| {
-            sandbox_file::of(agent)
-                .spec
-                .teams
-                .get(team)
-                .is_some_and(TeamFolders::whole)
-        })
-        .collect();
-    restart(out, &handed).await?;
+    restart(out, lost, &handed).await?;
     let mut done = Done::success(match on {
         true => sentence!(
             "Team {}'s memory is on, over {}.",
@@ -66,60 +85,51 @@ pub(super) async fn run(out: &mut Out, team: &str, on: bool) -> Result<Done, Rep
     );
     if on && handed.is_empty() {
         done = done.next(
-            cmd!("lnk agent team add {} --member <member> --read .", &shown),
+            hand_over(team),
             "hand it to a member, which takes all of the folder",
         );
     }
     Ok(done)
 }
 
-/// `table`, a team's file, with `[settings.memory] enabled` set `on`, and
-/// left out when off, its default.
-fn set_enabled(table: &mut toml::Table, on: bool) -> anyhow::Result<()> {
-    let settings = table
-        .entry("settings")
-        .or_insert_with(|| toml::Table::new().into())
-        .as_table_mut()
-        .within("its [settings] isn't a table")?;
-    let memory = settings
-        .entry("memory")
-        .or_insert_with(|| toml::Table::new().into())
-        .as_table_mut()
-        .within("its [settings.memory] isn't a table")?;
-    match on {
-        true => memory.insert("enabled".into(), true.into()),
-        false => memory.remove("enabled"),
-    };
-    if memory.is_empty() {
-        settings.remove("memory");
-    }
-    if settings.is_empty() {
-        table.remove("settings");
-    }
-    Ok(())
+/// What hands team `team`'s memory to a member of it.
+fn hand_over(team: &str) -> link_format::Command {
+    cmd!(
+        "lnk agent team add {} --member <member> --read .",
+        Name::new("team", team)
+    )
+}
+
+/// Restarts each member of `team` that lost something and hasn't started
+/// since.
+async fn restart_behind(out: &mut Out, team: &Team) -> Result<(), Report> {
+    let members = names_of(team, &by_id()?);
+    crate::restarting::end_left(&members);
+    let behind: Vec<String> = members
+        .into_iter()
+        .filter(|agent| losses::behind(agent))
+        .collect();
+    restart(out, Lost::default(), &behind).await
 }
 
 #[cfg(test)]
 mod tests {
-    use super::set_enabled;
-
-    /// On, the setting is written; off, it's left out with any table it
-    /// leaves empty, and the rest of `[settings.memory]` stays.
+    /// Turned on and handed to nobody, it says how to hand it over, which
+    /// its action declares.
     #[test]
-    fn the_setting_is_written_on_and_left_out_off() {
-        let mut table: toml::Table = toml::from_str("name = \"research\"\n").unwrap();
-        set_enabled(&mut table, true).unwrap();
-        assert_eq!(table["settings"]["memory"]["enabled"].as_bool(), Some(true));
-        set_enabled(&mut table, false).unwrap();
-        assert!(!table.contains_key("settings"), "{table}");
-
-        let mut table: toml::Table =
-            toml::from_str("[settings.memory]\nsemantic = false\nenabled = true\n").unwrap();
-        set_enabled(&mut table, false).unwrap();
-        assert_eq!(
-            table["settings"]["memory"].as_table().unwrap().len(),
-            1,
-            "{table}"
+    fn handing_a_memory_over_is_declared() {
+        let actions = crate::navigation::navigation();
+        let declared: Vec<String> = actions["agent team-memory start"]["next"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|next| next.as_str().unwrap().to_string())
+            .collect();
+        let typed = link_format::cmd!("lnk agent team-memory start research");
+        let given = super::hand_over("research");
+        assert!(
+            link_format::nexts::declares(&declared, &given, &typed),
+            "{declared:?}"
         );
     }
 }

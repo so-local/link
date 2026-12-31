@@ -1,0 +1,19 @@
+# The package managers Link installs a missing shared library with, the
+# first one a machine has: its program, and its words to install a package
+# without a question of its own.
+
+[[manager]]
+name = "apt"
+program = "/usr/bin/apt-get"
+install = ["install", "-y", "-q"]
+refresh = ["update", "-q"]            # a new machine's lists are empty or old
+
+[[manager]]
+name = "dnf"
+program = "/usr/bin/dnf"
+install = ["install", "-y"]
+
+[[manager]]
+name = "zypper"
+program = "/usr/bin/zypper"
+install = ["--non-interactive", "install"]

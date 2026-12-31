@@ -29,7 +29,7 @@ mod tests {
                 "updates": [],
                 "evidence": {
                     "version": 1,
-                    "conversation": {"agent": {"owner": "owner", "id": "a1"}, "thread": "link:main"},
+                    "conversation": {"agent": {"owner": "owner", "id": "a1"}, "thread": "chat:mainmainmain"},
                     "events": [],
                     "imported": [],
                     "read": {"kind": "complete"}

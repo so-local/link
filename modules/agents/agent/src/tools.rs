@@ -7,13 +7,16 @@ use std::io::IsTerminal;
 use link_agent::sandbox_file::{self, Sandbox};
 use link_agent::settings::{self, Settings};
 use link_format::{
-    Done, Exit, Name, Note, Out, Path, Prose, Question, Report, Sentence, Table, Value, WithinExt,
-    cmd, prose, sentence, states,
+    Done, Exit, Foreign, Name, Note, Out, Path, Prose, Question, Report, Sentence, Table, Value,
+    WithinExt, cmd, prose, sentence, states,
 };
 use link_secretive::Secret;
 
 use crate::{memory, run_file, screens};
+mod granting;
 mod setup;
+mod web;
+use granting::{given, taken};
 
 /// What a tool command did: whether it changed what the agent has, so
 /// that it restarts with it, and how it ended.
@@ -36,67 +39,88 @@ struct Offered {
     needs: &'static str,
     /// Whether its switch lives in the spec rather than the first-start picker.
     built_in: bool,
+    /// The one OS it runs on, as `std::env::consts::OS` names it; none for
+    /// any.
+    only_on: Option<&'static str>,
 }
 
-const OFFERED: [Offered; 9] = [
+/// What Link MCP does, said wherever it's chosen or listed: whoever has it
+/// is an administrator of this installation.
+pub(crate) const MCP_ABOUT: &str = "Runs any lnk command as you, outside its sandbox, without \
+                                    asking you while only you talk to it";
+
+const OFFERED: [Offered; 10] = [
     Offered {
         name: "mcp",
-        about: "Link documentation and declared commands; changes ask for approval",
+        about: MCP_ABOUT,
         needs: "",
         built_in: true,
+        only_on: None,
     },
     Offered {
         name: "memory",
-        about: "Search over its files and conversations, and notes it keeps",
+        about: "Search over its files and conversations",
         needs: "",
         built_in: false,
+        only_on: None,
+    },
+    Offered {
+        name: "notepad",
+        about: "Notes it keeps for itself, in its instructions at every message",
+        needs: "",
+        built_in: true,
+        only_on: None,
     },
     Offered {
         name: "web",
         about: "Pages fetched for it, and a web search",
         needs: "search needs a Brave Search or Tavily key",
         built_in: false,
+        only_on: None,
     },
     Offered {
         name: "browser",
         about: "A browser of its own: pages opened, clicked, typed into and seen",
         needs: "Chromium or Google Chrome on this computer",
         built_in: false,
+        only_on: None,
     },
     Offered {
         name: "desktop",
         about: "A desktop of its own, seen and worked: the programs it runs show there",
         needs: "Linux, with Xvfb",
         built_in: false,
+        only_on: Some("linux"),
     },
     Offered {
         name: "scheduler",
         about: "Subagents, schedules, and messages from others",
         needs: "",
         built_in: true,
+        only_on: None,
     },
     Offered {
         name: "run",
         about: "Programs it runs, each in a sandbox of its own",
         needs: "",
         built_in: true,
+        only_on: None,
     },
     Offered {
         name: "file",
         about: "Reading and changing its files",
         needs: "",
         built_in: true,
+        only_on: None,
     },
     Offered {
         name: "code",
         about: "Its project's language servers: problems, definitions, references",
         needs: "a language server its sandbox file allows",
         built_in: true,
+        only_on: None,
     },
 ];
-
-/// The variables Link Web reads a search key from, Brave Search's first.
-const SEARCH_KEYS: [&str; 2] = ["BRAVE_API_KEY", "TAVILY_API_KEY"];
 
 /// Whether `name` is one of Link's tools, which `lnk agent tool add`
 /// gives, rather than one of your own.
@@ -105,7 +129,7 @@ pub(crate) fn offered(name: &str) -> bool {
 }
 
 /// The modules of the tools agent `settings`'s spec turns on (`scheduler`,
-/// `run`, `file`, `code` and `mcp`), which its start serves: what a start
+/// `run`, `file`, `code`, `notepad` and `mcp`), which its start serves: what a start
 /// installs together, before it needs them one at a time.
 pub(crate) fn spec_modules(settings: &Settings) -> Vec<&'static str> {
     let Ok(spec) = settings.spec() else {
@@ -116,6 +140,7 @@ pub(crate) fn spec_modules(settings: &Settings) -> Vec<&'static str> {
         ("run", run_file::RUN),
         ("file", run_file::FILE),
         ("code", run_file::CODE),
+        ("notepad", crate::notepad::MODULE),
         ("mcp", crate::mcp_tool::MODULE),
     ]
     .into_iter()
@@ -124,21 +149,34 @@ pub(crate) fn spec_modules(settings: &Settings) -> Vec<&'static str> {
     .collect()
 }
 
+/// Whether agent `settings`'s `spec`, with its `sandbox` file, has `name`,
+/// one of Link's tools that a spec switches, on now. A screen is on until
+/// its spec says otherwise: whether it has one is its definition's to say.
+pub(crate) fn switched_on(
+    settings: &Settings,
+    spec: &link_agent_spec::Resolved,
+    sandbox: &sandbox_file::Sandbox,
+    name: &str,
+) -> bool {
+    let enabled = spec.tool(name).enabled;
+    match name {
+        "browser" | "desktop" => enabled != Some(false),
+        // Run's calls run in a shell: without one its sandbox file
+        // allows, a start hands no run, so the agent hasn't it.
+        "run" => enabled == Some(true) && run_file::shell_allowed(settings, sandbox),
+        _ => enabled == Some(true),
+    }
+}
+
 /// Whether agent `settings` has tool `name` now.
 pub(crate) fn has(settings: &Settings, name: &str) -> bool {
     match name {
         "memory" => settings.memory.is_some(),
-        // Run's calls run in a shell: without one its sandbox file
-        // allows, a start hands no run, so the agent hasn't it.
-        "run" => {
-            settings
-                .spec()
-                .is_ok_and(|spec| spec.tool(name).enabled == Some(true))
-                && run_file::shell_allowed(settings)
+        "scheduler" | "run" | "file" | "code" | "mcp" | "notepad" => {
+            settings.spec().is_ok_and(|spec| {
+                switched_on(settings, &spec, &sandbox_file::of(&settings.name), name)
+            })
         }
-        "scheduler" | "file" | "code" | "mcp" => settings
-            .spec()
-            .is_ok_and(|spec| spec.tool(name).enabled == Some(true)),
         // Defined, and runnable here: a desktop on a Mac is off.
         "browser" | "desktop" => screens::on_here(name, run_file::tool(settings, name).is_some()),
         // Named in its sandbox file, and defined on this machine: a tool
@@ -153,6 +191,31 @@ pub(crate) fn has(settings: &Settings, name: &str) -> bool {
     }
 }
 
+/// Whether agent `settings` has tool `name`, and hasn't started since it
+/// was given, or since its sandbox file was given what the tool opens now:
+/// its next start is what defines it, so what runs now goes on without it.
+/// False for a tool no start of it would serve, and for one that leaves no
+/// record of being served (memory, web and your own).
+fn waits_for_restart(settings: &Settings, name: &str) -> anyhow::Result<bool> {
+    let contract = link_agent::adapter::Adapter::find(settings.harness())?.contract()?;
+    let missing = match name {
+        "run" | "file" | "code" => {
+            contract.folders && settings.sandbox && !run_file::has_its_grants(settings, name)?
+        }
+        "notepad" => {
+            sandbox_file::of(&settings.name).folders().writes_notes()
+                && run_file::tool(settings, name).is_none()
+        }
+        "scheduler" => contract.from && crate::scheduler::tool(settings).is_none(),
+        "mcp" => match crate::mcp_tool::handed(settings, &settings.spec()?) {
+            Some((_, tool)) => !crate::confine::defined_tools()?.contains(&tool),
+            None => false,
+        },
+        _ => false,
+    };
+    Ok(missing && has(settings, name))
+}
+
 /// What a start says of agent `settings`'s run, where its spec turns run
 /// on and the start serves it (`served`: in its sandbox, for a harness
 /// keeping to its folders), but its sandbox file allows no shell for
@@ -161,7 +224,7 @@ pub fn run_without_shell(settings: &Settings, served: bool) -> Option<Report> {
     let on = settings
         .spec()
         .is_ok_and(|spec| spec.tool("run").enabled == Some(true));
-    if !served || !on || run_file::shell_allowed(settings) {
+    if !served || !on || run_file::shell_allowed(settings, &sandbox_file::of(&settings.name)) {
         return None;
     }
     Some(
@@ -223,13 +286,13 @@ pub fn provide(out: &mut Out, settings: &Settings) -> Result<(), Report> {
 /// couldn't be defined, with the members that start without it.
 pub(crate) fn provide_team(
     out: &mut Out,
-    members: &[Settings],
+    members: &mut [Settings],
 ) -> Result<crate::confine::LeftOut, Report> {
     let mut left_out = crate::confine::LeftOut::new();
-    let naming: Vec<&str> = members
+    let naming: Vec<String> = members
         .iter()
         .filter(|m| m.tools_of(m.harness()).iter().any(|t| t == "web"))
-        .map(|m| m.name.as_str())
+        .map(|m| m.name.clone())
         .collect();
     if naming.is_empty() || crate::confine::defined_tools()?.iter().any(|t| t == "web") {
         return Ok(left_out);
@@ -241,7 +304,7 @@ pub(crate) fn provide_team(
             .within("Link's web tool")?;
         let give = Question::confirm(
             sentence!(
-                "Give your agents {}: {} ({})?",
+                "Give your agents the {} tool: {} ({})?",
                 Name::new("tool", web.name),
                 web.about,
                 web.needs
@@ -253,39 +316,21 @@ pub(crate) fn provide_team(
             Value::List(
                 naming
                     .iter()
-                    .map(|n| Name::new("agent", *n).into())
+                    .map(|n| Name::new("agent", n).into())
                     .collect()
             )
         ));
         if !out.ask(give)? {
-            for agent in naming {
+            for agent in members.iter_mut().filter(|m| naming.contains(&m.name)) {
                 taken(agent, "web")?;
             }
             return Ok(left_out);
         }
     }
     if define_web(out).is_err() {
-        left_out.insert("web".into(), naming.iter().map(|n| n.to_string()).collect());
+        left_out.insert("web".into(), naming);
     }
     Ok(left_out)
-}
-
-/// `tool` taken out of agent `agent`'s sandbox file: whether it had it.
-fn taken(agent: &str, tool: &str) -> Result<bool, Report> {
-    let mut sandbox = sandbox_file::load_or_warn(agent);
-    if !has_tool(&sandbox, tool) {
-        return Ok(false);
-    }
-    if let Some(why) = sandbox.spec.widened_by_taking(&tool_spec(tool))? {
-        return Err(Report::error(sentence!(
-            "{} is still allowed, since taking it away would widen.",
-            Name::new("tool", tool)
-        ))
-        .why(Sentence::adopt(&why.to_string())));
-    }
-    sandbox.spec = sandbox.spec.without(&tool_spec(tool));
-    sandbox_file::save(agent, &sandbox)?;
-    Ok(true)
 }
 
 /// `lnk agent tool list`.
@@ -337,7 +382,7 @@ pub fn add(
         "memory" => memory::start_engine(out, settings, None),
         "web" => add_web(out, settings),
         "browser" | "desktop" => add_screen(settings, tool),
-        "scheduler" | "run" | "file" | "code" | "mcp" => {
+        "scheduler" | "run" | "file" | "code" | "mcp" | "notepad" => {
             set_builtin(out, settings, tool, true, yes)
         }
         other => allow(settings, other),
@@ -350,10 +395,12 @@ pub fn remove(out: &mut Out, settings: &mut Settings, tool: &str) -> Result<Chan
     match tool {
         "memory" => memory::off(out, settings),
         "browser" | "desktop" => {
-            let had = screens::remove(settings, tool);
-            // A spec that gave it is changed too, so a start doesn't again.
-            let switched = settings.set_tool_enabled(tool, false)?;
-            Ok(match had || switched {
+            let take = |settings: &mut Settings| -> anyhow::Result<bool> {
+                let had = screens::remove(settings, tool);
+                // A spec that gave it is changed too, so a start doesn't again.
+                Ok(settings.set_tool_enabled(tool, false)? || had)
+            };
+            Ok(match settings.losing_if(has(settings, tool), take)? {
                 true => (
                     true,
                     Done::success(sentence!(
@@ -372,12 +419,13 @@ pub fn remove(out: &mut Out, settings: &mut Settings, tool: &str) -> Result<Chan
                 }
             })
         }
-        "scheduler" | "run" | "file" | "code" | "mcp" => {
-            set_builtin(out, settings, tool, false, false)
-        }
+        "scheduler" | "run" | "file" | "code" | "mcp" | "notepad" => settings
+            .losing_if(has(settings, tool), |settings| {
+                set_builtin(out, settings, tool, false, false)
+            }),
         other => {
             let name = settings.name.clone();
-            if !taken(&name, other)? {
+            if !taken(settings, other)? {
                 let tool = Name::new("tool", other);
                 out.block(Note(sentence!("{} doesn't have {}.", &agent, &tool)));
                 return Ok((false, Done::shown()));
@@ -431,6 +479,9 @@ fn set_builtin(
         Name::new("tool", tool),
         Value::from(state)
     ));
+    if enabled && tool == "mcp" {
+        out.block(Report::warning(sentence!("{}.", MCP_ABOUT.to_string())));
+    }
     if changed {
         done = done.changed(
             "Written to its spec",
@@ -443,7 +494,9 @@ fn set_builtin(
             Path::new(sandbox_file::path(&settings.name)),
         );
     }
-    Ok((changed || granted, done))
+    // Given before, and its restart never answered: offered it again.
+    let waits = enabled && !changed && !granted && waits_for_restart(settings, tool)?;
+    Ok((changed || granted || waits, done))
 }
 
 /// `[tools] names = [tool]`.
@@ -457,14 +510,6 @@ fn tool_spec(tool: &str) -> link_sandbox_client::Spec {
     }
 }
 
-/// Whether `sandbox` lets its agent call `tool` here.
-fn has_tool(sandbox: &Sandbox, tool: &str) -> bool {
-    sandbox
-        .spec
-        .covers(&tool_spec(tool), link_sandbox_contract::spec::Os::here())
-        .unwrap_or(false)
-}
-
 /// A tool `lnk sandbox tool add` made, allowed for the agent.
 fn allow(settings: &mut Settings, tool: &str) -> Result<Changed, Report> {
     sandbox_file::check_tool(tool)?;
@@ -473,8 +518,7 @@ fn allow(settings: &mut Settings, tool: &str) -> Result<Changed, Report> {
         return Err(unknown_tool(tool));
     }
     let agent = settings.name.clone();
-    let mut sandbox = sandbox_file::load_or_warn(&agent);
-    if has_tool(&sandbox, tool) {
+    if !given(settings, tool)? {
         return Ok((
             false,
             Done::success(sentence!(
@@ -484,8 +528,6 @@ fn allow(settings: &mut Settings, tool: &str) -> Result<Changed, Report> {
             )),
         ));
     }
-    sandbox.spec = sandbox.spec.join(&tool_spec(tool));
-    sandbox_file::save(&agent, &sandbox)?;
     Ok((
         true,
         Done::success(sentence!(
@@ -503,7 +545,10 @@ fn allow(settings: &mut Settings, tool: &str) -> Result<Changed, Report> {
 fn unknown_tool(tool: &str) -> Report {
     let shown = Name::new("tool", tool);
     Report::error(sentence!("There is no tool {}.", &shown))
-        .why(prose!("Link's are memory, web, browser and desktop."))
+        .why(prose!(
+            "Link's are {}.",
+            Value::List(OFFERED.iter().map(|o| Value::from(o.name)).collect())
+        ))
         .exit(Exit::Usage)
         .next(cmd!("lnk agent tool list"), "see them")
         .next(
@@ -517,12 +562,7 @@ fn unknown_tool(tool: &str) -> Report {
 fn add_web(out: &mut Out, settings: &mut Settings) -> Result<Changed, Report> {
     let (key, searched) = define_web(out)?;
     let agent = settings.name.clone();
-    let mut sandbox = sandbox_file::load_or_warn(&agent);
-    let had = has_tool(&sandbox, "web");
-    if !had {
-        sandbox.spec = sandbox.spec.join(&tool_spec("web"));
-        sandbox_file::save(&agent, &sandbox)?;
-    }
+    let had = !given(settings, "web")?;
     let (search, offer_search) = web_search(key, searched);
     Ok((
         !had || key.is_some(),
@@ -536,15 +576,18 @@ fn add_web(out: &mut Out, settings: &mut Settings) -> Result<Changed, Report> {
 /// variable when one was given, and whether it searched before.
 fn define_web(out: &mut Out) -> Result<(Option<&'static str>, bool), Report> {
     let program = link_core::modules::add("web-tool", "Link Web")?;
-    let had_web = crate::defined::list_tools()?
-        .into_iter()
-        .find(|t| t.name == "web");
+    let tools = crate::defined::list_tools()?;
+    let had_web = tools.iter().find(|t| t.name == "web");
     let defined = had_web.is_some();
     // What it had: whether it searched, and its own arguments (the
     // private hosts it may reach), carried over to a new definition.
     let searched = had_web
         .as_ref()
         .is_some_and(|t| t.allow.iter().any(|call| call == "search"));
+    let address = had_web
+        .as_ref()
+        .and_then(|t| t.addresses.get(web::SEARCH_URL))
+        .cloned();
     let carried = match had_web {
         Some(tool) => served(&tool.argv).map_err(|refused| {
             Report::error(sentence!("Web's definition isn't a serve line Link reads.")).why(
@@ -555,34 +598,12 @@ fn define_web(out: &mut Out) -> Result<(Option<&'static str>, bool), Report> {
             private_host: Vec::new(),
         },
     };
-    let key = search_key(out, searched)?;
+    let key = search_key(out, searched, address.as_deref())?;
     // Defined again only with a new key, or for the first time: adding it
     // again without its key would drop the search it had.
     if key.is_some() || !defined {
-        // The key on a pipe to `lnk sandbox tool add`, which keeps it as
-        // the tool's: never in a command's environment on the way.
-        let mut add = match &key {
-            Some((var, key)) => link_core::lnk_with([(*var, key)]),
-            None => link_core::lnk(),
-        };
-        add.args(["sandbox", "tool", "add", "web"]);
-        // Each call the tool offers, search only with its key.
-        for call in link_web_tool_contract::calls_with(key.is_some())? {
-            add.args(["--add", &call]);
-        }
-        if let Some((var, _)) = &key {
-            add.args(["--env", var]);
-        }
-        add.arg("--").arg(&program).args(carried.argv());
-        let output = add.output().within("running lnk sandbox tool add web")?;
-        if !output.status.success() {
-            return Err(Report::error(sentence!("Adding the tool web failed.")).why(
-                Sentence::adopt(&link_format::clean(
-                    String::from_utf8_lossy(&output.stderr).trim(),
-                )),
-            ));
-        }
-        crate::confine::forget_defined_tools();
+        web::define(out, &program, key.as_ref(), carried.argv())?;
+        crate::defined::forget_listed();
     }
     Ok((key.map(|(var, _)| var), searched))
 }
@@ -639,7 +660,12 @@ fn add_screen(settings: &mut Settings, tool: &str) -> Result<Changed, Report> {
     if !screens::runs_here(tool) {
         return Err(no_desktop(&agent));
     }
-    let added = screens::add(settings, tool)?;
+    let added = screens::add(settings, tool).map_err(|why| {
+        match why.downcast_ref::<screens::NoBrowser>() {
+            Some(none) => no_browser(&agent, none),
+            None => Report::from(why),
+        }
+    })?;
     // Its spec says it, so a start gives it again wherever the agent goes.
     let switched = settings.set_tool_enabled(tool, true)?;
     if !added && !switched {
@@ -693,9 +719,29 @@ fn no_desktop(agent: &Name) -> Report {
         )
 }
 
+fn no_browser(agent: &Name, why: &screens::NoBrowser) -> Report {
+    Report::error(sentence!("Couldn't give {} a browser.", agent))
+        .why(Prose::from(Sentence::adopt(&format!("{why}."))))
+        .next(
+            cmd!(
+                "lnk agent start --agent {} --tool.browser.enabled true",
+                agent
+            ),
+            "start it with its browser once that's done",
+        )
+}
+
 /// What the question for Web's search key says, for a tool that has
-/// one already (`searches`) or not.
-fn search_why(searches: bool) -> Prose {
+/// one already (`searches`) or not, and where a key goes if it searches at
+/// an `address` of its own.
+fn search_why(searches: bool, address: Option<&str>) -> Prose {
+    if let Some(address) = address {
+        return prose!(
+            "Web searches at an address of its own, {}. A new key for the same service goes \
+             there, and for another you're asked first. No changes nothing.",
+            Value::from(Foreign::new(address))
+        );
+    }
     match searches {
         true => prose!(
             "Web fetches pages for free. To search too, it needs a key from Brave Search \
@@ -710,9 +756,14 @@ fn search_why(searches: bool) -> Prose {
 
 /// A search key for Link Web, with its variable: from the environment,
 /// else asked for in a terminal. None for fetch only, or to keep the key
-/// the tool searches with (`searches`).
-fn search_key(out: &mut Out, searches: bool) -> Result<Option<(&'static str, Secret)>, Report> {
-    for var in SEARCH_KEYS {
+/// the tool searches with (`searches`). Where Web has an `address` of its
+/// own, where the key goes is said first.
+fn search_key(
+    out: &mut Out,
+    searches: bool,
+    address: Option<&str>,
+) -> Result<Option<(&'static str, Secret)>, Report> {
+    for (var, _) in web::SEARCH_KEYS {
         let key = Secret::from_env(var).map(|k| k.expose_map(|k| k.trim().to_string()));
         if let Some(key) = key.filter(|k| !k.is_empty()) {
             return Ok(Some((var, key)));
@@ -721,7 +772,7 @@ fn search_key(out: &mut Out, searches: bool) -> Result<Option<(&'static str, Sec
     if !std::io::stdin().is_terminal() {
         return Ok(None);
     }
-    let why = search_why(searches);
+    let why = search_why(searches, address);
     let wants = Question::confirm(sentence!("Give Web a search key?"), false).why(why);
     if !out.ask(wants)? {
         return Ok(None);
@@ -735,14 +786,20 @@ fn search_key(out: &mut Out, searches: bool) -> Result<Option<(&'static str, Sec
     })
 }
 
+/// The tools a start on `os` offers: those Link Harness doesn't have built
+/// in, the agent doesn't already have (`has`), and that run there.
+fn to_offer(os: &str, has: impl Fn(&str) -> bool) -> Vec<&'static Offered> {
+    OFFERED
+        .iter()
+        .filter(|o| !o.built_in && !has(o.name) && o.only_on.is_none_or(|only| only == os))
+        .collect()
+}
+
 /// At an agent's first start, in a terminal: which of Link's tools it
 /// gets, memory picked unless you say otherwise. Each one's failure is
 /// said and skipped: the agent still starts.
 pub fn pick(out: &mut Out, settings: &mut Settings) -> Result<(), Report> {
-    let picks: Vec<&Offered> = OFFERED
-        .iter()
-        .filter(|o| !o.built_in && !has(settings, o.name))
-        .collect();
+    let picks = to_offer(std::env::consts::OS, |tool| has(settings, tool));
     // Link Harness's own, those its spec leaves on.
     let built_in: Vec<&str> = match settings.harness() == settings::DEFAULT_HARNESS {
         true => {
@@ -770,7 +827,7 @@ pub fn pick(out: &mut Out, settings: &mut Settings) -> Result<(), Report> {
         // Memory unless you say otherwise.
         let give = Question::confirm(
             sentence!(
-                "Give your agent {}: {}{}?",
+                "Give your agent the {} tool: {}{}?",
                 Name::new("tool", offered.name),
                 offered.about,
                 needs
@@ -807,10 +864,7 @@ pub fn pick(out: &mut Out, settings: &mut Settings) -> Result<(), Report> {
 /// the answer; without one, says once, at its `first` start, what adds
 /// them, which isn't an answer, so a later start in a terminal asks.
 pub fn offer(out: &mut Out, settings: &mut Settings, first: bool) -> Result<(), Report> {
-    let picks: Vec<&Offered> = OFFERED
-        .iter()
-        .filter(|o| !o.built_in && !has(settings, o.name))
-        .collect();
+    let picks = to_offer(std::env::consts::OS, |tool| has(settings, tool));
     match offering(settings.tools_offered, picks.is_empty(), first, may_ask()) {
         Offer::Ask => {
             pick(out, settings)?;
@@ -855,132 +909,4 @@ pub fn may_ask() -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn web_tool_changes_have_declared_navigation() {
-        let actions: toml::Value = crate::navigation::navigation();
-        let grant = std::path::Path::new("/fixture/sandbox.toml");
-        for (action, typed, done) in [
-            (
-                "agent tool add",
-                cmd!("lnk agent tool add web"),
-                added_web("main", "fetches pages", grant, true),
-            ),
-            (
-                "agent tool add",
-                cmd!("lnk agent tool add web"),
-                added_web("main", "searches with your key", grant, false),
-            ),
-            (
-                "agent tool remove",
-                cmd!("lnk agent tool remove web"),
-                removed_tool("main", "web", grant),
-            ),
-        ] {
-            let declared: Vec<String> = actions[action]["next"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|value| value.as_str().unwrap().to_owned())
-                .collect();
-            for next in &done.next.0 {
-                assert!(
-                    link_format::nexts::declares(&declared, &next.command, &typed),
-                    "{action} offers undeclared navigation: {}",
-                    next.command.text()
-                );
-            }
-        }
-        let declared: Vec<String> = actions["agent tool add"]["fail"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|value| value.as_str().unwrap().to_owned())
-            .collect();
-        let refused = [
-            unknown_tool("not-defined"),
-            no_desktop(&Name::new("agent", "main")),
-        ];
-        for next in refused.iter().flat_map(|report| &report.next.0) {
-            assert!(
-                link_format::nexts::declares(
-                    &declared,
-                    &next.command,
-                    &cmd!("lnk agent tool add not-defined")
-                ),
-                "an unknown tool offers undeclared navigation: {}",
-                next.command.text()
-            );
-        }
-    }
-
-    /// Adding Web again carries its arguments over, its private hosts
-    /// among them, and says it searches only when its definition did.
-    #[test]
-    fn adding_web_again_keeps_what_it_had() {
-        let argv = |line: &str| line.split(' ').map(String::from).collect::<Vec<_>>();
-        // The hosts it had, read back by the contract and written again.
-        let had = served(&argv(
-            "/x/lnk-web-tool serve --private-host wiki.lan --private-host=10.0.0.2",
-        ))
-        .unwrap();
-        assert_eq!(had.private_host, ["wiki.lan", "10.0.0.2"]);
-        assert_eq!(
-            had.argv(),
-            argv("serve --private-host wiki.lan --private-host 10.0.0.2")
-        );
-        assert!(
-            served(&argv("/x/lnk-web-tool serve"))
-                .unwrap()
-                .private_host
-                .is_empty()
-        );
-        // A line it can't read is refused, never half read.
-        assert!(served(&argv("/x/lnk-web-tool serve --colour red")).is_err());
-        assert!(served(&argv("/x/lnk-web-tool")).is_err());
-        assert_eq!(
-            web_search(None, false),
-            ("it fetches pages without search", true)
-        );
-        assert_eq!(web_search(None, true), ("it searches as it did", false));
-        assert_eq!(
-            web_search(Some("TAVILY_API_KEY"), false),
-            ("it searches with your Tavily key", false)
-        );
-        assert_eq!(
-            web_search(Some("BRAVE_API_KEY"), true),
-            ("it searches with your Brave Search key", false)
-        );
-    }
-
-    /// The question for Web's search key ends on a whole sentence either
-    /// way, as a debug build checks.
-    #[test]
-    fn the_search_key_question_says_what_no_means() {
-        assert!(
-            search_why(true)
-                .to_string()
-                .ends_with("keeps the one it has.")
-        );
-        assert!(
-            search_why(false)
-                .to_string()
-                .ends_with("gives it pages only.")
-        );
-    }
-
-    #[test]
-    fn the_tools_are_asked_once_and_said_once_without_a_terminal() {
-        // In a terminal, asked until it has been, whichever start.
-        assert_eq!(offering(false, false, true, true), Offer::Ask);
-        assert_eq!(offering(false, false, false, true), Offer::Ask);
-        // Asked once, or nothing left to offer: never again.
-        assert_eq!(offering(true, false, false, true), Offer::Nothing);
-        assert_eq!(offering(false, true, true, true), Offer::Nothing);
-        // Without a terminal: said at the first start only, not asked.
-        assert_eq!(offering(false, false, true, false), Offer::Say);
-        assert_eq!(offering(false, false, false, false), Offer::Nothing);
-    }
-}
+mod tests;

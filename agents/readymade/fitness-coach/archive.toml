@@ -2,7 +2,7 @@ schema = 1
 title = "Fitness Coach"
 description = "A personal coach that keeps your fitness plan and checks in on it."
 job = "Life"
-needs = ["Anthropic"]
+needs = ["Model"]
 picture = "Agents/fitness-coach/agent/picture.svg"
 
 [map]

@@ -1,4 +1,4 @@
-//! What a bridge asks IAM: whether the agent a call is proved as may do
+//! What a bridge checks: whether the agent a call is proved as may do
 //! what it asks on another's resource, by `link_policy::allows`, as every
 //! check is. A bridge never decides that itself: it says who's asking
 //! (the proved [`Identity`], holding the roles the bridge reads at that
@@ -28,7 +28,7 @@ pub fn principal(
     .with_roles(roles))
 }
 
-/// The service `id` names, as IAM writes it: `service:<id>`, an ID of its
+/// The service `id` names, as a principal names it: `service:<id>`, an ID of its
 /// own, never an agent's.
 pub fn service(id: &str) -> anyhow::Result<PrincipalId> {
     PrincipalId::new(&link_policy::PrincipalKind::Service, id)

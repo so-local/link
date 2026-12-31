@@ -1,6 +1,6 @@
 # Code of Conduct
 
-Everyone who takes part in Local Link keeps to the Contributor Covenant below, and a breach can be reported to so@local.link.
+**Everyone who takes part in Local Link keeps to the Contributor Covenant below.** Report a breach to so@local.link.
 
 ## Our Pledge
 

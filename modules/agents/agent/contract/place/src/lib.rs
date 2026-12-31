@@ -5,14 +5,15 @@
 //! owns this interface; a cloud adapter is reached through the cloud
 //! provider's contract ([`link_cloud_contract`]), which knows nothing of
 //! agents. Its callers:
-//! `lnk-agent` (moving an agent to an account that hosts it, chatting
-//! with it there, and listing those it hosts), `lnk-secret` (where a
-//! moved agent's keys went) and the agents' bucket store (a hosted
-//! agent's Home).
+//! `lnk-agent` (moving an agent to an account that hosts it, and every
+//! other action on one there), `lnk-secret` (where a moved agent's keys
+//! went) and the agents' bucket store (a hosted agent's Home).
 //!
 //! ```text
 //! lnk-<kind> agent-runs  {account} -> {"runs_agents": true}
-//! lnk-<kind> agent-list  {account, owner} -> {"agents": [{id, name, state}]}
+//! lnk-<kind> agent-call  {account, call} stdout: JSON lines ([`Called`]):
+//!                        each event of a streamed answer as it comes, then
+//!                        how the call ended
 //! lnk-<kind> agent-in    {account, agent: {id, name, owner}, size} -> {"move", "have"}
 //!                        | {"refused": {"why", "retry_at"?}}
 //! lnk-<kind> agent-out   {account, agent} -> {"move", "size"} | {"refused": {...}}
@@ -21,15 +22,13 @@
 //! lnk-<kind> agent-send  {account, move, phase, have?} stdout: a format-4 stream
 //!                        (switch: the agent paused there first)
 //! lnk-<kind> agent-left  {account, move} -> {"held": [message]}: its copy deleted
-//! lnk-<kind> agent-abort {account, move} -> {}: a move in's copy removed, or a
-//!                        move out's agent answering there again
+//! lnk-<kind> agent-abort {account, move} -> {"ended": "undone"}: a move in's
+//!                        copy removed, or a move out's agent answering there
+//!                        again; or {"ended": "switched", "machine"}
 //! lnk-<kind> agent-backup  {account, agent} -> {"at"}: the agent backed up
 //!                        where it's hosted, never stopped
 //! lnk-<kind> agent-restore {account, agent} -> {"at"}: its last backup
 //!                        restored there
-//! lnk-<kind> agent-chat  {account, agent, thread, text} stdout: JSON lines
-//!                        ([`Chatting`]): the answer's pieces as they come,
-//!                        then its end
 //! ```
 //!
 //! An adapter answering the `agent-*` commands hosts agents, with no
@@ -49,17 +48,22 @@
 //! account deletes its copy and hands over `held`, the messages
 //! ([`Held`]) that came while it was paused there, which `lnk` gives the
 //! agent where it went. `agent-abort` ends a move that failed before the
-//! other end answered.
+//! other end answered, and says how it ended ([`Ended`]). Both are safe to
+//! repeat, as an answer can be lost: a move that had ended already answers
+//! the same way, `agent-left` with the same `held`, deleting nothing more.
 //!
-//! `agent-chat` sends the owner's message to a hosted agent on one of
-//! the `link` connection's threads (`link:<name>`, `lnk agent chat send`), and
-//! writes its answer as it comes: a [`Chatting::Piece`] a line, then one
-//! last line, the [`Chatting::Answer`] whole, [`Chatting::Steered`] (it
-//! joined a turn already running) or [`Chatting::Refused`]. An answer
-//! nobody waited for there (the chat stopped waiting, a schedule's) isn't
-//! kept for the next chat: it's in the agent's conversation. It's newer
-//! than the rest and optional: an adapter without it hosts agents `lnk
-//! agent chat` doesn't reach.
+//! `agent-call` carries every other action on a hosted agent, listing
+//! them among them, as one typed call (`link_actions::Call`): the adapter
+//! builds its request from the action's declaration
+//! (`link_actions::transport`) and sends it to its account's own API as
+//! the account's customer. It writes a [`Called::Event`] a line for each
+//! event of a streamed answer, then one last line: [`Called::Ended`], the
+//! call's outcome; [`Called::Later`], the call refused for now, nothing
+//! taken, with when it may be sent again (`retry_at`, Unix seconds), as
+//! while the agent moves; or [`Called::Unsent`] alone, the call refused by
+//! name before anything was sent, since its action isn't offered on that
+//! API or it gives an argument the API doesn't take. [`send`] and
+//! [`send_blocking`] run it.
 //!
 //! `agent-backup` and `agent-restore` are newer than the rest and
 //! optional: a hosted agent's backup is its host's to keep, where it runs,
@@ -68,16 +72,21 @@
 //! the agent module says so.
 //!
 //! With phase `files`, `agent-receive` and `agent-send` carry a hosted
-//! agent's Home alone, for `lnk storage` ([`Request::agent`] names it, and
-//! no move): `agent-receive` first prints Home's `{"have"}` as one line,
-//! reads a stream of what's new, then prints `{}`; `agent-send` writes
-//! what differs from `have`.
+//! team's folder alone, for `lnk storage` ([`Request::team`] names it, and
+//! no move): `agent-receive` first prints the folder's `{"have"}` as one
+//! line, reads a stream of what's new, then prints `{}`; `agent-send`
+//! writes what differs from `have`. A hosted agent's folders go through
+//! `agent-call` instead.
 //!
-//!
+//! A hosted team's commands, its chat among them, are `agent-call`'s, as
+//! a hosted agent's are; `agent-team` carries only a team's move (its
+//! move in and out, and its folder's stream) and the listing and file
+//! read a member's own move checks a team by.
 //!
 //! Every command reads one [`Request`] as JSON on stdin (`agent-receive`'s
 //! as one line, its stream after it) and prints one [`Reply`] as JSON on
-//! stdout, as every adapter command does.
+//! stdout, as every adapter command does, but `agent-call`, which prints
+//! lines.
 
 pub mod declared;
 
@@ -95,7 +104,10 @@ pub use link_cloud_contract::{Account, NoCommand, account};
 
 /// One `agent-*` command's input and output, and what they hold,
 /// generated from the contract's declarations (`types.toml`).
-pub use declared::{Connect, Create, Held, HostedAgent, Phase, Refused, Reply, Request};
+pub use declared::{
+    Called, CalledEnded, CalledEvent, CalledLater, CalledUnsent, Create, Ended, EndedSwitched,
+    EndedUndone, Held, HostedAgent, Phase, Refused, Reply, Request,
+};
 pub use link_actions::value::Words;
 
 #[expect(
@@ -107,17 +119,14 @@ impl Default for Request {
         Self {
             account: Account::default(),
             agent: None,
-            connect: None,
+            call: None,
             create: None,
             have: BTreeMap::new(),
             r#move: None,
-            owner: None,
             phase: None,
             seal_to: None,
             size: None,
             team: None,
-            text: None,
-            thread: None,
         }
     }
 }
@@ -127,27 +136,14 @@ impl Duplicate for Request {
         Self {
             account: self.account.duplicate(),
             agent: self.agent.clone(),
-            connect: self.connect.as_ref().map(Duplicate::duplicate),
+            call: self.call.clone(),
             create: self.create.clone(),
             have: self.have.clone(),
             r#move: self.r#move.clone(),
-            owner: self.owner.clone(),
             phase: self.phase,
             seal_to: self.seal_to.clone(),
             size: self.size,
             team: self.team.clone(),
-            text: self.text.clone(),
-            thread: self.thread.clone(),
-        }
-    }
-}
-
-impl Duplicate for Connect {
-    fn duplicate(&self) -> Self {
-        Self {
-            connection: self.connection.clone(),
-            token: self.token.duplicate(),
-            user: self.user.clone(),
         }
     }
 }
@@ -212,12 +208,13 @@ impl Default for HostedAgent {
             name: String::new(),
             owner: None,
             state: None,
+            since: None,
         }
     }
 }
 
 impl HostedAgent {
-    /// `agent-list`: what the cloud says it's doing, or nothing.
+    /// What the cloud says it's doing, or nothing.
     pub fn state(&self) -> &str {
         self.state.as_deref().unwrap_or_default()
     }
@@ -235,14 +232,25 @@ pub fn call_quietly(kind: &str, command: &str, request: &Request) -> anyhow::Res
     link_cloud_contract::call_quietly_as(kind, command, request)
 }
 
+/// `agent-abort` of the move `request` names, by `kind`'s adapter: how the
+/// move ended. An error, anything else it answers included, leaves that
+/// unknown.
+pub fn abort(kind: &str, request: &Request) -> anyhow::Result<Ended> {
+    let ended: Ended = link_cloud_contract::call_quietly_as(kind, "agent-abort", request)?;
+    link_actions::value::Validate::validate(&ended, "")
+        .map_err(|refusal| anyhow::anyhow!("what lnk-{kind} agent-abort printed: {refusal}"))?;
+    Ok(ended)
+}
+
 /// In an adapter: reads the [`Request`] on the first line of `input`,
 /// leaving what follows it (a stream) to read.
 pub fn read_request_line(input: &mut impl std::io::BufRead) -> anyhow::Result<Request> {
     link_cloud_contract::read_request_line(input)
 }
 
-/// In an adapter: prints `reply`.
-pub fn reply(reply: &Reply) -> anyhow::Result<()> {
+/// In an adapter: prints `reply`, a [`Reply`] or `agent-abort`'s
+/// [`Ended`].
+pub fn reply(reply: &impl Serialize) -> anyhow::Result<()> {
     link_cloud_contract::reply(reply)
 }
 
@@ -252,7 +260,8 @@ pub fn spawn(kind: &str, command: &str, request: &Request) -> anyhow::Result<std
     link_cloud_contract::spawn(kind, command, request)
 }
 
-/// One line `agent-chat` writes: a piece of the answer, or its end.
+/// One line of a chat's answer as a cloud's services stream it: a piece
+/// of the answer, or its end.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
 pub enum Chatting {
@@ -265,20 +274,38 @@ pub enum Chatting {
     Steered,
     /// The end: the account won't take a message for the agent now.
     Refused(Refused),
+    /// The end: the agent failed before its answer, through no fault of
+    /// the caller's, saying what failed. Never a refusal: the message was
+    /// taken.
+    Failed(String),
 }
 
-/// The longest message `agent-chat` sends: a megabyte.
+/// The longest message a chat sends: a megabyte.
 pub const CHAT_MESSAGE_MAX: usize = 1 << 20;
 
-/// The longest answer `agent-chat` takes: 16 megabytes, as a connection's
+/// The longest answer a chat or a call takes: 16 megabytes, as a connection's
 /// bridge takes from a harness.
 pub const CHAT_ANSWER_MAX: usize = 16 << 20;
 
+/// The most `agent-call` writes for one call, every line together: four
+/// longest answers, as a stream's events and its end carry them, and a
+/// megabyte more. An answer that isn't streamed, a file read whole among
+/// them, is read up to this too.
+pub const CALLED_MAX: u64 = 4 * CHAT_ANSWER_MAX as u64 + (1 << 20);
+
 impl Held {
-    /// An error unless it's a message `lnk` gives an agent: a connection's
-    /// name, a chat and a sender of printable text, and a text at most
+    /// An error unless it's a message `lnk` gives an agent: an ID, a
+    /// connection's name, a chat and a sender of printable text, and a text at most
     /// a megabyte.
     pub fn check(&self) -> anyhow::Result<()> {
+        let id = &self.id;
+        let one = (1..=64).contains(&id.len())
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !one {
+            bail!("{:?} isn't a held message's ID", link_format::clean(id));
+        }
         let connection = &self.connection;
         let plain = !connection.is_empty()
             && connection.len() <= 40
@@ -315,7 +342,7 @@ impl Held {
     }
 }
 
-/// An error unless `agents`, as `agent-list` answered, are agents: each
+/// An error unless `agents`, as an account listed them, are agents: each
 /// with an ID and a name Link's own could be, and a state of plain words.
 pub fn check_hosted(agents: &[HostedAgent]) -> anyhow::Result<()> {
     for agent in agents {
@@ -336,110 +363,122 @@ pub fn check_hosted(agents: &[HostedAgent]) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The agents `account` hosts for `owner` (`agent-list`), checked; none
-/// when its reply doesn't say which, never taken as hosting none.
-pub fn hosted_agents(
-    account: &Account,
-    owner: Option<&str>,
-) -> anyhow::Result<Option<Vec<HostedAgent>>> {
-    let request = Request {
+/// A typed call of an action on a hosted agent, as [`send`] takes it.
+pub type Call = link_actions::call::Call<serde_json::Value, serde_json::Value>;
+
+/// How a call sent through `agent-call` ended.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Sent {
+    /// Its outcome, as the account's API answered it.
+    Ended(link_actions::call::Outcome<serde_json::Value>),
+    /// Refused for now, nothing taken: why, and when it may be sent
+    /// again, to wherever what it acts on is then.
+    Later(Later),
+    /// Refused by name before anything was sent: why, naming the action
+    /// or its argument.
+    Unsent(String),
+}
+
+/// `agent-call`'s request: `call`, as the contract carries it, on
+/// `account`.
+fn call_request(account: &Account, call: &Call) -> Request {
+    Request {
         account: link_secretive::Duplicate::duplicate(account),
-        owner: owner.map(str::to_string),
+        call: Some(declared::Call {
+            action: call.action.to_string(),
+            args: call.args.clone(),
+            spec: (!call.spec.is_null()).then(|| call.spec.clone()),
+            resource: call.resource.clone(),
+        }),
         ..Request::default()
-    };
-    let reply = call_quietly(&account.kind, "agent-list", &request)?;
-    if let Some(agents) = &reply.agents {
-        check_hosted(agents)
-            .within(format!("what {} listed", link_format::clean(&account.name)))?;
     }
-    Ok(reply.agents)
 }
 
-/// Sends `text` to `agent`, hosted by `account`, as its owner, on `link`
-/// thread `thread` (`agent-chat`), each piece of the answer to `progress`
-/// as it comes; what came of it. The adapter's errors are shown as it
-/// says them. The adapter lives no longer than the chat: dropped before
-/// its answer ends (Ctrl-C), it's killed.
-pub async fn chat(
+/// Sends `call` to `account`'s API through its adapter's `agent-call`,
+/// each event of a streamed answer to `event` as it comes; how it ended.
+/// The adapter's errors are shown as it says them. The adapter lives no
+/// longer than the call: dropped before it ends (Ctrl-C), it's killed.
+pub async fn send(
     account: &Account,
-    agent: &HostedAgent,
-    thread: &str,
-    text: &str,
-    progress: &tokio::sync::watch::Sender<link_harness_wire::message::Progress>,
-) -> anyhow::Result<link_harness_wire::message::Asked> {
-    link_harness_wire::message::check_link_thread(thread)?;
-    link_machine::names::check_id(&agent.id)?;
-    ensure!(
-        text.len() <= CHAT_MESSAGE_MAX,
-        "a message is at most {} MB",
-        CHAT_MESSAGE_MAX >> 20
-    );
-    let request = Request {
-        account: link_secretive::Duplicate::duplicate(account),
-        agent: Some(agent.clone()),
-        thread: Some(thread.to_string()),
-        text: Some(text.to_string()),
-        ..Request::default()
-    };
-    chat_request(&request, progress).await
-}
-
-/// Send to the team's current lead or a named member. The hosting
-/// service resolves the target and checks current membership.
-pub async fn team_chat(
-    account: &Account,
-    team: &str,
-    member: Option<&str>,
-    thread: &str,
-    text: &str,
-    progress: &tokio::sync::watch::Sender<link_harness_wire::message::Progress>,
-) -> anyhow::Result<link_harness_wire::message::Asked> {
-    link_harness_wire::message::check_link_thread(thread)?;
-    link_machine::names::check_id(team)?;
-    if let Some(member) = member {
-        link_machine::machine::check_name(member)?;
-    }
-    ensure!(
-        !text.is_empty() && text.len() <= CHAT_MESSAGE_MAX,
-        "a message is 1 byte to {CHAT_MESSAGE_MAX} bytes"
-    );
-    let request = Request {
-        account: link_secretive::Duplicate::duplicate(account),
-        team: Some(teams::Action::Chat(teams::TeamActionChat {
-            team: team.into(),
-            member: member.map(str::to_string),
-        })),
-        thread: Some(thread.into()),
-        text: Some(text.into()),
-        ..Request::default()
-    };
-    chat_request(&request, progress).await
-}
-
-async fn chat_request(
-    request: &Request,
-    progress: &tokio::sync::watch::Sender<link_harness_wire::message::Progress>,
-) -> anyhow::Result<link_harness_wire::message::Asked> {
-    let account = &request.account;
-    let mut child = spawn(&account.kind, "agent-chat", request)?;
+    call: &Call,
+    event: impl FnMut(serde_json::Value) -> anyhow::Result<()> + Send + 'static,
+) -> anyhow::Result<Sent> {
+    let mut child = spawn(&account.kind, "agent-call", &call_request(account, call))?;
     drop(child.stdin.take());
     let said = child.stdout.take().within("no output from the adapter")?;
     let mut adapter = KilledWhenDropped(child);
-    let progress = progress.clone();
     let read =
-        tokio::task::spawn_blocking(move || read_chat(std::io::BufReader::new(said), &progress))
+        tokio::task::spawn_blocking(move || read_called(std::io::BufReader::new(said), event))
             .await
             .within("reading the adapter's answer")?;
     let status = adapter.0.wait()?;
-    let kind = &account.kind;
+    ended(&account.kind, read, status.success())
+}
+
+/// [`send`], waiting on this thread, for a caller that holds no runtime.
+pub fn send_blocking(
+    account: &Account,
+    call: &Call,
+    event: impl FnMut(serde_json::Value) -> anyhow::Result<()>,
+) -> anyhow::Result<Sent> {
+    let mut child = spawn(&account.kind, "agent-call", &call_request(account, call))?;
+    drop(child.stdin.take());
+    let said = child.stdout.take().within("no output from the adapter")?;
+    let mut adapter = KilledWhenDropped(child);
+    let read = read_called(std::io::BufReader::new(said), event);
+    let status = adapter.0.wait()?;
+    ended(&account.kind, read, status.success())
+}
+
+/// What came of an adapter's `agent-call` that exited as `succeeded`
+/// says, having written `read`.
+fn ended(kind: &str, read: anyhow::Result<Sent>, succeeded: bool) -> anyhow::Result<Sent> {
     match read {
-        Ok(asked) if status.success() => Ok(asked),
-        Err(err) if status.success() => Err(err),
-        Ok(_) | Err(_) => Err(link_format::child_failed(
-            status,
-            anyhow::anyhow!("lnk-{kind} agent-chat failed (above)"),
-        )),
+        Ok(sent) if succeeded => Ok(sent),
+        Err(err) if succeeded => Err(err),
+        _ => bail!("lnk-{kind} agent-call failed (above)"),
     }
+}
+
+/// What `agent-call` wrote on `said`, read a line at a time, each event
+/// to `event`: an error unless every line is a [`Called`], at most
+/// [`CALLED_MAX`] together, and it ends with one end, nothing after.
+pub fn read_called(
+    said: impl std::io::BufRead,
+    mut event: impl FnMut(serde_json::Value) -> anyhow::Result<()>,
+) -> anyhow::Result<Sent> {
+    use std::io::BufRead;
+    let mut lines = said.take(CALLED_MAX).split(b'\n');
+    while let Some(line) = lines.next() {
+        let line = line.within("reading the account's answer (the connection broke?)")?;
+        if line.iter().all(u8::is_ascii_whitespace) {
+            continue;
+        }
+        let sent = match serde_json::from_slice::<Called>(&line)
+            .within("the adapter's answer isn't one agent-call writes")?
+        {
+            Called::Event(CalledEvent { event: said, .. }) => {
+                event(said)?;
+                continue;
+            }
+            Called::Ended(CalledEnded { outcome, .. }) => {
+                Sent::Ended(serde_json::from_value(outcome).within("the call's outcome isn't one")?)
+            }
+            Called::Later(CalledLater { why, retry_at, .. }) => Sent::Later(Later {
+                why: link_format::clean(&why).to_string(),
+                at: retry_at,
+            }),
+            Called::Unsent(CalledUnsent { why, .. }) => {
+                Sent::Unsent(link_format::clean(&why).to_string())
+            }
+        };
+        ensure!(
+            lines.all(|line| line.is_ok_and(|l| l.iter().all(u8::is_ascii_whitespace))),
+            "the adapter wrote more after the call's end"
+        );
+        return Ok(sent);
+    }
+    bail!("the account's answer stopped before its end (the connection broke?)")
 }
 
 /// An adapter's process, killed when dropped unless it has ended.
@@ -448,15 +487,16 @@ struct KilledWhenDropped(std::process::Child);
 impl Drop for KilledWhenDropped {
     fn drop(&mut self) {
         if let Ok(None) = self.0.try_wait() {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
+            link_format::Reported::reported(self.0.kill(), "stop a child program");
+            link_format::Reported::reported(self.0.wait(), "wait for a child program");
         }
     }
 }
 
-/// A chat refused for now ([`Refused::retry_at`]): the message wasn't
-/// taken, and may be sent again at `at` (Unix seconds). It's the error
-/// [`chat`] and [`team_chat`] return, for their caller to downcast.
+/// A call or a chat refused for now ([`CalledLater`],
+/// [`Refused::retry_at`]): nothing was taken, and it may be sent again at
+/// `at` (Unix seconds). It's what [`Sent::Later`] holds, for its caller to
+/// downcast.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Later {
     pub why: String,
@@ -471,133 +511,47 @@ impl std::fmt::Display for Later {
 
 impl std::error::Error for Later {}
 
-/// What `agent-chat` wrote on `said`, read a line at a time, each piece
-/// to `progress`: an error unless every line is a [`Chatting`], the
-/// pieces at most [`CHAT_ANSWER_MAX`] together, and it ends with one end.
-pub fn read_chat(
-    said: impl std::io::BufRead,
-    progress: &tokio::sync::watch::Sender<link_harness_wire::message::Progress>,
-) -> anyhow::Result<link_harness_wire::message::Asked> {
-    use link_harness_wire::message::Asked;
-    use std::io::BufRead;
-    // Each piece once, as JSON, with room for its escapes, then the
-    // answer whole the same.
-    let mut lines = said
-        .take(4 * CHAT_ANSWER_MAX as u64 + (1 << 20))
-        .split(b'\n');
-    let mut answer = String::new();
-    while let Some(line) = lines.next() {
-        let line = line.within("reading the agent's answer (the connection broke?)")?;
-        if line.iter().all(u8::is_ascii_whitespace) {
-            continue;
-        }
-        let ended = match serde_json::from_slice::<Chatting>(&line)
-            .within("the adapter's answer isn't one agent-chat writes")?
-        {
-            Chatting::Piece(piece) => {
-                ensure!(
-                    answer.len() + piece.len() <= CHAT_ANSWER_MAX,
-                    "the agent's answer is over {} MB",
-                    CHAT_ANSWER_MAX >> 20
-                );
-                answer.push_str(&piece);
-                progress.send_modify(|so_far| so_far.text.push_str(&piece));
-                continue;
-            }
-            Chatting::Answer(whole) => {
-                ensure!(
-                    whole.len() <= CHAT_ANSWER_MAX,
-                    "the agent's answer is over {} MB",
-                    CHAT_ANSWER_MAX >> 20
-                );
-                Asked::Answer(whole)
-            }
-            Chatting::Steered => Asked::Steered,
-            Chatting::Refused(refused) => match refused.retry_at {
-                Some(at) => {
-                    return Err(Later {
-                        why: link_format::clean(&refused.why).to_string(),
-                        at,
-                    }
-                    .into());
-                }
-                None => bail!("{}", link_format::clean(&refused.why)),
-            },
-        };
-        ensure!(
-            lines.all(|line| line.is_ok_and(|l| l.iter().all(u8::is_ascii_whitespace))),
-            "the adapter wrote more after the answer's end"
-        );
-        return Ok(ended);
-    }
-    bail!("the agent's answer stopped before its end (the connection broke?)")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// What `read_chat` makes of `said`, and the pieces it passed on.
-    fn chatted(said: &str) -> (anyhow::Result<link_harness_wire::message::Asked>, String) {
-        let (progress, pieces) =
-            tokio::sync::watch::channel(link_harness_wire::message::Progress::default());
-        let asked = read_chat(said.as_bytes(), &progress);
-        let pieces = pieces.borrow().text.clone();
-        (asked, pieces)
-    }
-
+    /// A call refused for now ends with when it may be sent again,
+    /// typed, apart from an outcome; nothing may follow it.
     #[test]
-    fn a_chat_is_its_pieces_then_one_end() {
-        use link_harness_wire::message::Asked;
-        let (asked, pieces) =
-            chatted("{\"piece\":\"Hel\"}\n{\"piece\":\"lo\"}\n{\"answer\":\"Hello\"}\n");
-        assert_eq!(asked.unwrap(), Asked::Answer("Hello".into()));
-        assert_eq!(pieces, "Hello");
-        let (asked, _) = chatted("\"steered\"\n");
-        assert_eq!(asked.unwrap(), Asked::Steered);
-        // Refused: why, as it's said.
-        let (asked, _) = chatted("{\"refused\":{\"why\":\"the agent is moving\"}}\n");
-        assert_eq!(asked.unwrap_err().to_string(), "the agent is moving");
-        // Refused for now: when it may be sent again, typed.
-        let (asked, _) =
-            chatted("{\"refused\":{\"why\":\"the agent is moving\",\"retry_at\":7}}\n");
-        let later = asked.unwrap_err().downcast::<Later>().unwrap();
-        assert_eq!((later.why.as_str(), later.at), ("the agent is moving", 7));
-        // Cut short, more after the end, or not a line agent-chat writes:
-        // refused.
-        let (asked, _) = chatted("{\"piece\":\"Hel\"}\n");
-        assert!(asked.unwrap_err().to_string().contains("before its end"));
-        let (asked, _) = chatted("{\"answer\":\"a\"}\n{\"piece\":\"b\"}\n");
+    fn a_call_refused_for_now_says_when_typed() {
+        let read = |said: &str| read_called(said.as_bytes(), |_| Ok(()));
+        let later = read("{\"kind\":\"later\",\"why\":\"it's moving\",\"retry_at\":7}\n");
+        assert_eq!(
+            later.unwrap(),
+            Sent::Later(Later {
+                why: "it's moving".into(),
+                at: 7
+            })
+        );
+        // Its time is a part of it, never inferred.
+        assert!(read("{\"kind\":\"later\",\"why\":\"it's moving\"}\n").is_err());
+        let more = "{\"kind\":\"later\",\"why\":\"x\",\"retry_at\":7}\n{\"kind\":\"unsent\",\"why\":\"y\"}\n";
         assert!(
-            asked
+            read(more)
                 .unwrap_err()
                 .to_string()
-                .contains("after the answer's end")
+                .contains("after the call's end")
         );
-        let (asked, _) = chatted("{\"answer\":\"a\",\"more\":1}\n");
-        assert!(asked.is_err());
-        let (asked, _) = chatted("{\"held\":[]}\n");
-        assert!(asked.is_err());
-        // An answer over its limit, in pieces or whole.
-        let piece =
-            serde_json::to_string(&Chatting::Piece("x".repeat(CHAT_ANSWER_MAX / 2 + 1))).unwrap();
-        let (asked, _) = chatted(&format!("{piece}\n{piece}\n"));
-        assert!(asked.unwrap_err().to_string().contains("over 16 MB"));
     }
 
     #[test]
-    fn a_chat_goes_only_to_a_link_thread() {
-        assert!(link_harness_wire::message::check_link_thread("link:main").is_ok());
+    fn a_chat_goes_only_to_a_chat() {
+        assert!(link_harness_wire::message::check_chat("chat:k7m2p9q4r8s3").is_ok());
         for bad in [
             "telegram:42",
-            "link:",
-            "link:-a",
-            "link:a b",
+            "chat:",
+            "link:main",
+            "chat:k7m2 p9q4r8s",
             "main",
-            "link:main:x",
+            "chat:k7m2p9q4r8s3:x",
         ] {
             assert!(
-                link_harness_wire::message::check_link_thread(bad).is_err(),
+                link_harness_wire::message::check_chat(bad).is_err(),
                 "{bad}"
             );
         }

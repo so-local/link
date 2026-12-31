@@ -130,7 +130,11 @@ impl Catalog {
                 insert(&mut out, "pattern", text.pattern.clone());
                 insert(&mut out, "minLength", text.min_length);
                 insert(&mut out, "maxLength", text.max_length);
-                insert(&mut out, "x-link-kind", text.kind.clone());
+                let kind = match text.any_kind {
+                    true => Some(crate::schema::ANY_KIND.to_string()),
+                    false => text.kind.clone(),
+                };
+                insert(&mut out, "x-link-kind", kind);
                 insert(&mut out, "x-link-ref", text.reference.map(|r| r.word()));
                 match text.path {
                     Some(PathKind::Plain) => {

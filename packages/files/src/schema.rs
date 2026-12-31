@@ -192,6 +192,37 @@ impl Refused {
     }
 }
 
+/// A file a newer release wrote, in a schema this one doesn't read.
+#[derive(Debug)]
+pub struct Newer {
+    kind: String,
+    schema: u32,
+    reads: u32,
+}
+
+impl std::fmt::Display for Newer {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        write!(
+            f,
+            "{} schema {} needs a newer lnk; run lnk upgrade (this lnk reads schema {})",
+            self.kind, self.schema, self.reads
+        )
+    }
+}
+
+impl std::error::Error for Newer {}
+
+/// Whether `err` is that a newer release wrote the file ([`Newer`]), which
+/// only an upgrade answers.
+pub fn is_newer(err: &anyhow::Error) -> bool {
+    err.chain().any(|cause| {
+        cause.is::<Newer>()
+            || cause
+                .downcast_ref::<crate::Refused>()
+                .is_some_and(|refused| is_newer(&refused.0))
+    })
+}
+
 impl std::fmt::Display for Refused {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         write!(
@@ -710,12 +741,17 @@ impl Format {
             self.oldest,
             self.current
         );
+        self.check_not_newer(from)
+    }
+
+    /// Refuses schema `from` when a newer release wrote it ([`Newer`]).
+    pub(crate) fn check_not_newer(&self, from: u32) -> anyhow::Result<()> {
         if from > self.current {
-            return Err(crate::refused(anyhow::anyhow!(
-                "{} schema {from} needs a newer lnk; run lnk upgrade (this lnk reads schema {})",
-                self.kind,
-                self.current
-            )));
+            return Err(crate::refused(anyhow::Error::new(Newer {
+                kind: self.kind.clone(),
+                schema: from,
+                reads: self.current,
+            })));
         }
         Ok(())
     }

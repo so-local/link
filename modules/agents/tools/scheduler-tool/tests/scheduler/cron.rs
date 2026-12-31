@@ -22,7 +22,7 @@ fn crontab(dir: &Path) -> PathBuf {
         format!(
             "#!/bin/sh\ncase \"$1\" in\n\
              -l) cat '{tab}' 2>/dev/null || {{ echo \"no crontab for $USER\" >&2; exit 1; }} ;;\n\
-             -) cat > '{tab}' ;;\n*) exit 2 ;;\nesac\n",
+             -) cat > '{tab}'.$$ && mv '{tab}'.$$ '{tab}' ;;\n*) exit 2 ;;\nesac\n",
             tab = dir.join("tab").display()
         ),
     )
@@ -70,6 +70,10 @@ fn caller(socket: &Path) -> Vec<String> {
 
 fn job(id: &str, due: u64) -> Job {
     Job {
+        number: Default::default(),
+        owners: false,
+        made: None,
+        firing: None,
         occurrence: None,
         portable: None,
         model: None,
@@ -91,6 +95,10 @@ fn job(id: &str, due: u64) -> Job {
         after: Vec::new(),
         description: None,
         outcome: None,
+        failed: None,
+        delayed: None,
+        untimed: false,
+        origin: None,
     }
 }
 
@@ -111,14 +119,9 @@ fn minute(line: &str, home: &Path) {
     }
 }
 
-#[test]
-#[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
-fn the_calendar_wakes_the_runner_which_fires_and_stops() {
-    let dir = TempDir::new("cron");
-    let (state, socket) = (dir.join("state"), dir.join("way-in.sock"));
-    let program = env!("CARGO_BIN_EXE_lnk-scheduler-tool");
-    let seen = way_in(&socket);
-    let flags: Vec<String> = [
+/// The runner's flags, its state in `state` and its way in at `socket`.
+fn flags(state: &Path, socket: &Path) -> Vec<String> {
+    [
         "--state",
         state.to_str().unwrap(),
         "--way-in",
@@ -138,8 +141,18 @@ fn the_calendar_wakes_the_runner_which_fires_and_stops() {
     ]
     .map(String::from)
     .into_iter()
-    .chain(caller(&socket))
-    .collect();
+    .chain(caller(socket))
+    .collect()
+}
+
+#[test]
+#[expect(clippy::disallowed_methods, reason = "moves onto the testing kit")]
+fn the_calendar_wakes_the_runner_which_fires_and_stops() {
+    let dir = TempDir::new("cron");
+    let (state, socket) = (dir.join("state"), dir.join("way-in.sock"));
+    let program = env!("CARGO_BIN_EXE_lnk-scheduler-tool");
+    let seen = way_in(&socket);
+    let flags = flags(&state, &socket);
     let cron = |args: &[&str], flags: &[String]| {
         Command::new(program)
             .arg("cron")
@@ -184,4 +197,48 @@ fn the_calendar_wakes_the_runner_which_fires_and_stops() {
     let removed = cron(&["uninstall", "--label", "main"], &[]);
     assert!(removed.status.success(), "{removed:?}");
     assert_eq!(std::fs::read_to_string(dir.join("tab")).unwrap().trim(), "");
+}
+
+/// Agents started together each keep their line of the one crontab, and
+/// so does the person: none writes back what it read before another wrote.
+#[test]
+fn agents_installed_at_once_each_keep_their_line() {
+    let dir = TempDir::new("cron-at-once");
+    let own = "0 4 * * * /usr/bin/true";
+    std::fs::write(dir.join("tab"), format!("{own}\n")).unwrap();
+    let crontab = crontab(&dir);
+    let cron = |args: &[&str], flags: &[String]| {
+        let done = link_test_kit::env::command(env!("CARGO_BIN_EXE_lnk-scheduler-tool"), &dir)
+            .arg("cron")
+            .args(args)
+            .args(flags)
+            .env("LNK_CRONTAB", &crontab)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    };
+    let agents = ["one", "two", "three", "four"];
+    let at_once = |act: &(dyn Fn(&str) + Sync)| {
+        std::thread::scope(|scope| {
+            for agent in agents {
+                scope.spawn(move || act(agent));
+            }
+        });
+    };
+    let lines = || {
+        let tab = std::fs::read_to_string(dir.join("tab")).unwrap();
+        tab.lines().map(String::from).collect::<Vec<_>>()
+    };
+    at_once(&|agent| {
+        let (state, socket) = (dir.join(agent), dir.join(format!("{agent}.sock")));
+        cron(&["install", "--label", agent], &flags(&state, &socket));
+    });
+    let kept = lines();
+    assert_eq!(kept.len(), agents.len() + 1, "{kept:#?}");
+    for agent in agents {
+        let marker = format!("# lnk-scheduler-tool {agent}");
+        assert!(kept.iter().any(|line| line.ends_with(&marker)), "{kept:#?}");
+    }
+    at_once(&|agent| cron(&["uninstall", "--label", agent], &[]));
+    assert_eq!(lines(), [own]);
 }

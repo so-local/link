@@ -103,23 +103,24 @@ Each harness has a private runtime home,
 `~/.lnk/data/agents/<agent>/harnesses/<name>`, used as its `HOME`.
 The adapter selects its installation layout: Hermes, for example,
 publishes a protected program payload separately from writable runtime
-data. The installer and configuration run under Link's sandbox policy. Left
+data. The installer and configuration run in Link's sandbox. Left
 alone on a Mac, a harness writes `~/.openclaw`, `~/.local/bin` and a
 LaunchAgent of its own. `lnk agent harness show` lists the home and any
 traces outside it, and `lnk agent harness delete --harness <harness>` deletes
-both. Shared files live in the agent's `home`.
+the home and agreed traces. Shared files live in the agent's `home`.
 
 ### Does every start configure the harness again?
 
 Only when something changed. Each harness CLI run is a Node or Python
-start, and a full `configure` is ten or more of them.
+start of several seconds. A full `configure` of Hermes is one for each
+setting, and OpenClaw's takes all its settings in one.
 
 #### `.lnk/data/harnesses/configured`
 
 OpenClaw's and Hermes's adapters keep a hash in the home,
-`.lnk/data/harnesses/configured`. It covers the settings they were given (OpenClaw's,
-those its `configure` reads: not the specification, what Link knows of the model,
-or the environment, so a teammate added doesn't configure it again), the
+`.lnk/data/harnesses/configured`. It covers what `configure` tells the harness,
+never the settings it was given: those hold addresses with a new secret at
+each start, which go to files the adapter writes itself. It also covers the
 adapter's and the harness's releases, the adapter program itself (a
 rebuilt one keeps its version), the agent's ports, and the settings file and
 `.env` they wrote.

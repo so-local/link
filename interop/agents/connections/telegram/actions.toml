@@ -16,3 +16,135 @@ connection = [
     "connection.connection.sift",
     "connection.connection.receive",
 ]
+
+# Where a cloud hosts the agent, Telegram's own actions over the REST API:
+# connecting a bot or a chat, and what an agent's assignment on a chat lets
+# it do there. The host holding the bot's token serves them; this machine's
+# `lnk agent connect`
+# stays the connection protocol's above.
+
+[actions."telegram.bot.connect"]
+description = """
+Connect an agent a cloud hosts to its own Telegram bot, made with
+BotFather, by the secret holding the bot's token
+
+Makes the bot and the owner's chat with it, gives the host that carries
+its messages the secret's sealed use, and assigns the agent to the chat. It
+answers a link that pairs the owner's direct message with the bot, once
+and for minutes: until then, the bot answers no one.
+"""
+resource = "agent"
+surfaces = ["rest"]
+output = "connected"
+
+[actions."telegram.bot.connect".args]
+agent = { type = "string", format = "link-id", x-link-kind = "agent", description = "The agent, by its ID, agent:<id>", required = true }
+secret = { type = "string", format = "link-id", x-link-kind = "secret", description = "The secret holding the bot's token, by its ID, secret:<id>", required = true }
+
+[actions."telegram.bot.disconnect"]
+description = """
+Disconnect a bot from its agent: the agent's assignments on its chats and
+the host's use of its token end at once
+
+The bot stays yours: delete it with BotFather (/deletebot).
+"""
+resource = "bot"
+surfaces = ["rest"]
+output = "disconnected"
+
+[actions."telegram.bot.disconnect".args]
+bot = { type = "string", format = "link-id", x-link-kind = "telegram-bot", description = "The bot, by its ID, telegram-bot:<id>", required = true }
+
+[actions."telegram.bot.list"]
+description = """
+List each bot you connected, the agent it reaches, and the chats the
+agent talks in, or only one agent's
+
+Only what your own assignments reach, never another account's.
+"""
+resource = "agent"
+surfaces = ["rest"]
+output = "bots"
+
+[actions."telegram.bot.list".args]
+agent = { type = "string", format = "link-id", x-link-kind = "agent", description = "Only this agent's bots, by its ID, agent:<id> [default: every agent's]" }
+
+[actions."telegram.chat.connect"]
+description = """
+Pair the owner's direct message with a bot every owner shares, which
+the host holds, to an agent it hosts, by a link that works once and for minutes
+
+Opening the link and pressing Start pairs the chat, and the bot says which
+agent it reaches. An owner has one such chat: pairing another agent moves
+it, and the bot says so.
+"""
+resource = "agent"
+surfaces = ["rest"]
+output = "paired"
+
+[actions."telegram.chat.connect".args]
+agent = { type = "string", format = "link-id", x-link-kind = "agent", description = "The agent, by its ID, agent:<id>", required = true }
+
+[actions."telegram.chat.disconnect"]
+description = """
+End a chat's pairing with its agent at once: the agent receives nothing
+more from it
+"""
+resource = "chat"
+surfaces = ["rest"]
+output = "disconnected"
+
+[actions."telegram.chat.disconnect".args]
+chat = { type = "string", format = "link-id", x-link-kind = "telegram-chat", description = "The chat, by its ID, telegram-chat:<id>", required = true }
+
+[actions."telegram.chat.list"]
+description = """
+List the chat you paired with a bot every owner shares and the agent it
+reaches, or only one agent's
+
+Only your own pairing, never another account's: an owner has one.
+"""
+resource = "agent"
+surfaces = ["rest"]
+output = "pairings"
+
+[actions."telegram.chat.list".args]
+agent = { type = "string", format = "link-id", x-link-kind = "agent", description = "Only this agent's pairing, by its ID, agent:<id> [default: every agent's]" }
+
+# What an assignment on a chat lets an agent do there, checked by the
+# host on each message, never offered as a command.
+
+[actions."telegram.message.list"]
+description = "Receive every message in a chat"
+resource = "chat"
+surfaces = ["service"]
+
+[actions."telegram.message.list".args]
+chat = { type = "string", format = "link-id", x-link-kind = "telegram-chat", description = "The chat, by its ID, telegram-chat:<id>", required = true }
+
+[actions."telegram.mention.list"]
+description = "Receive only the messages in a chat that mention the agent or answer it"
+resource = "chat"
+surfaces = ["service"]
+
+[actions."telegram.mention.list".args]
+chat = { type = "string", format = "link-id", x-link-kind = "telegram-chat", description = "The chat, by its ID, telegram-chat:<id>", required = true }
+
+[actions."telegram.message.create"]
+description = "Post in a chat"
+resource = "chat"
+surfaces = ["service"]
+
+[actions."telegram.message.create".args]
+chat = { type = "string", format = "link-id", x-link-kind = "telegram-chat", description = "The chat, by its ID, telegram-chat:<id>", required = true }
+
+# The roles an agent is given on a chat.
+
+[roles.listener.telegram.message]
+list = ["*"]
+
+[roles.responder.telegram.mention]
+list = ["*"]
+
+[roles.speaker.telegram.message]
+create = ["*"]

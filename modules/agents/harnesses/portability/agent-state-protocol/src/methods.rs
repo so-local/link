@@ -23,24 +23,36 @@ pub struct Described {
 }
 
 /// `_asp/state/export`: the kinds asked for, in portable form, asked
-/// with no turn running.
+/// with no turn running: all of them, or the page that `cursor` starts.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonRpcRequest)]
 #[request(method = "_asp/state/export", response = Exported)]
 pub struct Export {
     pub kinds: Vec<Kind>,
+    /// Where the next page starts, as the answer before said it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cursor: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonRpcResponse)]
 #[serde(rename_all = "camelCase")]
 pub struct Exported {
     pub state: State,
+    /// There's more: a page to ask for next, whose first conversation goes on
+    /// from this one's last where they have the same ID.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
 }
 
-/// `_asp/state/import`: state taken in, answered kind by kind.
+/// `_asp/state/import`: state taken in, answered kind by kind. More than one
+/// message holds comes in several, one after another on one connection.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonRpcRequest)]
 #[request(method = "_asp/state/import", response = Imported)]
 pub struct Import {
     pub state: State,
+    /// Its last conversation goes on in the next: it's taken in, and
+    /// answered, once it's whole.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub more: bool,
 }
 
 /// What an import took and what it couldn't, and each session's new
@@ -62,6 +74,29 @@ pub struct NotTaken {
     pub reason: String,
 }
 
+impl NotTaken {
+    /// That those of `sessions` limited to some of the agent's tools
+    /// ([`crate::forms::Session::tools`]) can use them all in a harness that
+    /// keeps no such limit. None when none is limited.
+    pub fn tool_limits(sessions: &[crate::forms::Session]) -> Option<Self> {
+        let limited = sessions.iter().filter(|session| session.tools.is_some());
+        let threads: Vec<&str> = limited.map(|session| &*session.session_id.0).collect();
+        let (first, more) = threads.split_first()?;
+        let named = match more.len() {
+            0 => format!("Conversation {first} was"),
+            1 => format!("Conversations {first} and {} were", more[0]),
+            more => format!("Conversation {first} and {more} others were"),
+        };
+        Some(Self {
+            kind: Kind::Sessions,
+            reason: format!(
+                "{named} limited to some of the agent's tools, and this harness keeps no such \
+                 limit: each can use them all here"
+            ),
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -72,6 +107,7 @@ mod tests {
     fn the_methods_read_as_the_rfd_writes_them() {
         let export = Export {
             kinds: vec![Kind::Sessions, Kind::Memory],
+            cursor: None,
         };
         assert_eq!(export.method(), "_asp/state/export");
         assert_eq!(Describe {}.method(), "_asp/state/describe");

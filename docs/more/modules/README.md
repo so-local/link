@@ -2,7 +2,7 @@
 
 > Modules for Only the Parts You Use
 
-Local Link is modular, so you install only the parts you use. Those
+**Local Link is modular, so you install only the parts you use.** Those
 parts are [Link modules](../architecture/glossary.md#link-modules), managed through
 the `lnk` command. Get `lnk` onto your machine and choose the first parts you
 need with [Install](install.md).
@@ -61,8 +61,8 @@ updated this way in [Decisions](decisions.md).
 
 ### Pages
 
-- [Modules Guide](guide.md): `lnk` is a small core, and each part of Link is a module, so you install only the parts you use
-- [Module Contracts](contracts.md): A module exposes a versioned interface
+- [Manage Modules](guide.md): Add, upgrade, or remove parts of Local Link, and see which ones you have
+- [Module Contracts](contracts.md): A module exposes a versioned interface that other programs call
 - [Install](install.md): Install `lnk`, then pick the parts of Local Link you want
 
 ### More

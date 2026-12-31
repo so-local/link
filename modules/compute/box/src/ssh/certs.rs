@@ -58,20 +58,33 @@ pub fn kept_at() -> Option<String> {
 }
 
 /// A folder of the box folder's own (700) holding the authority's secret
-/// as a file while `ssh-keygen` reads it, removed when it goes.
-struct Signing(PathBuf);
+/// as a file while `ssh-keygen` reads it, removed when it goes. One at a
+/// time, so any other there was left by a run that was stopped (Ctrl-C),
+/// and is removed first.
+struct Signing(
+    PathBuf,
+    #[expect(dead_code, reason = "held until it's dropped")] std::fs::File,
+);
 
 impl Signing {
     fn new(dir: &std::path::Path) -> anyhow::Result<Signing> {
+        let lock = crate::state::lock(&dir.join("signing"))?;
+        for entry in std::fs::read_dir(dir).within(format!("reading {}", dir.display()))? {
+            let left = entry.within(format!("reading {}", dir.display()))?;
+            if left.file_name().to_string_lossy().starts_with("signing-") {
+                let left = left.path();
+                std::fs::remove_dir_all(&left).within(format!("removing {}", left.display()))?;
+            }
+        }
         let path = dir.join(format!("signing-{}", link_files::random_token()?));
         link_files::create_private_dir(&path)?;
-        Ok(Signing(path))
+        Ok(Signing(path, lock))
     }
 }
 
 impl Drop for Signing {
     fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
+        link_format::aside_unless_missing(&self.0, std::fs::remove_dir_all(&self.0));
     }
 }
 
@@ -287,6 +300,22 @@ mod tests {
         for bad in ["", "K3V9", "a b", "x,y", &"a".repeat(33)] {
             assert_eq!(principal(bad), None, "{bad}");
         }
+    }
+
+    /// What a run stopped while it signed left, the authority's secret
+    /// among it, goes the next time one signs; and no two sign at once,
+    /// so what's removed is never in use.
+    #[test]
+    fn a_stopped_signings_secret_is_removed_by_the_next() {
+        let dir = link_test_kit::TempDir::new("signing");
+        let left = dir.join("signing-left");
+        std::fs::create_dir(&left).unwrap();
+        std::fs::write(left.join("ca"), "secret").unwrap();
+        let signing = Signing::new(&dir).unwrap();
+        assert!(!left.exists(), "the secret is still there");
+        assert!(signing.0.is_dir());
+        let lock = std::fs::File::open(link_files::lock_path(&dir.join("signing")).unwrap());
+        assert!(!link_files::fs::try_lock(&lock.unwrap()).unwrap());
     }
 
     /// The box's script drops exactly the lines the contract calls

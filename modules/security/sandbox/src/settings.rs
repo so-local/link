@@ -31,6 +31,8 @@ struct Written {
     shared_idle: Option<String>,
     #[serde(default)]
     tool_stop: Option<String>,
+    #[serde(default)]
+    tunnel_quiet: Option<String>,
 }
 
 /// The settings the sandbox runs with: yours over Link's.
@@ -50,6 +52,9 @@ pub struct Settings {
     /// How long a tool's server has to end once its input closes, and
     /// again once asked to stop, before it's killed ([`crate::bridges::stop`]).
     pub tool_stop: Duration,
+    /// How long a connection through the proxy may carry nothing before
+    /// it's ended.
+    pub tunnel_quiet: Duration,
 }
 
 /// The longest a question may wait: a longer `ask_wait` is refused.
@@ -137,7 +142,18 @@ fn resolve(yours: Written) -> anyhow::Result<Settings> {
     let stop = yours.tool_stop.or(links.tool_stop).within("no tool_stop")?;
     let tool_stop = Duration::from_millis(link_spec::duration_ms(&stop).within("tool_stop")?);
     ensure!(tool_stop <= TOOL_STOP_MAX, "tool_stop is at most 2s");
+    let quiet = yours
+        .tunnel_quiet
+        .or(links.tunnel_quiet)
+        .within("no tunnel_quiet")?;
+    let tunnel_quiet =
+        Duration::from_millis(link_spec::duration_ms(&quiet).within("tunnel_quiet")?);
+    ensure!(
+        tunnel_quiet >= Duration::from_secs(1),
+        "tunnel_quiet is at least 1s"
+    );
     Ok(Settings {
+        tunnel_quiet,
         ask_wait,
         tool_starts,
         tool_sessions,
@@ -168,6 +184,7 @@ mod tests {
                 tool_idle: Duration::from_secs(300),
                 shared_idle: Duration::from_secs(600),
                 tool_stop: Duration::from_secs(2),
+                tunnel_quiet: Duration::from_secs(12 * 60 * 60),
             }
         );
         let yours = read("schema = 1\nask_wait = \"10m\"\ntool_sessions = 20\n").unwrap();
@@ -179,6 +196,7 @@ mod tests {
             "shared_idle = \"0s\"",
             "tool_idle = \"0s\"",
             "tool_stop = \"3s\"",
+            "tunnel_quiet = \"0s\"",
             "waits = 1",
             "ask_wait = 3",
             "ask_wait = \"25d\"",

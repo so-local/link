@@ -1,4 +1,4 @@
-//! Hermes 0.23.0 through 0.23.6 build the ACP model picker synchronously at session/new.
+//! Hermes 0.23.0 through 1.0.8 build the ACP model picker synchronously at session/new.
 //! Its supposedly non-blocking inventory also downloads models.dev on a
 //! cold cache. Use its cache-only inventory path and carry that option
 //! through the registry read; ordinary CLI refresh keeps live discovery.
@@ -95,6 +95,39 @@ mod tests {
         let home = link_test_kit::TempDir::new("hermes-picker-metadata");
         let output = link_test_kit::Deadline::new(
             "cached picker metadata",
+            std::time::Duration::from_secs(30),
+        )
+        .output(link_test_kit::env::command("python3", &home).args(["-I", "-c", &script]));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
+    fn a_message_goes_on_past_a_turn_lost_in_a_restart() {
+        if !link_test_kit::gate::program("python3", &["--version"]) {
+            return;
+        }
+        let patch = |needle: &str| {
+            (fixes().patches.iter())
+                .find(|p| p.path == "acp_adapter/gateway_server.py" && p.after.contains(needle))
+                .unwrap()
+        };
+        let gate = patch("await self._link_close_unknown");
+        let close = patch("def _link_close_unknown");
+        let words = |text: &str| serde_json::to_string(text).unwrap();
+        let script = format!(
+            "BEFORE = {}\nAFTER = {}\nCLOSE = {}\n{}",
+            words(&gate.before),
+            words(&gate.after),
+            words(&close.after),
+            include_str!("lost-turn-test.py")
+        );
+        let home = link_test_kit::TempDir::new("hermes-lost-turn");
+        let output = link_test_kit::Deadline::new(
+            "a message after a lost turn",
             std::time::Duration::from_secs(30),
         )
         .output(link_test_kit::env::command("python3", &home).args(["-I", "-c", &script]));
@@ -247,6 +280,51 @@ assert not _link_local_route("http://127.0.0.1:9/_link/model")
         );
     }
 
+    /// The addresses Link hands Hermes for an Anthropic model, its
+    /// provider's and a gateway's of its own, are where Hermes sends its
+    /// requests. By itself it leaves them for api.anthropic.com.
+    #[test]
+    fn an_anthropic_model_is_asked_at_the_address_link_hands_hermes() {
+        use link_harness_contract::models::route;
+        if !link_test_kit::gate::program("python3", &["--version"]) {
+            return;
+        }
+        let check = fixes()
+            .patches
+            .iter()
+            .find(|p| p.path == "hermes_cli/runtime_provider.py")
+            .unwrap();
+        let metadata = fixes()
+            .patches
+            .iter()
+            .find(|p| p.after.contains("def _link_hosted_relay"))
+            .unwrap();
+        let addresses = [
+            route::url("anthropic", 40781).unwrap(),
+            format!("http://127.0.0.1:40781{}", route::HOSTED_AT),
+            format!("http://127.0.0.1:40781{}", route::HOSTED_AT_FALLBACK),
+        ];
+        let script = format!(
+            "ADDRESSES = {}\nBEFORE = {}\nAFTER = {}\nMETADATA = {}\n{}",
+            serde_json::to_string(&addresses).unwrap(),
+            serde_json::to_string(&check.before).unwrap(),
+            serde_json::to_string(&check.after).unwrap(),
+            serde_json::to_string(&metadata.after).unwrap(),
+            include_str!("anthropic-test.py"),
+        );
+        let home = link_test_kit::TempDir::new("hermes-anthropic-address");
+        let output = link_test_kit::Deadline::new(
+            "Hermes's check of an Anthropic address",
+            std::time::Duration::from_secs(30),
+        )
+        .output(link_test_kit::env::command("python3", &home).args(["-I", "-c", &script]));
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
     #[test]
     fn an_owned_gateway_stops_without_a_detached_diagnostic() {
         let patch = fixes()
@@ -337,7 +415,8 @@ assert not _link_local_route("http://127.0.0.1:9/_link/model")
             .replace(
                 "__LOOKUP__",
                 &format!(
-                    "{}    from agent.models_dev import get_model_capabilities\n{}",
+                    "{}    from agent.models_dev import get_model_capabilities\n    \
+                     canonical, extra = provider, {{}}\n{}",
                     source, lookup
                 ),
             )

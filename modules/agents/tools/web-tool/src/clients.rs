@@ -87,18 +87,22 @@ impl Clients {
 
     /// The search API's client, which follows no redirect: the key rides
     /// in each request's headers, and a redirect would carry it to
-    /// another host, or to plain http.
-    pub(super) fn search(&self) -> anyhow::Result<reqwest::blocking::Client> {
+    /// another host, or to plain http. `direct`, it takes no proxy of its
+    /// owner's: one on this machine, whose key goes in plain text.
+    pub(super) fn search(&self, direct: bool) -> anyhow::Result<reqwest::blocking::Client> {
         let mut inner = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(client) = &inner.search {
             return Ok(client.clone());
         }
-        let client = reqwest::blocking::Client::builder()
+        let mut client = reqwest::blocking::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .user_agent(USER_AGENT)
             .timeout(crate::limits().timeout())
-            .connect_timeout(crate::limits().connect())
-            .build()?;
+            .connect_timeout(crate::limits().connect());
+        if direct {
+            client = client.no_proxy();
+        }
+        let client = client.build()?;
         inner.search = Some(client.clone());
         Ok(client)
     }

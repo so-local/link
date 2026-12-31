@@ -62,10 +62,39 @@ fn commit(directory: &Path) -> Option<String> {
             .arg(directory)
             .args(args)
             .stdin(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .output()
-            .ok()
-            .filter(|output| output.status.success())?;
+            .output();
+        let output = match output {
+            Ok(output) => output,
+            // No git to ask: no commit to name.
+            Err(why) if why.kind() == std::io::ErrorKind::NotFound => return None,
+            Err(why) => {
+                cargo(
+                    "warning",
+                    &format!("couldn't run git for the commit: {why}"),
+                );
+                return None;
+            }
+        };
+        if !output.status.success() {
+            let said = String::from_utf8_lossy(&output.stderr);
+            let said = said.trim();
+            // A source that isn't a checkout names no commit, as it should.
+            if !said.is_empty() && !said.contains("not a git repository") {
+                let mut from = said.len().saturating_sub(1024);
+                while !said.is_char_boundary(from) {
+                    from += 1;
+                }
+                cargo(
+                    "warning",
+                    &format!(
+                        "git {} failed: {}",
+                        args.join(" "),
+                        said[from..].replace('\n', " ")
+                    ),
+                );
+            }
+            return None;
+        }
         Some(String::from_utf8_lossy(&output.stdout).trim().to_string())
     };
     let commit = git(&["rev-parse", "HEAD"])?;
@@ -390,6 +419,13 @@ fn try_embed() -> anyhow::Result<()> {
     let ws = manifest(&root.join("Cargo.toml"))?;
     let mut descriptor = resolve(&directory, &ws, true)?;
     descriptor.source = source(&directory);
+    if directory.join("actions.toml").is_file() {
+        let types = directory.join("types.toml");
+        if types.is_file() {
+            cargo("rerun-if-changed", &types.display().to_string());
+        }
+        descriptor.access = Some(link_component::actions::access(&directory)?);
+    }
     let out = PathBuf::from(std::env::var_os("OUT_DIR").context("OUT_DIR")?);
     write_description(&out, &descriptor)?;
     let source = Source::parse(&read(&directory.join("module.toml"))?)?;
@@ -513,7 +549,13 @@ pub fn registry(
     // Product builds add local first-party declarations explicitly. An
     // account service never supplies this input or an executable URL.
     for path in extras {
-        let member = root.join(path).canonicalize()?;
+        let member = root.join(path);
+        let member = member.canonicalize().with_context(|| {
+            format!(
+                "LNK_COMPONENTS names {}, which can't be read",
+                member.display()
+            )
+        })?;
         let owner = workspace(&member)?;
         let component = add(&member, &manifest(&owner.join("Cargo.toml"))?)?;
         ensure!(
@@ -738,6 +780,19 @@ mod release_tests {
             registry(&root, &extras, false)
                 .unwrap()
                 .contains_key("kept")
+        );
+    }
+
+    /// A component folder that isn't there is refused by its path and the
+    /// variable naming it.
+    #[test]
+    fn a_missing_extra_component_is_refused_by_name() {
+        let root = workspace(Path::new(env!("CARGO_MANIFEST_DIR"))).unwrap();
+        let refused = registry(&root, &["missing-component".into()], false).unwrap_err();
+        let said = format!("{refused:#}");
+        assert!(
+            said.contains("LNK_COMPONENTS names") && said.contains("missing-component"),
+            "{said}"
         );
     }
 }

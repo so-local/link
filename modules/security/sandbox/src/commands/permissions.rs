@@ -39,10 +39,7 @@ pub(crate) fn permissions(out: &mut Out) -> Result<Done, Report> {
             "open a folder and the internet",
         )
         .next(
-            cmd!(
-                "lnk sandbox spec show --commands.toolchains {} --files.write .",
-                "shell"
-            ),
+            cmd!("lnk sandbox spec show --commands.toolchains shell --files.write ."),
             "print the spec that makes",
         ))
 }

@@ -38,9 +38,8 @@ alone, so a newer service never stops an older installation's actions.
 ## Its calls
 
 `Api` is the service at one URL, cheap to clone. A call that needs a
-credential is handed it, a `&Secret`, by its caller. `Api::sign_for` signs
-an assertion with the installation signer supplied by that caller and requests
-an access token. The client never chooses a local credential store.
+credential is handed it, a `&Secret`, by its caller. The client never
+chooses a local credential store.
 
 ### `link-fetch`'s rules
 
@@ -57,13 +56,11 @@ Call `Api::start_device` with the typed enrollment request, then use
 permanent refusal. The caller owns polling, credential persistence, and
 what it presents to the person signing in.
 
-### Tokens and Signers
+### Verification Keys
 
-`Api::sign_for` signs an installation assertion and exchanges it through
-`Api::token` for the requested scope and audience. `sign_for_agent` binds
-the service principal and supplied grants instead. `Api::keys` fetches
-public verification keys, while the local JWT helpers check tokens without
-a network request. Keep token values in `Secret`, outside ordinary output.
+`Api::keys` fetches the public keys access tokens are checked with, while
+the local JWT helpers check tokens without a network request. Keep token
+values in `Secret`, outside ordinary output.
 
 ### Installation Records
 
@@ -82,14 +79,8 @@ available. The caller still owns executing or refusing each returned action.
 
 ## Access tokens (`jwt`)
 
-Access tokens and the assertions installations sign for them, as the specification
-has them (`InstallationAssertionHeader`, `InstallationAssertionClaims`,
-`AccessTokenHeader`, `AccessTokenClaims`): compact JWS, Ed25519 alone.
-
-### `assertion`
-
-An installation signs an assertion with its key for each access token it
-asks for: one request, at most `ASSERTION_LIFE`, 60 seconds.
+Access tokens, as the specification has them (`AccessTokenHeader`,
+`AccessTokenClaims`): compact JWS, Ed25519 alone.
 
 ### `check`
 

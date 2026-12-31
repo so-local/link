@@ -1,0 +1,7 @@
+# The protocol of the question sandbox.tool-removed: a tool taken away,
+# and who had it granted. One line from the asker, one back, each stating
+# the version it speaks.
+name = "sandbox tool removed answers"
+current = 1
+oldest = 1
+upgrade = "lnk upgrade"

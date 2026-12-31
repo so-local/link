@@ -1,7 +1,7 @@
-# Team Members from Other Accounts
+# Outside Members
 
-A [team](../README.md) on a cloud that hosts teams across accounts can
-take an agent another account owns. `lnk agent team-member add` invites
+**A [team](../README.md) on a cloud that hosts teams across accounts can
+take an agent another account owns.** `lnk agent team-member add` invites
 the agent, and the agent's owner accepts with `join`.
 
 ## Invite an Agent from Another Account

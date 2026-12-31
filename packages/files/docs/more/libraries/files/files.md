@@ -8,11 +8,11 @@ what's in them.
 
 ## Home and Hidden
 
-The code names Link's two roots Home, `~/Link`, and Hidden, `~/.lnk`. [Where Local Link Keeps Things](../../../../../../docs/more/reference/locations.md) explains what each holds, how each is split, and every location in them. The shared Rust API for both is `link_files::layout`.
+The code names Link's two roots Home, `~/Link`, and Hidden, `~/.lnk`. [File Locations](../../../../../../docs/more/reference/locations.md) explains what each holds, how each is split, and every location in them. The shared Rust API for both is `link_files::layout`.
 
 ### The path catalogue
 
-[`layout.toml`](../../../../layout.toml) defines the roots and every fixed location. `Home` and `Hidden` are typed location identifiers. Their `path()` and `try_path()` methods resolve the appropriate root; `relative()` reads its registered path. Callers add only their own names and files below a location, rather than rebuilding a root path.
+[`layout.toml`](../../../../layout.toml) defines the roots and every fixed location. `Home` and `Hidden` are typed location identifiers. Their `try_path()` method resolves the appropriate root, or says why it can't be told, such as a map that can't be read. `path()` is for a caller that takes no error, and stops the program with why where the Link folder can't be told. `relative()` reads its registered path. Callers add only their own names and files below a location, rather than rebuilding a root path.
 
 ### Explicit roots
 
@@ -47,6 +47,10 @@ An installer writes its own staging while it runs, on disk in `data/agents/progr
 
 Once the installer exits, Link copies its output through directory handles, relocates staged paths and publishes a complete tree, then removes the staging, whether the install succeeded or failed. Copying follows no source link. An adapter version has its own tree, so publishing another leaves running agents' programs in place. A run never receives write access to installed programs.
 
+#### Disk a Publication Takes
+
+On a Mac, a published file shares its staged file's blocks on disk until either is written, so a harness of gigabytes doesn't need its room twice. A write to one never reaches the other. Link still writes whole copies of the programs a run executes, of files that name the staging folder, of files with extended attributes, and of everything on a disk that can't share blocks. Linux always writes whole copies.
+
 ### Memory Runtime
 
 `MemoryService::at(folder)` names a memory service's writable runtime, generated handoff and storage sockets from the same catalogue. `in_memory_runtime(path, hidden, write)` checks a resolved grant against those areas. Only `run/` is writable. Generated `agents-<generation>.json` handoffs and `bridges/` are read-only, while agent records, generation caches and service logs remain closed. The sandbox refuses any other grant inside `Hidden::SharedMemory`.
@@ -57,7 +61,7 @@ Once the installer exits, Link copies its output through directory handles, relo
 
 ### Temporary security probes
 
-[`lnk sandbox check`](../../../../../../modules/security/sandbox/docs/tooling/sandbox/guide.md#sandbox-guide) may temporarily create native dotfile probes in writable folders, including Home, to test confinement. These probes are the exception to the visibility rule and are removed after checking. See [temporary native names](../../../../../../modules/security/sandbox/docs/tooling/sandbox/security.md#temporary-native-names).
+[`lnk sandbox check`](../../../../../../modules/security/sandbox/docs/tooling/sandbox/README.md#sandbox) may temporarily create native dotfile probes in writable folders, including Home, to test confinement. These probes are the exception to the visibility rule and are removed after checking. See [temporary native names](../../../../../../modules/security/sandbox/docs/tooling/sandbox/security.md#temporary-native-names).
 
 ## Owners and the Map
 
@@ -169,7 +173,7 @@ owner's code, kept in [the owner's `migrations/` folder](files/migrations.md).
 
 ## The Two Trees
 
-[Where Local Link Keeps Things](../../../../../../docs/more/reference/locations.md#two-folders) draws the folders `Home` and
+[File Locations](../../../../../../docs/more/reference/locations.md#two-folders) draws the folders `Home` and
 `Hidden` resolve to, and says what each owner keeps there. Link starts
 fresh in this layout and reads no control from data. The rest of this
 section covers what the code adds below them.
@@ -313,7 +317,7 @@ from this user's folders of Link Safe, at most once per day. Both bounds are in
 `layout.toml`'s `[temporary]`. It never follows a linked directory or
 removes a staged file while its `write_private` transaction is active.
 Other users' folders and shared writable folders of Link Safe are skipped. The sweep
-is best effort: a folder it can't read, or one deeper than 32 folders,
+is best effort: a folder it can't read, or one deeper than 100 folders,
 is left as it is and named in a warning, and the sweep is still recorded,
 so it never stops the command that started it.
 
@@ -366,8 +370,15 @@ nothing else.
 Who it must have been written by: the users who may own it, and with
 `ancestors` each folder on its way, a folder its others write let by
 only with its sticky bit, as `/tmp`; the mode bits none may have,
-`0o022` by default; and with `no_link`, a link at its path refused
-instead of followed.
+`0o022` by default; the group it must be in, when `group` names one;
+and with `no_link`, a link at its path refused instead of followed.
+
+#### Own Files
+
+`Trust::alone` holds a file to its owners alone: no group or other
+bits, never read through a link. A file read through its group names
+that group in `group`, and denies its group writing it and others
+touching it with `deny_mode`'s `0o027`.
 
 #### What it refuses
 
@@ -449,13 +460,29 @@ Opened to write, a file with another name too (a hard link) is refused,
 since what's written here would be written there, and `O_TRUNC` is
 refused, since it would empty that other name before the refusal.
 
-### Copying and removing
+### Renaming without replacing
 
-`Dir::remove_all` and `Dir::copy_into` go at most `DEEPEST`, 32
-folders down, and refuse a folder past it. A removal first gives the
-owner of each folder of this user's the right to write and search it, on
-its handle, so read-only folders such as Go's module cache (`0555`) can
-be emptied. It removes all it can past a name it can't, and its error
-names the first left by its path. A copy says what it does
-with a link: made again as the same link, left out, or refused, nothing
-of it written, and reports what it copied and left out.
+`Dir::rename_to` replaces whatever is at the new name. `Dir::rename_new_to`
+refuses it, as `AlreadyExists`, in one step of the system's. On a file
+system without that step it checks the name first.
+
+### Copying a folder
+
+`Dir::copy_into` goes at most `DEEPEST`, 100 folders down, and refuses a
+folder past it. It holds one folder of each side open at a time. It says what it does with
+a link: made again as the same link, left out, or refused, nothing of it
+written. It reports what it copied and left out.
+
+### Removing a folder
+
+`Dir::remove_all` holds as many handles. It raises a folder past that
+depth to the top of what it removes and walks again, up to 32 times, so
+about 1,000 folders deep go in one call. One it can't raise ends it, with
+why. It removes all it can past a name it can't, and its error names the
+first left by its path.
+
+### Removing a read-only folder
+
+`Dir::remove_all` first gives the owner of each folder of this user's the
+right to write and search it, on its handle, so read-only folders such as Go's module
+cache (`0555`) can be emptied.

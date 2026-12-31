@@ -27,6 +27,29 @@ pub struct Limits {
     /// The wait before a failed firing's first try again, in seconds,
     /// doubled each time.
     pub retry_after_secs: u64,
+    /// The wait before a firing its harness can't tell yet was made is
+    /// asked again, in seconds.
+    pub ask_again_secs: u64,
+    /// The wait before a held job is looked at again, in seconds, by a
+    /// runner that stays.
+    pub held_look_secs: u64,
+    /// The same on a machine that runs the agent only while it answers.
+    pub held_wake_secs: u64,
+    /// The wait before a job its bridge holds, since nobody would hear its
+    /// answer, is asked again, in seconds.
+    pub unheard_look_secs: u64,
+    /// The wait before a message to a teammate that isn't running is first
+    /// asked again, in seconds, before its sender is told.
+    pub unreached_first_secs: u64,
+    /// The wait before a message to a teammate that isn't running is asked
+    /// again, in seconds.
+    pub unreached_look_secs: u64,
+    /// How long a message waits for a teammate that isn't running, in
+    /// seconds.
+    pub unreached_most_secs: u64,
+    /// How long a schedule whose next time can't be worked out here waits
+    /// before it's tried again, in seconds.
+    pub unknown_time_retry_secs: u64,
     /// How long an ended job is kept, in seconds, the newest
     /// [`Limits::ended_max`] at most.
     pub ended_keep_secs: u64,
@@ -41,10 +64,6 @@ pub struct Limits {
     /// The longest the runner sleeps between two looks at every job, in
     /// seconds.
     pub look_at_most_secs: u64,
-    /// The most of a relay's messages put as jobs at one look.
-    pub pulls_at_a_look: usize,
-    /// How long before its end a kept token is made again, in seconds.
-    pub token_margin_secs: u64,
 }
 
 impl Limits {
@@ -70,6 +89,11 @@ impl Limits {
     pub fn look_every(&self) -> Duration {
         Duration::from_millis(self.look_every_ms)
     }
+
+    /// The longest the runner sleeps between two looks at every job.
+    pub fn look_at_most(&self) -> Duration {
+        Duration::from_secs(self.look_at_most_secs)
+    }
 }
 
 /// [`Limits`], read once.
@@ -83,6 +107,12 @@ pub fn limits() -> &'static Limits {
                 && limits.look_every_ms > 0
                 && limits.look_every_ms <= limits.look_at_most_secs * 1000
                 && limits.retries < u64::BITS
+                && limits.ask_again_secs > 0
+                && limits.held_look_secs > 0
+                && limits.held_wake_secs >= limits.held_look_secs
+                && limits.unreached_first_secs > 0
+                && limits.unreached_look_secs > 0
+                && limits.unreached_most_secs > limits.unreached_look_secs
                 && limits.send_look_ms > 0
                 && limits.send_look_ms < limits.send_wait_secs * 1000
         );
@@ -105,6 +135,5 @@ mod tests {
         assert!(limits.after_max < limits.jobs_max && limits.list_max <= limits.jobs_max);
         assert!(limits.listed_text_max <= limits.text_max);
         assert!(limits.ended_max > 0 && limits.ended_keep_secs > 0 && limits.result_max > 0);
-        assert!(limits.pulls_at_a_look > 0);
     }
 }

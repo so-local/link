@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Listed {
+    /// Its tags in its cloud (`lnk box list --tag`), or, as this computer
+    /// knows it, the `link_tags` it was made with here: none for one found
+    /// in a cloud.
     #[serde(default)]
     pub tags: std::collections::BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -21,6 +24,10 @@ pub struct Listed {
     /// The cloud account it's in.
     #[serde(default)]
     pub account: String,
+    /// The cloud's own account that made it, when known: the one account
+    /// whose word that it's gone counts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cloud_account: Option<String>,
     /// Its cloud's kind (`aws`, `gcp`).
     #[serde(default)]
     pub kind: String,
@@ -58,6 +65,15 @@ pub struct Listed {
     /// A spot box its cloud stopped, as its adapter says.
     #[serde(default)]
     pub stopped_by_cloud: bool,
+}
+
+impl Listed {
+    /// Whether its cloud no longer has its machine: one this computer
+    /// made, kept in the listing until it's deleted. The cloud contract's
+    /// word, which its adapters answer.
+    pub fn is_gone(&self) -> bool {
+        self.state == link_cloud_contract::MachineState::Gone.as_str()
+    }
 }
 
 /// The kind a box's ID is written with: `box:<its installation ID>`.

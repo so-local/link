@@ -1,0 +1,31 @@
+# How a provider's refusal says its account can't pay for the request,
+# each with the limit it means, where it means one, and whether adding
+# credit (`more`) lets the account go on at once.
+statuses = [400, 402, 403, 429]
+
+# A code of the refusal's own, wherever its provider puts one.
+[codes]
+# Anthropic, error.details.error_code.
+enforced_spend_limit_reached = { limit = "period" }
+# OpenAI, error.code. The last is error.type, for any of them.
+credit_balance_exhausted = { more = true }
+organization_spend_limit_exceeded = { limit = "period" }
+project_spend_limit_exceeded = { limit = "period" }
+organization_usage_limit_exceeded = { limit = "period" }
+api_key_spend_limit_exceeded = {}
+insufficient_quota = {}
+# OpenRouter, error.metadata.reason, then error.metadata.limit_source.
+weight_exceeds_budget = { limit = "request", more = true }
+openrouter_in_flight_budget = { limit = "session", more = true }
+openrouter_credits = { more = true }
+openrouter_key_limit = {}
+openrouter_guardrail_budget = {}
+openrouter_workspace_budget = {}
+
+# Words of a refusal that has no code of its own, in lowercase.
+[words]
+"credit balance" = { more = true }
+"exceeded your current quota" = {}
+"billing details" = {}
+"insufficient_quota" = {}
+"api usage limits" = { limit = "period" }

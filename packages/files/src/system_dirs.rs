@@ -51,6 +51,7 @@ fn prepare_in(path: &Path, root: &Path) -> io::Result<()> {
     let trust = Trust {
         owners: &[0],
         deny_mode: 0o022,
+        group: None,
         ancestors: true,
         no_link: true,
     };

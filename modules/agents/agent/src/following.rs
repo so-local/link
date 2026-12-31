@@ -1,9 +1,11 @@
 //! `lnk agent chat send` follows its agent: callers say which agent, not
-//! where it runs. A message for an agent paused for its move's switch, or
-//! refused for now by the cloud hosting it (it's moving), waits, then is
-//! sent again where the agent is: here, or on that cloud. Nothing was
-//! taken until then, so each message is answered once, wherever it lands.
-//! How long it waits is [`Follow`]'s (`following.toml`).
+//! where it runs. A message for an agent paused for its move's switch
+//! waits, looking again every so often; one refused for now by the cloud
+//! hosting it (it's moving) waits until the time the cloud said
+//! (`retry_at`). Either is then sent again where the agent is: here, or
+//! on that cloud. Nothing was taken until then, so each message is
+//! answered once, wherever it lands. How long it waits at most, and how
+//! often it looks, is [`Follow`]'s (`following.toml`).
 
 use std::time::{Duration, Instant};
 
@@ -45,8 +47,29 @@ impl Follow {
 pub(crate) enum Found {
     /// Answered, wherever it ran.
     Done(Done),
-    /// Not taken: the agent is moving, and why.
+    /// Not taken: the agent is moving, and why, sent again at the next
+    /// look.
     Moving(String),
+    /// Not taken: refused for now by the cloud hosting it, sent again at
+    /// the time it said.
+    Later(link_agent_place::Later),
+}
+
+impl Found {
+    /// What a chat that may have been refused for now came to.
+    pub(crate) fn of(talked: Result<Done, link_agent_place::Later>) -> Found {
+        match talked {
+            Ok(done) => Found::Done(done),
+            Err(later) => Found::Later(later),
+        }
+    }
+}
+
+/// How long to wait before sending again a message refused for now
+/// until Unix second `at`, the time being `now`: until then, but never
+/// less than a look, so a time already past isn't sent again at once.
+fn until_later(follow: &Follow, at: u64, now: u64) -> Duration {
+    Duration::from_secs(at.saturating_sub(now)).max(follow.look())
 }
 
 /// `lnk agent chat send --agent name`: one message, sent where the agent
@@ -91,13 +114,19 @@ async fn following(
     let until = Instant::now() + follow.wait();
     let mut told = false;
     loop {
-        let why = match once(out, &args).await? {
+        let (why, wait) = match once(out, &args).await? {
             Found::Done(done) => return Ok(done),
-            Found::Moving(why) => why,
+            Found::Moving(why) => (why, follow.look()),
+            Found::Later(later) => {
+                let wait = until_later(&follow, later.at, moved::now());
+                (later.why, wait)
+            }
         };
-        if Instant::now() >= until {
+        // Past the longest a message waits, or waiting would take it
+        // there: refused now rather than then.
+        if Instant::now() + wait > until {
             return Err(Report::error(sentence!(
-                "{} is still moving after {} minutes: {}.",
+                "{} is still moving, past the {} minutes a message waits: {}.",
                 what.clone(),
                 follow.wait_secs / 60,
                 why
@@ -111,7 +140,7 @@ async fn following(
             )));
             told = true;
         }
-        tokio::time::sleep(follow.look()).await;
+        tokio::time::sleep(wait).await;
     }
 }
 
@@ -124,8 +153,7 @@ pub(crate) async fn found(out: &mut Out, name: &str, args: &cli::Chat) -> Result
             return Ok(Found::Moving("its team's move is finishing here".into()));
         }
         let settings = Settings::resolve(Some(name))?;
-        let answering =
-            service::running_anywhere(name) || link_agent::idle::asleep(&settings.key());
+        let answering = service::running_anywhere(name);
         let id = settings.agent_id().unwrap_or_default();
         if bridge::paused(name) || (!answering && journal::switching(id)?) {
             return Ok(Found::Moving("it's switching here".into()));
@@ -134,14 +162,13 @@ pub(crate) async fn found(out: &mut Out, name: &str, args: &cli::Chat) -> Result
             conversations::chat(out, &settings, args).await?,
         ));
     }
+    if let Some((account, id)) = crate::naming::hosted(name)? {
+        return Ok(Found::of(
+            conversations::hosted_chat(out, &account, id, name, args).await?,
+        ));
+    }
     let note = moved::of_name(name)?;
     match note {
-        Some(note) if note.to.cloud => {
-            Ok(match conversations::hosted_chat(out, &note, args).await? {
-                Ok(done) => Found::Done(done),
-                Err(later) => Found::Moving(later.why),
-            })
-        }
         Some(note) => Err(Report::error(sentence!(
             "{} moved to {} meanwhile.",
             Name::new("agent", name),
@@ -167,5 +194,17 @@ mod tests {
         let follow = Follow::get();
         assert!(follow.wait() >= Duration::from_secs(60));
         assert!(follow.look() > Duration::ZERO && follow.look() < follow.wait());
+    }
+
+    /// A message refused for now waits until the time the cloud said,
+    /// and at least a look when that time has passed.
+    #[test]
+    fn a_message_refused_for_now_waits_until_its_time() {
+        let follow = Follow::get();
+        assert_eq!(
+            until_later(&follow, 1_000_030, 1_000_000),
+            Duration::from_secs(30)
+        );
+        assert_eq!(until_later(&follow, 999_000, 1_000_000), follow.look());
     }
 }
