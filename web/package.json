@@ -19,7 +19,7 @@
     "node": "^20.19.0 || ^22.13.0 || >=24.0.0"
   },
   "devDependencies": {
-    "turbo": "2.11.15"
+    "turbo": "2.11.18"
   },
   "overrides": {
     "postcss-selector-parser": "7.1.8"
