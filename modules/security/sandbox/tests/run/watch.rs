@@ -152,9 +152,12 @@ fn only_the_localhost_ports_named_are_reached() {
     }
     let world = World::new("localhost");
     let serving = |text: &'static [u8]| {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = listener.local_addr().unwrap().port();
+        // Held, never the system's to pick: it can pick the proxy's own.
+        let held = link_test_kit::HeldNumber::port();
+        let port = held.port_number();
+        let listener = std::net::TcpListener::bind(("127.0.0.1", port)).unwrap();
         std::thread::spawn(move || {
+            let _held = held;
             for mut s in listener.incoming().flatten() {
                 let _ = std::io::Write::write_all(&mut s, text);
             }

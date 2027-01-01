@@ -59,8 +59,11 @@ fn try_from_inside(
         let sandbox = format!("schema = 1\n{sandbox}");
         std::fs::write(home.join("Link/Safe/Agents/main/sandbox.toml"), sandbox).unwrap();
     }
-    let host = TcpListener::bind("127.0.0.1:0").unwrap();
-    let host_port = host.local_addr().unwrap().port();
+    // Held, never the system's to pick: it can pick the port the proxy has
+    // inside the sandbox, which the harness reaches in there.
+    let held = link_test_kit::HeldNumber::port();
+    let host_port = held.port_number();
+    let _host = TcpListener::bind(("127.0.0.1", host_port)).unwrap();
     let script = bin.join("try.py");
     std::fs::write(
         &script,
